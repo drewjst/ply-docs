@@ -391,7 +391,14 @@ fn collect_rust_items(
         segments.push(name.clone());
 
         let body_node = child.child_by_field_name("body");
+        // Outer attributes are siblings of the item in the grammar. They change
+        // what the item is (`#[derive]`, `#[serde(...)]`, `#[cfg]`, `#[ignore]`),
+        // so they belong to its declaration.
+        let attributes = outer_attributes(&children[..idx]);
         let mut sig_tokens = Vec::new();
+        for attribute in &attributes {
+            collect_tokens(*attribute, src, true, &mut sig_tokens);
+        }
         collect_tokens(*child, src, true, &mut sig_tokens);
         let mut body_tokens = Vec::new();
         match body_node {
@@ -404,7 +411,7 @@ fn collect_rust_items(
             fqn: segments.join("::"),
             segments,
             kind: kind.to_string(),
-            is_test: kind == "fn" && has_test_attribute(&children[..idx], src),
+            is_test: kind == "fn" && has_test_attribute(&attributes, src),
             file: file.to_path_buf(),
             line: child.start_position().row + 1,
             sig_hash: hash_tokens(&sig_tokens),
@@ -467,10 +474,10 @@ fn impl_type_name(text: &str) -> Option<String> {
     (!ident.is_empty()).then_some(ident)
 }
 
-/// True when the attributes directly preceding an item include `#[test]` or a
-/// path attribute that ends in `test`, such as `#[tokio::test]`.
-fn has_test_attribute(preceding: &[Node], src: &[u8]) -> bool {
-    preceding
+/// The attributes directly above an item, in source order. Comments between
+/// them are skipped.
+fn outer_attributes<'t>(preceding: &[Node<'t>]) -> Vec<Node<'t>> {
+    let mut attributes: Vec<Node<'t>> = preceding
         .iter()
         .rev()
         .take_while(|n| {
@@ -480,12 +487,21 @@ fn has_test_attribute(preceding: &[Node], src: &[u8]) -> bool {
             )
         })
         .filter(|n| n.kind() == "attribute_item")
-        .any(|n| {
-            let text = node_text(*n, src);
-            let inner = text.trim_start_matches("#[").trim_end_matches(']');
-            let path = inner.split('(').next().unwrap_or(inner).trim();
-            path.rsplit("::").next().map(str::trim) == Some("test")
-        })
+        .copied()
+        .collect();
+    attributes.reverse();
+    attributes
+}
+
+/// True when an item's attributes include `#[test]` or a path attribute that
+/// ends in `test`, such as `#[tokio::test]`.
+fn has_test_attribute(attributes: &[Node], src: &[u8]) -> bool {
+    attributes.iter().any(|n| {
+        let text = node_text(*n, src);
+        let inner = text.trim_start_matches("#[").trim_end_matches(']');
+        let path = inner.split('(').next().unwrap_or(inner).trim();
+        path.rsplit("::").next().map(str::trim) == Some("test")
+    })
 }
 
 /// Hashes a token stream. A comma directly before a closing delimiter is
@@ -633,6 +649,31 @@ impl BillingService {
         );
         assert_eq!(impl_type_name("&mut Foo").as_deref(), Some("Foo"));
         assert_eq!(impl_type_name("dyn Handler").as_deref(), Some("Handler"));
+    }
+
+    /// An attribute can change an item's wire format, its trait surface, or
+    /// whether it compiles at all, so an attribute edit is a signature change.
+    /// On a cited test, `#[ignore]` turns the evidence off.
+    #[test]
+    fn outer_attribute_change_is_a_signature_change() {
+        let base = "#[derive(Clone)]\n#[serde(rename_all = \"lowercase\")]\npub enum Kind { A }\n";
+        let sig = |src: &str| unique(&index(src), "Kind").sig_hash.clone();
+        assert_ne!(sig(base), sig(&base.replace("lowercase", "UPPERCASE")));
+        assert_ne!(sig(base), sig(&base.replace("#[derive(Clone)]\n", "")));
+        assert_ne!(
+            sig(base),
+            sig(&base.replace("#[derive", "#[cfg(unix)]\n#[derive"))
+        );
+        let commented = base.replace("#[serde", "// wire format\n#[serde");
+        assert_eq!(sig(base), sig(&commented));
+
+        let test = "#[test]\nfn rejects_dupes() {}\n";
+        let ignored = "#[test]\n#[ignore]\nfn rejects_dupes() {}\n";
+        let (a, b) = (index(test), index(ignored));
+        let (ta, tb) = (unique(&a, "rejects_dupes"), unique(&b, "rejects_dupes"));
+        assert!(ta.is_test && tb.is_test);
+        assert_ne!(ta.sig_hash, tb.sig_hash);
+        assert_eq!(ta.body_hash, tb.body_hash);
     }
 
     #[test]
