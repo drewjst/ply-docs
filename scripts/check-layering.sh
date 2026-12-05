@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 # Prints the sibling crates that $1 may depend on ("*" means any).
 allowed_siblings() {
   case "$1" in
-    ply-core | ply-ast | ply-mcp) echo "" ;;
+    ply-ast | ply-mcp) echo "" ;;
+    ply-core) echo "ply-ast" ;; # the v0.2 verifier reads the symbol index
     ply-federation | ply-lsp) echo "ply-core" ;;
     ply-docs) echo "*" ;;
     *) return 1 ;;
