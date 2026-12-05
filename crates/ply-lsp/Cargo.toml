@@ -1,5 +1,5 @@
 [package]
-name = "stratum-lsp"
+name = "ply-lsp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,4 +8,4 @@ description = "Language Server Protocol (LSP) provider for bidirectional code-to
 
 [dependencies]
 serde.workspace = true
-stratum-core.workspace = true
+ply-core.workspace = true

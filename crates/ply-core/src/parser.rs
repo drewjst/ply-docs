@@ -8,7 +8,7 @@ use crate::model::{
     Anchor, AnchorKind, DocFrontmatter, DocKind, DocStatus, Document, GraphQueryBlock,
 };
 
-/// Parses a Markdown document (with optional YAML frontmatter) into a typed Stratum `Document`.
+/// Parses a Markdown document (with optional YAML frontmatter) into a typed Ply `Document`.
 pub fn parse_document(repo_root: &Path, abs_path: &Path) -> Result<Document> {
     let raw = fs::read_to_string(abs_path)
         .with_context(|| format!("failed to read doc {}", abs_path.display()))?;
@@ -134,7 +134,7 @@ fn scan_markdown_body(
         if trimmed.starts_with("```") {
             if !in_fence {
                 in_fence = true;
-                if trimmed == "```stratum-graph" {
+                if trimmed == "```ply-graph" {
                     in_graph_fence = true;
                     graph_buf.clear();
                     graph_start_line = line_no;
@@ -265,7 +265,7 @@ version: "2.4.0"
 
 Bound to [[sym:BillingService::charge]] and [[ext:checkout::spec/retries]].
 
-```stratum-graph
+```ply-graph
 callers(sym:BillingService::charge, depth=2)
 ```
 "#;

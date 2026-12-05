@@ -3,7 +3,7 @@ pub mod graph;
 pub mod model;
 pub mod parser;
 
-pub use config::StratumConfig;
+pub use config::PlyConfig;
 pub use graph::{CompiledContext, ContextSlice, KnowledgeGraph};
 pub use model::{
     Anchor, AnchorKind, AnchorLockEntry, AnchorsLock, Authority, DocKind, DocStatus, Document,

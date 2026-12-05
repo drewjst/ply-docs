@@ -239,6 +239,70 @@ dependencies = [
 ]
 
 [[package]]
+name = "ply-ast"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "serde",
+ "sha2",
+ "walkdir",
+]
+
+[[package]]
+name = "ply-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "petgraph",
+ "serde",
+ "serde_yaml",
+ "sha2",
+ "toml",
+ "walkdir",
+]
+
+[[package]]
+name = "ply-docs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ply-ast",
+ "ply-core",
+ "ply-federation",
+ "ply-lsp",
+ "ply-mcp",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "ply-federation"
+version = "0.1.0"
+dependencies = [
+ "ply-core",
+ "serde",
+]
+
+[[package]]
+name = "ply-lsp"
+version = "0.1.0"
+dependencies = [
+ "ply-core",
+ "serde",
+]
+
+[[package]]
+name = "ply-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -345,70 +409,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
-]
-
-[[package]]
-name = "stratum-ast"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "hex",
- "serde",
- "sha2",
- "walkdir",
-]
-
-[[package]]
-name = "stratum-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "serde_json",
- "stratum-ast",
- "stratum-core",
- "stratum-federation",
- "stratum-lsp",
- "stratum-mcp",
- "toml",
-]
-
-[[package]]
-name = "stratum-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "hex",
- "petgraph",
- "serde",
- "serde_yaml",
- "sha2",
- "toml",
- "walkdir",
-]
-
-[[package]]
-name = "stratum-federation"
-version = "0.1.0"
-dependencies = [
- "serde",
- "stratum-core",
-]
-
-[[package]]
-name = "stratum-lsp"
-version = "0.1.0"
-dependencies = [
- "serde",
- "stratum-core",
-]
-
-[[package]]
-name = "stratum-mcp"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

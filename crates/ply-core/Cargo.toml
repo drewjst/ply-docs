@@ -1,10 +1,10 @@
 [package]
-name = "stratum-core"
+name = "ply-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Core Markdown epistemic parser, semantic anchor extractor, knowledge graph, and agent context compiler for Stratum."
+description = "Core Markdown epistemic parser, semantic anchor extractor, knowledge graph, and agent context compiler for Ply."
 
 [dependencies]
 anyhow.workspace = true

@@ -1,10 +1,10 @@
 [package]
-name = "stratum-mcp"
+name = "ply-mcp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Model Context Protocol (MCP) server exposing Stratum context compilation, drift checks, and graph queries to AI agents."
+description = "Model Context Protocol (MCP) server exposing Ply context compilation, drift checks, and graph queries to AI agents."
 
 [dependencies]
 serde.workspace = true

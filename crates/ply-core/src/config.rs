@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct StratumConfig {
+pub struct PlyConfig {
     #[serde(default)]
     pub project: ProjectConfig,
     #[serde(default)]
@@ -127,10 +127,10 @@ fn default_always_kinds() -> Vec<String> {
     vec!["invariant".to_string(), "contract".to_string()]
 }
 
-impl StratumConfig {
-    /// Loads `stratum.toml` if present, or falls back to zero-ceremony defaults.
+impl PlyConfig {
+    /// Loads `ply.toml` if present, or falls back to zero-ceremony defaults.
     pub fn load_or_default(repo_root: &Path) -> Result<Self> {
-        let path = repo_root.join("stratum.toml");
+        let path = repo_root.join("ply.toml");
         if !path.exists() {
             let mut cfg = Self::default();
             if let Some(name) = repo_root.file_name().and_then(|n| n.to_str()) {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Stratum — Code-Bound Engineering Knowledge Engine</title>
+  <title>Ply — Code-Bound Engineering Knowledge Engine</title>
   <meta name="description" content="Plain Markdown in git at rest. Incremental semantic graph, AST drift compiler, agent context engine, and cross-repo contract verifier in motion.">
   <meta name="color-scheme" content="light dark">
   <script>
@@ -731,7 +731,7 @@
       font-size: 13px;
     }
 
-    /* Surface Explorer (stratum ui / lsp / mcp / ci) */
+    /* Surface Explorer (ply ui / lsp / mcp / ci) */
     .app-shell {
       display: grid;
       grid-template-columns: 210px 1fr;
@@ -1051,9 +1051,9 @@
   <header class="site-header">
     <div class="container header-inner">
       <a href="#" class="brand">
-        <span class="brand-mark" aria-hidden="true">S/</span>
-        <span>Stratum</span>
-        <span class="brand-tag">rust · v0.1 spec</span>
+        <span class="brand-mark" aria-hidden="true">P/</span>
+        <span>Ply</span>
+        <span class="brand-tag">ply-docs · rust v0.1</span>
       </a>
 
       <nav aria-label="Primary">
@@ -1075,6 +1075,7 @@
             <span aria-hidden="true">☀</span><span>Light</span>
           </span>
         </button>
+        <a href="https://github.com/drewjst/ply-docs" class="btn-secondary" target="_blank" rel="noopener">GitHub</a>
         <a href="#quickstart" class="btn-primary">Quickstart</a>
       </div>
     </div>
@@ -1089,10 +1090,10 @@
             <div class="eyebrow">rust-analyzer + Obsidian + Linear + Contract Testing</div>
             <h1>Markdown that knows when your <em>code lies</em>.</h1>
             <p class="lead">
-              Agents ship code 10× faster than humans update wikis. <strong>Stratum</strong> is a single Rust binary that lives alongside your repo’s plain <code>.md</code> files—binding specs, invariants, and ADRs directly to AST symbols, compiling token-budgeted context for agents, and contract-testing docs across microservices.
+              Agents ship code 10× faster than humans update wikis. <strong>Ply</strong> is a single Rust binary that lives alongside your repo’s plain <code>.md</code> files—binding specs, invariants, and ADRs directly to AST symbols, compiling token-budgeted context for agents, and contract-testing docs across microservices.
             </p>
             <div class="hero-cta-row">
-              <a href="#quickstart" class="btn-primary">Install CLI (<code style="font-family:var(--font-mono); font-size:12px;">brew install stratum</code>)</a>
+              <a href="#quickstart" class="btn-primary">Install CLI (<code style="font-family:var(--font-mono); font-size:12px;">brew install ply</code>)</a>
               <a href="#federation" class="btn-secondary">Explore Cross-Repo Contracts ↓</a>
             </div>
           </div>
@@ -1112,7 +1113,7 @@
             </div>
             <div class="stat-tile">
               <div class="stat-val">100%</div>
-              <div class="stat-label">Cross-repo contract pinning via <code>stratum.lock</code></div>
+              <div class="stat-label">Cross-repo contract pinning via <code>ply.lock</code></div>
             </div>
           </div>
         </div>
@@ -1152,12 +1153,12 @@
 
           <div class="wb-terminal">
             <div class="term-header">
-              <span id="sim-cmd" class="mono"><span class="t-dim">$</span> stratum check --diff</span>
-              <button type="button" id="toggle-agent-payload" class="copy-btn" aria-expanded="false">Peek <code>stratum context</code> Agent Payload (840 tokens)</button>
+              <span id="sim-cmd" class="mono"><span class="t-dim">$</span> ply check --diff</span>
+              <button type="button" id="toggle-agent-payload" class="copy-btn" aria-expanded="false">Peek <code>ply context</code> Agent Payload (840 tokens)</button>
             </div>
             <pre class="term-out" id="sim-term"></pre>
             <div id="agent-payload-box" hidden style="margin-top: 12px; padding-top: 12px; border-top: 1px dashed #263147;">
-              <div class="t-acc" style="margin-bottom: 6px; font-weight: 600;">$ stratum context --for src/billing/charge.rs --budget 4000</div>
+              <div class="t-acc" style="margin-bottom: 6px; font-weight: 600;">$ ply context --for src/billing/charge.rs --budget 4000</div>
               <pre class="term-out t-dim">{
   "resolved_symbols": ["BillingService::charge"],
   "tokens_used": 840, "naive_repo_docs_tokens": 44200, "pruned_superseded_adrs": 6,
@@ -1179,7 +1180,7 @@
         <div class="section-head">
           <div class="eyebrow">One Repo Graph · Four Perspectives</div>
           <h2>Built for humans steering architecture and agents shipping code.</h2>
-          <p class="lead">Switch lenses to see how Stratum changes daily work for engineers, AI agents, technical leaders, and product/spec authors—without adding a single wiki silo.</p>
+          <p class="lead">Switch lenses to see how Ply changes daily work for engineers, AI agents, technical leaders, and product/spec authors—without adding a single wiki silo.</p>
         </div>
 
         <div class="tabs" data-tabs="audience">
@@ -1198,23 +1199,23 @@
                   <div>
                     <span class="status-pill status-accent" style="margin-bottom: 12px;">In-Editor &amp; Git Native</span>
                     <h3>Hover any function. See every invariant and ADR that governs it.</h3>
-                    <p style="color: var(--text-muted); margin-top: 6px;">Stop hunting through Notion, Slack, and 40 stale markdown files before touching a critical module. Stratum’s Rust LSP brings architectural truth directly onto your code symbols.</p>
+                    <p style="color: var(--text-muted); margin-top: 6px;">Stop hunting through Notion, Slack, and 40 stale markdown files before touching a critical module. Ply’s Rust LSP brings architectural truth directly onto your code symbols.</p>
                     <ul class="benefit-list">
-                      <li><span class="check-dot">✓</span><span><strong>Refactor-safe anchors:</strong> Rename <code>BillingService::charge</code> and Stratum either updates <code>[[sym:...]]</code> automatically or flags it in 38ms.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Zero runtime coupling:</strong> One static CLI binary + <code>stratum.toml</code>. Never touches your production dependencies or build time.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Living diagrams:</strong> Embedded <code>stratum-graph</code> queries generate real caller/module topologies instead of hand-drawn Mermaid that lies next week.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Refactor-safe anchors:</strong> Rename <code>BillingService::charge</code> and Ply either updates <code>[[sym:...]]</code> automatically or flags it in 38ms.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Zero runtime coupling:</strong> One static CLI binary + <code>ply.toml</code>. Never touches your production dependencies or build time.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Living diagrams:</strong> Embedded <code>ply-graph</code> queries generate real caller/module topologies instead of hand-drawn Mermaid that lies next week.</span></li>
                     </ul>
                     <div class="contrast-strip">
                       <div class="contrast-box"><strong>Before</strong>Copy-pasted snippets &amp; broken <code>auth.ts:142</code> links nobody trusts.</div>
-                      <div class="contrast-box after"><strong>With Stratum</strong>Tree-sitter AST hashes warn on the exact section that drifted.</div>
+                      <div class="contrast-box after"><strong>With Ply</strong>Tree-sitter AST hashes warn on the exact section that drifted.</div>
                     </div>
                   </div>
                   <div class="visual-frame" aria-label="IDE LSP Hover Preview">
-                    <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">VS Code / Neovim / Zed · stratum-lsp hover</div>
+                    <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">VS Code / Neovim / Zed · ply-lsp hover</div>
                     <pre class="code-box" style="font-size: 12px;"><span class="tok-k">pub async fn</span> <span class="tok-f" style="text-decoration: underline wavy #fbbf24;">charge</span>(&amp;self, req: ChargeReq) -&gt; Result&lt;Receipt&gt;</pre>
                     <div style="background: var(--bg-elevated); border: 1px solid var(--accent-border); border-radius: var(--radius-sm); padding: 12px; font-size: 12.5px;">
                       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                        <strong class="mono" style="color: var(--accent);">Stratum · 3 Bound Docs</strong>
+                        <strong class="mono" style="color: var(--accent);">Ply · 3 Bound Docs</strong>
                         <span class="status-pill status-ok">Fresh</span>
                       </div>
                       <div style="display:grid; gap:6px;">
@@ -1235,21 +1236,21 @@
                   <div>
                     <span class="status-pill status-ok" style="margin-bottom: 12px;">MCP Server &amp; Deterministic CLI</span>
                     <h3>Surgical context compilation—not "read the whole docs/ folder."</h3>
-                    <p style="color: var(--text-muted); margin-top: 6px;">Agents fail when they treat a superseded ADR or a rough scratchpad as law, or drown in 50k tokens of irrelevant prose. Stratum compiles an authority-ranked, token-budgeted truth slice for the exact files being edited.</p>
+                    <p style="color: var(--text-muted); margin-top: 6px;">Agents fail when they treat a superseded ADR or a rough scratchpad as law, or drown in 50k tokens of irrelevant prose. Ply compiles an authority-ranked, token-budgeted truth slice for the exact files being edited.</p>
                     <ul class="benefit-list">
                       <li><span class="check-dot">✓</span><span><strong>Epistemic guardrails:</strong> <code>kind: invariant</code> and <code>kind: contract</code> are marked read-only for agents; <code>kind: scratch</code> is excluded by default.</span></li>
                       <li><span class="check-dot">✓</span><span><strong>Superseded ADR pruning:</strong> Follows <code>superseded_by</code> graph edges automatically so agents never implement dead architecture.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Cross-repo awareness without repo access:</strong> Injects pinned upstream contracts from <code>stratum.lock</code> right into the prompt context.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Cross-repo awareness without repo access:</strong> Injects pinned upstream contracts from <code>ply.lock</code> right into the prompt context.</span></li>
                     </ul>
                     <div class="contrast-strip">
                       <div class="contrast-box"><strong>Before</strong>44,200 tokens of mixed prose, dead RFCs, and hallucinated API guarantees.</div>
-                      <div class="contrast-box after"><strong>With Stratum</strong>840 tokens of verified invariants, active ADRs &amp; pinned upstream contracts.</div>
+                      <div class="contrast-box after"><strong>With Ply</strong>840 tokens of verified invariants, active ADRs &amp; pinned upstream contracts.</div>
                     </div>
                   </div>
                   <div class="visual-frame" aria-label="Agent MCP Tool Call Trace">
-                    <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">stratum mcp · Tool Invocation Pipeline</div>
+                    <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">ply mcp · Tool Invocation Pipeline</div>
                     <div class="mini-row">
-                      <span><strong class="mono">1. stratum_context</strong><br><span style="color:var(--text-muted); font-size:12px;">files: ["src/checkout/pay.rs"]</span></span>
+                      <span><strong class="mono">1. ply_context</strong><br><span style="color:var(--text-muted); font-size:12px;">files: ["src/checkout/pay.rs"]</span></span>
                       <span class="status-pill status-ok">14 ms</span>
                     </div>
                     <div class="mini-row">
@@ -1257,7 +1258,7 @@
                       <span class="status-pill status-accent">840 tok</span>
                     </div>
                     <div class="mini-row">
-                      <span><strong class="mono">3. stratum_check_diff</strong><br><span style="color:var(--text-muted); font-size:12px;">Pre-PR gate verifies anchors &amp; invariants</span></span>
+                      <span><strong class="mono">3. ply_check_diff</strong><br><span style="color:var(--text-muted); font-size:12px;">Pre-PR gate verifies anchors &amp; invariants</span></span>
                       <span class="status-pill status-ok">Pass</span>
                     </div>
                   </div>
@@ -1272,7 +1273,7 @@
                   <div>
                     <span class="status-pill status-warn" style="margin-bottom: 12px;">Governance at Agent Velocity</span>
                     <h3>Review the Knowledge Diff before reading 1,500 lines of agent code.</h3>
-                    <p style="color: var(--text-muted); margin-top: 6px;">When agents author 80% of diffs, human review bandwidth becomes the company bottleneck. Stratum elevates PR review from syntax diffs to architectural impact, invariant safety, and cross-team blast radius.</p>
+                    <p style="color: var(--text-muted); margin-top: 6px;">When agents author 80% of diffs, human review bandwidth becomes the company bottleneck. Ply elevates PR review from syntax diffs to architectural impact, invariant safety, and cross-team blast radius.</p>
                     <ul class="benefit-list">
                       <li><span class="check-dot">✓</span><span><strong>PR Knowledge Diffs:</strong> Every PR summarizes touched invariants, spec state transitions, and new cross-module edges at the top of the review.</span></li>
                       <li><span class="check-dot">✓</span><span><strong>Org-wide Drift Heatmaps:</strong> See which services have unverified specs, decaying runbooks, or pinned contracts lagging behind major versions.</span></li>
@@ -1280,11 +1281,11 @@
                     </ul>
                     <div class="contrast-strip">
                       <div class="contrast-box"><strong>Before</strong>Blindly LGTM-ing massive AI PRs while architecture silently erodes.</div>
-                      <div class="contrast-box after"><strong>With Stratum</strong>Enforceable invariants &amp; cross-repo blast-radius gates on every merge.</div>
+                      <div class="contrast-box after"><strong>With Ply</strong>Enforceable invariants &amp; cross-repo blast-radius gates on every merge.</div>
                     </div>
                   </div>
                   <div class="visual-frame" aria-label="PR Knowledge Diff Summary">
-                    <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">GitHub PR #418 · Stratum Knowledge Diff</div>
+                    <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">GitHub PR #418 · Ply Knowledge Diff</div>
                     <div class="mini-row">
                       <span><strong>Invariants Touched</strong><br><span style="color:var(--text-muted); font-size:12px;"><code>inv/idempotent-writes</code> (requires @payments-core)</span></span>
                       <span class="status-pill status-warn">Review</span>
@@ -1309,19 +1310,19 @@
                   <div>
                     <span class="status-pill status-ok" style="margin-bottom: 12px;">Specs Linked to Real Tests</span>
                     <h3>Know when a spec is truly shipped—because the tests prove it.</h3>
-                    <p style="color: var(--text-muted); margin-top: 6px;">PRDs and specs rot in Google Docs the moment engineering starts building. In Stratum, specs stay human-readable prose while anchoring directly to implementation symbols and acceptance tests.</p>
+                    <p style="color: var(--text-muted); margin-top: 6px;">PRDs and specs rot in Google Docs the moment engineering starts building. In Ply, specs stay human-readable prose while anchoring directly to implementation symbols and acceptance tests.</p>
                     <ul class="benefit-list">
                       <li><span class="check-dot">✓</span><span><strong>Live Spec Board (Linear-style):</strong> Track <code>draft → approved → implemented → verified</code> straight from git and CI test results—zero manual ticket shuffling.</span></li>
                       <li><span class="check-dot">✓</span><span><strong>Inline Agent Verification:</strong> Ask an agent directly against a spec block: <em>"Does the current implementation actually enforce this edge case?"</em></span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Static Web Portal:</strong> Publish <code>stratum build</code> on every merge so non-CLI stakeholders browse the live interactive graph and specs in their browser.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Static Web Portal:</strong> Publish <code>ply build</code> on every merge so non-CLI stakeholders browse the live interactive graph and specs in their browser.</span></li>
                     </ul>
                     <div class="contrast-strip">
                       <div class="contrast-box"><strong>Before</strong>"Did we ship the retry edge case from the Q3 Google Doc?" — Nobody knows.</div>
-                      <div class="contrast-box after"><strong>With Stratum</strong>Spec block links to <code>[[test:retry_24h]]</code> with live CI green badge.</div>
+                      <div class="contrast-box after"><strong>With Ply</strong>Spec block links to <code>[[test:retry_24h]]</code> with live CI green badge.</div>
                     </div>
                   </div>
                   <div class="visual-frame" aria-label="Spec Lifecycle Tracker">
-                    <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">stratum ui · Spec Verification Matrix</div>
+                    <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">ply ui · Spec Verification Matrix</div>
                     <div class="mini-row">
                       <span><strong>spec/idempotent-retries</strong><br><span class="mono" style="color:var(--text-muted); font-size:11.5px;">3/3 acceptance tests passing</span></span>
                       <span class="status-pill status-ok">Verified</span>
@@ -1349,13 +1350,13 @@
         <div class="section-head">
           <div class="eyebrow">Developer &amp; Team Ergonomics</div>
           <h2>One Rust binary. Four surfaces. Zero repo lock-in.</h2>
-          <p class="lead">You don't install Stratum as a library inside your app. Teams run the CLI in CI, launch <code>stratum ui</code> locally (or host its static build), attach <code>stratum lsp</code> in their editor, and point agents at <code>stratum mcp</code>.</p>
+          <p class="lead">You don't install Ply as a library inside your app. Teams run the CLI in CI, launch <code>ply ui</code> locally (or host its static build), attach <code>ply lsp</code> in their editor, and point agents at <code>ply mcp</code>.</p>
         </div>
 
         <div class="panel-card" style="padding: 18px;">
           <div class="app-shell">
-            <div class="app-sidebar" role="group" aria-label="Stratum runtime surfaces">
-              <div class="mono" style="font-size: 11px; color: var(--text-faint); padding: 4px 10px 8px; text-transform: uppercase;">stratum-cli (12 MB)</div>
+            <div class="app-sidebar" role="group" aria-label="Ply runtime surfaces">
+              <div class="mono" style="font-size: 11px; color: var(--text-faint); padding: 4px 10px 8px; text-transform: uppercase;">ply-docs (12 MB)</div>
               <button type="button" class="app-nav-btn" data-surface="ui" aria-pressed="true">
                 <span>Local App</span><span class="mono" style="font-size:11px;">ui</span>
               </button>
@@ -1381,7 +1382,7 @@
         <div class="section-head">
           <div class="eyebrow">Distributed Systems · Federated Doc Contracts</div>
           <h2>Cross-repo documentation that works like Pact + Cargo.lock.</h2>
-          <p class="lead">In multi-repo architectures, linking to another service’s <code>README.md</code> breaks silently. Stratum lets providers publish signed <code>stratum-manifest.json</code> artifacts (via OCI/S3/Git) and consumers pin exact contract digests in <code>stratum.lock</code>—unlocking bidirectional blast-radius checks.</p>
+          <p class="lead">In multi-repo architectures, linking to another service’s <code>README.md</code> breaks silently. Ply lets providers publish signed <code>ply-manifest.json</code> artifacts (via OCI/S3/Git) and consumers pin exact contract digests in <code>ply.lock</code>—unlocking bidirectional blast-radius checks.</p>
         </div>
 
         <div class="fed-layout">
@@ -1389,7 +1390,7 @@
             <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
               <div>
                 <h3 style="margin:0;">Interactive Service Contract Topology</h3>
-                <span class="mono" style="font-size:12px; color:var(--text-muted);">oci://ghcr.io/acme/stratum-contracts</span>
+                <span class="mono" style="font-size:12px; color:var(--text-muted);">oci://ghcr.io/acme/ply-contracts</span>
               </div>
               <button type="button" id="fed-toggle" class="sim-btn" aria-pressed="false">Simulate Breaking Change in billing-service</button>
             </div>
@@ -1413,7 +1414,7 @@
                 <!-- Registry badge on center -->
                 <g transform="translate(216, 118)">
                   <rect width="92" height="34" rx="17" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.2"/>
-                  <text x="46" y="21" text-anchor="middle" fill="var(--text)" font-family="JetBrains Mono, monospace" font-size="10">stratum.lock</text>
+                  <text x="46" y="21" text-anchor="middle" fill="var(--text)" font-family="JetBrains Mono, monospace" font-size="10">ply.lock</text>
                 </g>
 
                 <!-- Consumer 1 -->
@@ -1444,7 +1445,7 @@
 
             <div class="wb-terminal" style="border-radius: var(--radius-md); border: 1px solid var(--border);">
               <div class="term-header">
-                <span class="mono"><span class="t-dim">$</span> stratum check --can-i-deploy</span>
+                <span class="mono"><span class="t-dim">$</span> ply check --can-i-deploy</span>
                 <span id="fed-badge" class="status-pill status-ok">Deploy Safe</span>
               </div>
               <pre class="term-out" id="fed-term"></pre>
@@ -1455,16 +1456,16 @@
             <h3 style="margin:0;">How the Protocol Stays Lightweight</h3>
             <p style="color: var(--text-muted); font-size: 14px; margin: 0;">No centralized doc database or monorepo migration required. Just two tiny files:</p>
             <div>
-              <div class="mono" style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">checkout-service/stratum.toml</div>
+              <div class="mono" style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">checkout-service/ply.toml</div>
               <pre class="code-box" style="font-size:11.8px;"><span class="tok-k">[federation]</span>
-registry = <span class="tok-s">"oci://ghcr.io/acme/stratum"</span>
+registry = <span class="tok-s">"oci://ghcr.io/acme/ply"</span>
 
 <span class="tok-k">[federation.dependencies]</span>
 billing = { package = <span class="tok-s">"billing-service"</span>, version = <span class="tok-s">"^2.4"</span> }
 events  = { package = <span class="tok-s">"platform-events"</span>, version = <span class="tok-s">"^1.8"</span> }</pre>
             </div>
             <div>
-              <div class="mono" style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">checkout-service/stratum.lock (git-committed)</div>
+              <div class="mono" style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">checkout-service/ply.lock (git-committed)</div>
               <pre class="code-box" style="font-size:11.8px;"><span class="tok-k">[[package]]</span>
 name = <span class="tok-s">"billing-service"</span>
 version = <span class="tok-s">"2.4.0"</span>
@@ -1474,7 +1475,7 @@ contracts = [<span class="tok-s">"contract/idempotent-writes"</span>]
 # contracts offline—zero cross-repo checkout needed.</span></pre>
             </div>
             <div style="font-size: 13px; color: var(--text-muted); padding: 12px; border-radius: var(--radius-sm); background: var(--bg-subtle); border: 1px solid var(--border);">
-              <strong style="color: var(--text);">Org-Wide Federated View:</strong> Run <code>stratum ui --federated</code> against your OCI/S3 registry to browse a live interactive architecture map spanning all repositories.
+              <strong style="color: var(--text);">Org-Wide Federated View:</strong> Run <code>ply ui --federated</code> against your OCI/S3 registry to browse a live interactive architecture map spanning all repositories.
             </div>
           </div>
         </div>
@@ -1486,17 +1487,17 @@ contracts = [<span class="tok-s">"contract/idempotent-writes"</span>]
       <div class="container">
         <div class="section-head">
           <div class="eyebrow">Format Specification &amp; Rust Internals</div>
-          <h2>Click any block of a Stratum doc to see how the engine compiles it.</h2>
-          <p class="lead">Still 100% valid Markdown on GitHub. Stratum layers typed epistemic frontmatter, semantic <code>[[...]]</code> anchors, and queryable graph blocks onto a Salsa-powered Rust indexer.</p>
+          <h2>Click any block of a Ply doc to see how the engine compiles it.</h2>
+          <p class="lead">Still 100% valid Markdown on GitHub. Ply layers typed epistemic frontmatter, semantic <code>[[...]]</code> anchors, and queryable graph blocks onto a Salsa-powered Rust indexer.</p>
         </div>
 
         <div class="anatomy-grid">
-          <div class="anatomy-file" role="group" aria-label="Interactive Stratum Markdown file anatomy">
+          <div class="anatomy-file" role="group" aria-label="Interactive Ply Markdown file anatomy">
             <button type="button" class="zone" data-zone="frontmatter" aria-pressed="true"><span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
 <span class="tok-k">kind:</span> <span class="tok-t">invariant</span>          <span class="tok-c"># invariant | contract | spec | adr | view | scratch</span>
 <span class="tok-k">authority:</span> <span class="tok-s">binding</span>     <span class="tok-c"># read-only to agents without approval</span>
-<span class="tok-k">export:</span> <span class="tok-t">true</span>           <span class="tok-c"># published in stratum-manifest.json</span>
+<span class="tok-k">export:</span> <span class="tok-t">true</span>           <span class="tok-c"># published in ply-manifest.json</span>
 <span class="tok-k">version:</span> <span class="tok-s">"2.4.0"</span>
 <span class="tok-c">---</span></button>
 
@@ -1513,7 +1514,7 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
 <strong>24-hour</strong> key retention window.</button>
 
             <button type="button" class="zone" data-zone="query" aria-pressed="false"><span class="tok-f">## Live Topology</span>
-<span class="tok-c">```stratum-graph</span>
+<span class="tok-c">```ply-graph</span>
 <span class="tok-k">callers</span>(sym:BillingService::charge, depth=2)
   + <span class="tok-k">linked</span>(kind=[invariant, adr], status=active)
 <span class="tok-c">```</span></button>
@@ -1567,7 +1568,7 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
                 <th>Authority</th>
                 <th>Living vs. Pinned</th>
                 <th>Agent Edit Policy</th>
-                <th>Included in <code>stratum context</code>?</th>
+                <th>Included in <code>ply context</code>?</th>
               </tr>
             </thead>
             <tbody>
@@ -1603,7 +1604,7 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
                 <td class="mono"><strong>view</strong></td>
                 <td><span class="status-pill status-ok">Living</span></td>
                 <td>100% auto-generated from AST</td>
-                <td>Recomputed by Stratum engine</td>
+                <td>Recomputed by Ply engine</td>
                 <td>Queried on demand</td>
               </tr>
               <tr>
@@ -1632,20 +1633,20 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
           </div>
           <div class="cmd-list">
             <div class="cmd-row">
-              <code><span class="t-dim">$</span> brew install stratum-cli</code>
-              <button type="button" class="copy-btn" data-copy="brew install stratum-cli">Copy</button>
+              <code><span class="t-dim">$</span> brew install ply-docs</code>
+              <button type="button" class="copy-btn" data-copy="brew install ply-docs">Copy</button>
             </div>
             <div class="cmd-row">
-              <code><span class="t-dim">$</span> stratum init &amp;&amp; stratum ui</code>
-              <button type="button" class="copy-btn" data-copy="stratum init && stratum ui">Copy</button>
+              <code><span class="t-dim">$</span> ply init &amp;&amp; ply ui</code>
+              <button type="button" class="copy-btn" data-copy="ply init && ply ui">Copy</button>
             </div>
             <div class="cmd-row">
-              <code><span class="t-dim">$</span> stratum context --for src/billing/charge.rs</code>
-              <button type="button" class="copy-btn" data-copy="stratum context --for src/billing/charge.rs">Copy</button>
+              <code><span class="t-dim">$</span> ply context --for src/billing/charge.rs</code>
+              <button type="button" class="copy-btn" data-copy="ply context --for src/billing/charge.rs">Copy</button>
             </div>
             <div class="cmd-row">
-              <code><span class="t-dim">$</span> stratum check --diff --can-i-deploy</code>
-              <button type="button" class="copy-btn" data-copy="stratum check --diff --can-i-deploy">Copy</button>
+              <code><span class="t-dim">$</span> ply check --diff --can-i-deploy</code>
+              <button type="button" class="copy-btn" data-copy="ply check --diff --can-i-deploy">Copy</button>
             </div>
           </div>
         </div>
@@ -1656,10 +1657,12 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
   <footer>
     <div class="container footer-inner">
       <div class="mono" style="font-size: 12px;">
-        <strong>Stratum</strong> — Concept Architecture &amp; Interactive Showcase · Plain Markdown + Rust AST Compiler
+        <strong>Ply</strong> (<code>ply-docs</code>) — Cross-Bonded Code &amp; Docs Engine · Plain Markdown + Rust AST Compiler
       </div>
       <div style="font-size: 12.5px;">
-        Full technical spec in <code>ARCHITECTURE.md</code>
+        <a href="https://github.com/drewjst/ply-docs" style="color: var(--accent); text-decoration: none;">GitHub</a> ·
+        <a href="https://github.com/drewjst/ply-docs/blob/main/docs/ARCHITECTURE.md" style="color: var(--accent); text-decoration: none;">ARCHITECTURE.md</a> ·
+        AGPL-3.0 / Commercial
       </div>
     </div>
   </footer>
@@ -1804,7 +1807,7 @@ Retention TTL is <strong>24h</strong> (see <span class="tok-a">[[ext:checkout::s
 }`,
           term: `<span class="t-ok">✓</span> Indexed 142 source files &amp; 38 docs in <strong>38ms</strong> (Salsa cache hit: 98%)
 <span class="t-ok">✓</span> 3/3 semantic anchors verified · 0 signature drifts · 0 broken links
-<span class="t-dim">  Tip: Run \`stratum ui\` to explore the graph or \`stratum mcp\` for agents.</span>`
+<span class="t-dim">  Tip: Run \`ply ui\` to explore the graph or \`ply mcp\` for agents.</span>`
         },
         body: {
           pillClass: 'status-warn',
@@ -1838,7 +1841,7 @@ Retention TTL is <strong>24h</strong> (see <span class="tok-a">[[ext:checkout::s
   <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:12:1 (section \`## Retry Semantics\`)
   <span class="t-dim">  |</span> body_hash 9b41c2 -&gt; f318e9 (sig_hash unchanged)
   <span class="t-acc">note</span>: This doc is marked \`export: true\` (consumed by \`checkout-service\`).
-  <span class="t-dim">help</span>: Verify 24h TTL still holds, or reconcile doc &amp; run \`stratum ack\`.`
+  <span class="t-dim">help</span>: Verify 24h TTL still holds, or reconcile doc &amp; run \`ply ack\`.`
         },
         sig: {
           pillClass: 'status-err',
@@ -1895,7 +1898,7 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
           term: `<span class="t-err">error[E_BROKEN_ANCHOR]</span>: symbol \`BillingService::charge\` no longer exists
   <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:8:1
   <span class="t-ok">help</span>: AST body hash matches \`BillingService::execute_charge\` (100% match).
-  <span class="t-acc">fix</span>:  Run \`stratum fix --reanchor\` to update 4 doc references automatically.`
+  <span class="t-acc">fix</span>:  Run \`ply fix --reanchor\` to update 4 doc references automatically.`
         }
       };
 
@@ -1940,7 +1943,7 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
         ui: `
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
-              <strong class="mono" style="font-size:13px;">$ stratum ui</strong>
+              <strong class="mono" style="font-size:13px;">$ ply ui</strong>
               <span style="color:var(--text-muted); font-size:13px;"> — Local-first web app embedded in the Rust binary (<code>localhost:4173</code>)</span>
             </div>
             <span class="status-pill status-ok">Live FS Watch</span>
@@ -1959,13 +1962,13 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
             <div class="stat-tile">
               <div class="mono" style="font-size:11px; color:var(--warn); margin-bottom:6px;">DRIFT HEATMAP &amp; TIMELINE</div>
               <div style="font-weight:600; margin-bottom:4px;">Git Time-Travel</div>
-              <div style="font-size:12.5px; color:var(--text-muted);">Side-by-side stale doc block + exact code git diff. Scrub across commits or export static HTML with <code>stratum build</code>.</div>
+              <div style="font-size:12.5px; color:var(--text-muted);">Side-by-side stale doc block + exact code git diff. Scrub across commits or export static HTML with <code>ply build</code>.</div>
             </div>
           </div>`,
         mcp: `
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
-              <strong class="mono" style="font-size:13px;">$ stratum mcp</strong>
+              <strong class="mono" style="font-size:13px;">$ ply mcp</strong>
               <span style="color:var(--text-muted); font-size:13px;"> — Zero-overhead stdio/HTTP MCP server for coding agents</span>
             </div>
             <span class="status-pill status-accent">4 Surgical Tools</span>
@@ -1973,19 +1976,19 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
           <pre class="code-box" style="font-size:12px;"><span class="tok-c">// Add once to your workspace MCP config + 4 lines in AGENTS.md</span>
 {
   <span class="tok-s">"mcpServers"</span>: {
-    <span class="tok-s">"stratum"</span>: { <span class="tok-s">"command"</span>: <span class="tok-s">"stratum"</span>, <span class="tok-s">"args"</span>: [<span class="tok-s">"mcp"</span>] }
+    <span class="tok-s">"ply"</span>: { <span class="tok-s">"command"</span>: <span class="tok-s">"ply"</span>, <span class="tok-s">"args"</span>: [<span class="tok-s">"mcp"</span>] }
   }
 }
 
 <span class="tok-c">// Tools exposed to every agent:</span>
-<span class="tok-f">stratum_context</span>(paths, budget)   <span class="tok-c">// Authority-ranked invariants, specs, active ADRs + ext contracts</span>
-<span class="tok-f">stratum_check_diff</span>(base_ref)     <span class="tok-c">// Verify anchors, AST drift &amp; invariant guards before finishing</span>
-<span class="tok-f">stratum_query_graph</span>(dsl)         <span class="tok-c">// Traverse callers(), downstream_of(), linked() without grep</span>
-<span class="tok-f">stratum_draft_adr</span>(title, links)  <span class="tok-c">// Generate anchored ADR with supersedes edge for human review</span></pre>`,
+<span class="tok-f">ply_context</span>(paths, budget)   <span class="tok-c">// Authority-ranked invariants, specs, active ADRs + ext contracts</span>
+<span class="tok-f">ply_check_diff</span>(base_ref)     <span class="tok-c">// Verify anchors, AST drift &amp; invariant guards before finishing</span>
+<span class="tok-f">ply_query_graph</span>(dsl)         <span class="tok-c">// Traverse callers(), downstream_of(), linked() without grep</span>
+<span class="tok-f">ply_draft_adr</span>(title, links)  <span class="tok-c">// Generate anchored ADR with supersedes edge for human review</span></pre>`,
         lsp: `
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
-              <strong class="mono" style="font-size:13px;">$ stratum lsp</strong>
+              <strong class="mono" style="font-size:13px;">$ ply lsp</strong>
               <span style="color:var(--text-muted); font-size:13px;"> — Bidirectional editor intelligence for VS Code, Zed &amp; Neovim</span>
             </div>
             <span class="status-pill status-ok">tower-lsp</span>
@@ -1998,13 +2001,13 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
         ci: `
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
-              <strong class="mono" style="font-size:13px;">$ stratum check --diff --can-i-deploy</strong>
+              <strong class="mono" style="font-size:13px;">$ ply check --diff --can-i-deploy</strong>
               <span style="color:var(--text-muted); font-size:13px;"> — Sub-second GitHub Action / pre-commit gate</span>
             </div>
             <span class="status-pill status-warn">PR Gate + Bot Comment</span>
           </div>
-          <pre class="code-box" style="font-size:12px;"><span class="tok-c"># .github/workflows/stratum.yml</span>
-- <span class="tok-k">uses:</span> stratum-dev/action@v1
+          <pre class="code-box" style="font-size:12px;"><span class="tok-c"># .github/workflows/ply.yml</span>
+- <span class="tok-k">uses:</span> drewjst/ply-docs-action@v1
   <span class="tok-k">with:</span>
     <span class="tok-k">check:</span> <span class="tok-s">"anchors,signature-drift,can-i-deploy"</span>
     <span class="tok-k">comment-knowledge-diff:</span> <span class="tok-t">true</span>
@@ -2064,7 +2067,7 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
           c3s.setAttribute('fill', '#818cf8');
           term.innerHTML = `<span class="t-ok">✓</span> Checked 2 exported contracts against OCI consumer index (3 repos)
 <span class="t-ok">✓</span> All pinned \`sig_hash\` and invariant constraints compatible with v2.4.0
-<span class="t-dim">  Safe to merge &amp; publish stratum-manifest.json.</span>`;
+<span class="t-dim">  Safe to merge &amp; publish ply-manifest.json.</span>`;
         } else {
           btn.textContent = 'Reset to Compatible Contract v2.4.0';
           badge.className = 'status-pill status-err';
@@ -2116,7 +2119,7 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
           title: 'Typed Authority & Lifecycle',
           body: 'Standard YAML frontmatter parsed by <code>serde_yaml</code>. Declaring <code>kind: invariant</code> + <code>authority: binding</code> tells both CI and AI agents that this document is ground truth—not a brainstorm—and cannot be silently edited to match a bug.',
           bullets: [
-            '<code>export: true</code> includes this node in <code>stratum-manifest.json</code> for downstream repos.',
+            '<code>export: true</code> includes this node in <code>ply-manifest.json</code> for downstream repos.',
             '<code>superseded_by</code> removes dead ADRs from agent context automatically.',
             'Still renders cleanly as a metadata table on GitHub.'
           ]
@@ -2126,7 +2129,7 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
           title: 'AST Symbols, Routes & Tests (Never Line Numbers)',
           body: '<code>pulldown-cmark</code> extracts every <code>[[...]]</code> anchor with exact byte spans, while <code>tree-sitter</code> resolves it to the live symbol AST across Rust, TS, Python, Go, SQL, and Protobuf.',
           bullets: [
-            'Stores dual hashes in <code>.stratum/anchors.lock</code>: <code>sig_hash</code> (hard error) &amp; <code>body_hash</code> (soft warning).',
+            'Stores dual hashes in <code>.ply/anchors.lock</code>: <code>sig_hash</code> (hard error) &amp; <code>body_hash</code> (soft warning).',
             '<code>[[test:...]]</code> binds spec verification state directly to CI test results.',
             'Survives file moves, formatting, and comments without false alarms.'
           ]
@@ -2134,10 +2137,10 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
         ext: {
           tag: 'Cross-Repo Graph Edge',
           title: 'Federated Contract Links (<code>[[ext:...]]</code>)',
-          body: 'Resolves against <code>stratum.toml</code> and the pinned cryptographic digest in <code>stratum.lock</code>—never a brittle web URL.',
+          body: 'Resolves against <code>ply.toml</code> and the pinned cryptographic digest in <code>ply.lock</code>—never a brittle web URL.',
           bullets: [
-            'Works 100% offline using cached OCI/S3 contract manifests in <code>.stratum/cache/</code>.',
-            'Automatically injected into <code>stratum context</code> when an agent edits calling code.',
+            'Works 100% offline using cached OCI/S3 contract manifests in <code>.ply/cache/</code>.',
+            'Automatically injected into <code>ply context</code> when an agent edits calling code.',
             'Registers consumer edges so upstream providers get <code>--can-i-deploy</code> blast-radius warnings.'
           ]
         },
@@ -2146,7 +2149,7 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
           title: 'Executable Graph Query Blocks',
           body: 'Instead of hand-drawing Mermaid diagrams that go stale in 48 hours, embed a declarative query over the combined AST + Doc graph.',
           bullets: [
-            'Renders as an interactive zoomable graph in <code>stratum ui</code> and static portals.',
+            'Renders as an interactive zoomable graph in <code>ply ui</code> and static portals.',
             'Compiles to a concise topological summary for CLI/agent context bundles.',
             'Always reflects the real call graph and active ADRs on the current commit.'
           ]

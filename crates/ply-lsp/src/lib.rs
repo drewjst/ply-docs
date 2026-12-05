@@ -1,5 +1,5 @@
+use ply_core::{DocKind, KnowledgeGraph};
 use serde::{Deserialize, Serialize};
-use stratum_core::{DocKind, KnowledgeGraph};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SymbolHoverCard {

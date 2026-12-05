@@ -1,10 +1,10 @@
 [package]
-name = "stratum-ast"
+name = "ply-ast"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Polyglot source symbol indexing and dual signature/body drift fingerprinting for Stratum."
+description = "Polyglot source symbol indexing and dual signature/body drift fingerprinting for Ply."
 
 [dependencies]
 anyhow.workspace = true

@@ -1,5 +1,5 @@
+use ply_core::{Authority, DocKind, KnowledgeGraph};
 use serde::{Deserialize, Serialize};
-use stratum_core::{Authority, DocKind, KnowledgeGraph};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractManifest {
@@ -33,7 +33,7 @@ pub struct LockedPackage {
     pub contracts: Vec<String>,
 }
 
-/// Builds a `stratum-manifest.json` containing every document marked `export: true`.
+/// Builds a `ply-manifest.json` containing every document marked `export: true`.
 pub fn build_manifest(package_name: &str, kg: &KnowledgeGraph) -> ContractManifest {
     let mut contracts: Vec<ExportedContract> = kg
         .docs

@@ -4,14 +4,14 @@
     "inv/agent-authority-boundaries::sym:KnowledgeGraph::compile_context": {
       "doc_id": "inv/agent-authority-boundaries",
       "target": "KnowledgeGraph::compile_context",
-      "sig_hash": "a04b5a3e0daa",
+      "sig_hash": "19ea058a68e1",
       "body_hash": "91a833d4b9f6"
     },
-    "inv/zero-ceremony::sym:StratumConfig::load_or_default": {
+    "inv/zero-ceremony::sym:PlyConfig::load_or_default": {
       "doc_id": "inv/zero-ceremony",
-      "target": "StratumConfig::load_or_default",
+      "target": "PlyConfig::load_or_default",
       "sig_hash": "7163cc8d91fb",
-      "body_hash": "fd208f2639f8"
+      "body_hash": "f6c1fc6cc525"
     },
     "inv/zero-ceremony::sym:parse_document": {
       "doc_id": "inv/zero-ceremony",

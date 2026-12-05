@@ -6,12 +6,12 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use stratum_ast::SymbolIndex;
-use stratum_core::{AnchorKind, AnchorLockEntry, AnchorsLock, KnowledgeGraph, StratumConfig};
+use ply_ast::SymbolIndex;
+use ply_core::{AnchorKind, AnchorLockEntry, AnchorsLock, KnowledgeGraph, PlyConfig};
 
 #[derive(Parser)]
 #[command(
-    name = "stratum",
+    name = "ply",
     version,
     about = "Code-bound engineering knowledge engine: AST-anchored Markdown, drift compiler, and agent context engine."
 )]
@@ -26,7 +26,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Initialize stratum.toml in the current repository.
+    /// Initialize ply.toml in the current repository.
     Init,
     /// Verify semantic code anchors and check for AST signature/body drift.
     Check {
@@ -34,7 +34,7 @@ enum Commands {
         #[arg(long)]
         strict: bool,
     },
-    /// Acknowledge current symbol hashes and update .stratum/anchors.lock.
+    /// Acknowledge current symbol hashes and update .ply/anchors.lock.
     Ack,
     /// Compile an authority-ranked, token-budgeted context bundle for AI agents.
     Context {
@@ -53,7 +53,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Emit stratum-manifest.json for exported cross-repo contracts.
+    /// Emit ply-manifest.json for exported cross-repo contracts.
     Manifest,
     /// Preview the bidirectional LSP hover card for a code symbol.
     Hover { symbol: String },
@@ -95,11 +95,11 @@ fn run() -> Result<ExitCode> {
 }
 
 fn cmd_init(root: &Path) -> Result<ExitCode> {
-    let cfg_path = root.join("stratum.toml");
+    let cfg_path = root.join("ply.toml");
     if cfg_path.exists() {
-        println!("stratum.toml already exists at {}", cfg_path.display());
+        println!("ply.toml already exists at {}", cfg_path.display());
     } else {
-        let cfg = StratumConfig::load_or_default(root)?;
+        let cfg = PlyConfig::load_or_default(root)?;
         let rendered = toml::to_string_pretty(&cfg)?;
         fs::write(&cfg_path, rendered)?;
         println!("created {}", cfg_path.display());
@@ -108,7 +108,7 @@ fn cmd_init(root: &Path) -> Result<ExitCode> {
 }
 
 fn load_lock(root: &Path) -> Result<AnchorsLock> {
-    let path = root.join(".stratum/anchors.lock");
+    let path = root.join(".ply/anchors.lock");
     if !path.exists() {
         return Ok(AnchorsLock {
             version: 1,
@@ -124,7 +124,7 @@ fn load_lock(root: &Path) -> Result<AnchorsLock> {
 
 fn cmd_check(root: &Path, strict: bool) -> Result<ExitCode> {
     let started = Instant::now();
-    let cfg = StratumConfig::load_or_default(root)?;
+    let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
     let lock = load_lock(root)?;
@@ -168,7 +168,7 @@ fn cmd_check(root: &Path, strict: bool) -> Result<ExitCode> {
                                 if prev.sig_hash != rec.sig_hash {
                                     errors += 1;
                                     eprintln!(
-                                        "error[E_SIGNATURE_DRIFT]: signature changed for `{}` ({} -> {})\n  --> {}:{}\n  help: verify `{}` still holds, then run `stratum ack`\n",
+                                        "error[E_SIGNATURE_DRIFT]: signature changed for `{}` ({} -> {})\n  --> {}:{}\n  help: verify `{}` still holds, then run `ply ack`\n",
                                         anchor.target,
                                         prev.sig_hash,
                                         rec.sig_hash,
@@ -179,7 +179,7 @@ fn cmd_check(root: &Path, strict: bool) -> Result<ExitCode> {
                                 } else if prev.body_hash != rec.body_hash {
                                     warnings += 1;
                                     eprintln!(
-                                        "warning[W_BODY_DRIFT]: implementation changed for `{}` ({} -> {})\n  --> {}:{}\n  help: review section {} and run `stratum ack`\n",
+                                        "warning[W_BODY_DRIFT]: implementation changed for `{}` ({} -> {})\n  --> {}:{}\n  help: review section {} and run `ply ack`\n",
                                         anchor.target,
                                         prev.body_hash,
                                         rec.body_hash,
@@ -225,7 +225,7 @@ fn cmd_check(root: &Path, strict: bool) -> Result<ExitCode> {
 
     let elapsed_ms = started.elapsed().as_millis();
     println!(
-        "stratum check: {} docs, {} source files ({} symbols), {} anchors verified in {}ms [{} errors, {} warnings]",
+        "ply check: {} docs, {} source files ({} symbols), {} anchors verified in {}ms [{} errors, {} warnings]",
         kg.docs.len(),
         syms.total_files(),
         syms.total_symbols(),
@@ -243,7 +243,7 @@ fn cmd_check(root: &Path, strict: bool) -> Result<ExitCode> {
 }
 
 fn cmd_ack(root: &Path) -> Result<ExitCode> {
-    let cfg = StratumConfig::load_or_default(root)?;
+    let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
 
@@ -271,7 +271,7 @@ fn cmd_ack(root: &Path) -> Result<ExitCode> {
         }
     }
 
-    let dir = root.join(".stratum");
+    let dir = root.join(".ply");
     fs::create_dir_all(&dir)?;
     let lock_path = dir.join("anchors.lock");
     fs::write(&lock_path, serde_json::to_string_pretty(&lock)?)?;
@@ -289,7 +289,7 @@ fn cmd_context(
     budget: Option<usize>,
     json_out: bool,
 ) -> Result<ExitCode> {
-    let cfg = StratumConfig::load_or_default(root)?;
+    let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
     let target_syms = syms.symbols_for_paths(paths);
@@ -301,7 +301,7 @@ fn cmd_context(
     }
 
     println!(
-        "# Stratum Context Bundle ({} / {} tokens · naive repo docs: {} tokens · pruned: {})\n",
+        "# Ply Context Bundle ({} / {} tokens · naive repo docs: {} tokens · pruned: {})\n",
         compiled.tokens_used,
         compiled.token_budget,
         compiled.naive_repo_doc_tokens,
@@ -325,7 +325,7 @@ fn cmd_context(
 }
 
 fn cmd_graph(root: &Path, json_out: bool) -> Result<ExitCode> {
-    let cfg = StratumConfig::load_or_default(root)?;
+    let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
 
     if json_out {
@@ -336,7 +336,7 @@ fn cmd_graph(root: &Path, json_out: bool) -> Result<ExitCode> {
     }
 
     println!(
-        "Stratum Knowledge Graph: {} nodes, {} edges",
+        "Ply Knowledge Graph: {} nodes, {} edges",
         kg.graph.node_count(),
         kg.graph.edge_count()
     );
@@ -355,23 +355,23 @@ fn cmd_graph(root: &Path, json_out: bool) -> Result<ExitCode> {
 }
 
 fn cmd_manifest(root: &Path) -> Result<ExitCode> {
-    let cfg = StratumConfig::load_or_default(root)?;
+    let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
-    let manifest = stratum_federation::build_manifest(&cfg.project.name, &kg);
+    let manifest = ply_federation::build_manifest(&cfg.project.name, &kg);
     println!("{}", serde_json::to_string_pretty(&manifest)?);
     Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_hover(root: &Path, symbol: &str) -> Result<ExitCode> {
-    let cfg = StratumConfig::load_or_default(root)?;
+    let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
-    let card = stratum_lsp::hover_for_symbol(&kg, symbol);
+    let card = ply_lsp::hover_for_symbol(&kg, symbol);
     println!("{}", serde_json::to_string_pretty(&card)?);
     Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_mcp() -> Result<ExitCode> {
-    let tools = stratum_mcp::advertised_tools();
+    let tools = ply_mcp::advertised_tools();
     println!("{}", serde_json::to_string_pretty(&tools)?);
     Ok(ExitCode::SUCCESS)
 }

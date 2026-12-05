@@ -20,5 +20,5 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test --workspace
-      - name: Dogfood Stratum check
-        run: cargo run -p stratum-cli -- check --strict
+      - name: Dogfood Ply check
+        run: cargo run -p ply-docs -- check --strict

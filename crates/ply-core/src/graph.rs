@@ -6,7 +6,7 @@ use petgraph::graph::{DiGraph, NodeIndex};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use crate::config::StratumConfig;
+use crate::config::PlyConfig;
 use crate::model::{AnchorKind, DocKind, Document};
 use crate::parser::parse_document;
 
@@ -57,7 +57,7 @@ pub struct KnowledgeGraph {
 
 impl KnowledgeGraph {
     /// Walks configured documentation directories and compiles the in-memory knowledge graph.
-    pub fn build_from_repo(repo_root: &Path, cfg: &StratumConfig) -> Result<Self> {
+    pub fn build_from_repo(repo_root: &Path, cfg: &PlyConfig) -> Result<Self> {
         let mut docs = HashMap::new();
 
         for doc_root in &cfg.project.docs {
@@ -145,7 +145,7 @@ impl KnowledgeGraph {
         &self,
         target_paths: &[String],
         symbols_in_targets: &HashSet<String>,
-        cfg: &StratumConfig,
+        cfg: &PlyConfig,
         budget_override: Option<usize>,
     ) -> CompiledContext {
         let budget = budget_override.unwrap_or(cfg.agent.default_token_budget);

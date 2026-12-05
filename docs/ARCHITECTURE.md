@@ -1,19 +1,19 @@
-# Stratum: Code-Bound Engineering Knowledge Engine
+# Ply: Code-Bound Engineering Knowledge Engine
 
 > **Plain Markdown in git at rest. Incremental semantic graph, drift compiler, agent context engine, and cross-repo contract verifier in motion.**
 
-Think of **Stratum** as **`rust-analyzer` + Obsidian + Linear + Pact (contract testing)**—compiled directly from your repository’s Markdown files and source-code AST into a single zero-runtime-dependency Rust binary.
+Think of **Ply** as **`rust-analyzer` + Obsidian + Linear + Pact (contract testing)**—compiled directly from your repository’s Markdown files and source-code AST into a single zero-runtime-dependency Rust binary.
 
 ---
 
 ## 1. Core Philosophy
 
-At agent speed, code changes 10× faster than prose. Stratum is built on four non-negotiable rules:
+At agent speed, code changes 10× faster than prose. Ply is built on four non-negotiable rules:
 
-1. **Git-native, zero lock-in:** Every document is a standard `.md` file stored in your repository. GitHub renders it, `ripgrep` searches it, PRs diff it, and deleting Stratum leaves clean Markdown behind.
+1. **Git-native, zero lock-in:** Every document is a standard `.md` file stored in your repository. GitHub renders it, `ripgrep` searches it, PRs diff it, and deleting Ply leaves clean Markdown behind.
 2. **Separate *Pinned Intent* from *Living State*:**
-   - **Invariants, Specs, and ADRs** represent human/team intent and decisions. Agents **must not** silently mutate them to match buggy code. Stratum *anchors* and *verifies* them.
-   - **Architecture Views** (dependency graphs, endpoint tables, module maps) represent current reality. Humans **should not** hand-maintain them. Stratum *generates* them from the AST + doc graph.
+   - **Invariants, Specs, and ADRs** represent human/team intent and decisions. Agents **must not** silently mutate them to match buggy code. Ply *anchors* and *verifies* them.
+   - **Architecture Views** (dependency graphs, endpoint tables, module maps) represent current reality. Humans **should not** hand-maintain them. Ply *generates* them from the AST + doc graph.
 3. **Semantic Anchors, never line numbers:** Docs bind to AST symbols (`[[sym:BillingService::charge]]`), schemas (`[[proto:billing.v1.ChargeRequest]]`), routes (`[[route:POST /v1/charges]]`), and tests (`[[test:tests/charge.rs::idempotency_retry]]`)—not brittle line numbers.
 4. **Dual-first-class consumers:** Built simultaneously for **agents** (deterministic, token-budgeted context via MCP/CLI) and **humans** (local-first graph, spec tracker, drift heatmap, and PR knowledge diffs).
 
@@ -21,7 +21,7 @@ At agent speed, code changes 10× faster than prose. Stratum is built on four no
 
 ## 2. Exact File Format & Conventions
 
-Stratum requires **no proprietary file extension**. Any `.md` file inside configured doc roots (default: `docs/`, `rfcs/`, `adrs/`, `README.md`) is parsed as CommonMark/GFM plus three lightweight extensions.
+Ply requires **no proprietary file extension**. Any `.md` file inside configured doc roots (default: `docs/`, `rfcs/`, `adrs/`, `README.md`) is parsed as CommonMark/GFM plus three lightweight extensions.
 
 ### 2.1 Typed Epistemic Frontmatter
 
@@ -35,7 +35,7 @@ status: active             # draft | active | implemented | verified | deprecate
 authority: binding         # binding | advisory | historical | ephemeral
 owners: ["@payments-core"]
 tags: ["billing", "stripe", "reliability"]
-export: true               # Exposes this doc in stratum-manifest.json for cross-repo consumers
+export: true               # Exposes this doc in ply-manifest.json for cross-repo consumers
 version: "2.4.0"           # Required when export: true
 anchors:
   - sym:BillingService::charge
@@ -57,7 +57,7 @@ Downstream callers such as [[ext:checkout::spec/payment-retries]] rely on a
 minimum **24-hour** key retention window.
 
 ## Live Topology
-```stratum-graph
+```ply-graph
 callers(sym:BillingService::charge, depth=2)
   + linked(kind=[invariant, adr], status=active)
 ```
@@ -65,19 +65,19 @@ callers(sym:BillingService::charge, depth=2)
 
 ### 2.2 Epistemic Kinds & Agent Authority Rules
 
-| Kind | Authority Default | Mutable by Agents? | Included in `stratum context`? | Lifecycle States |
+| Kind | Authority Default | Mutable by Agents? | Included in `ply context`? | Lifecycle States |
 | :--- | :--- | :--- | :--- | :--- |
 | `invariant` | `binding` | No (requires human approval) | **Always** when touching bound symbols | `draft → active → deprecated` |
 | `contract` | `binding` | Schema-locked; breaking changes trigger provider check | **Always** (both locally & in downstream consumers) | `draft → active → deprecated` |
 | `spec` | `advisory` → `binding` | Drafts yes; approved specs require PR review | When touching bound symbols or active milestone | `draft → approved → implemented → verified` |
 | `adr` | `historical` | Immutable once `accepted` | Only if `status: accepted` (never `superseded`) | `proposed → accepted → superseded` |
 | `runbook` | `advisory` | Suggestions allowed | On demand / incident tags | `active → stale` |
-| `view` | `ephemeral` | Auto-regenerated by Stratum | Summarized or queried on demand | Always live |
+| `view` | `ephemeral` | Auto-regenerated by Ply | Summarized or queried on demand | Always live |
 | `scratch` | `ephemeral` | Freely writable | **Excluded by default** (prevents context pollution) | Auto-archives after N days |
 
 ### 2.3 Anchor Syntax (`[[...]]`)
 
-Stratum uses a unified wikilink grammar that stays readable as plain text:
+Ply uses a unified wikilink grammar that stays readable as plain text:
 
 | Prefix | Target | Resolution Mechanism |
 | :--- | :--- | :--- |
@@ -87,21 +87,21 @@ Stratum uses a unified wikilink grammar that stays readable as plain text:
 | `[[proto:pkg.v1.Message]]` | Protobuf / gRPC message or RPC | Tree-sitter proto parser |
 | `[[table:public.invoices]]` | SQL / Prisma / Drizzle schema table | SQL/DDL extractor |
 | `[[test:path::test_name]]` | Verification test case | Test AST node + optional JUnit/cargo-test result link |
-| `[[adr/014-retry-storm]]` | Internal Stratum doc node | Graph node ID |
-| `[[ext:billing::contract/idempotent-writes]]` | Cross-repo federated contract | Resolved via `stratum.toml` + `stratum.lock` |
+| `[[adr/014-retry-storm]]` | Internal Ply doc node | Graph node ID |
+| `[[ext:billing::contract/idempotent-writes]]` | Cross-repo federated contract | Resolved via `ply.toml` + `ply.lock` |
 
-### 2.4 Lock-Free Drift Fingerprinting (`.stratum/anchors.lock`)
+### 2.4 Lock-Free Drift Fingerprinting (`.ply/anchors.lock`)
 
-How does Stratum detect *granular* drift without polluting every Markdown file with noisy hashes?
+How does Ply detect *granular* drift without polluting every Markdown file with noisy hashes?
 
-- Stratum maintains a compact, git-committed lockfile at `.stratum/anchors.lock` (or inline optional `<!-- stratum:hash=... -->` comments if teams prefer single-file locality).
-- For every anchor binding `(doc_id, section_heading, symbol_id)`, Stratum stores **two hashes**:
+- Ply maintains a compact, git-committed lockfile at `.ply/anchors.lock` (or inline optional `<!-- ply:hash=... -->` comments if teams prefer single-file locality).
+- For every anchor binding `(doc_id, section_heading, symbol_id)`, Ply stores **two hashes**:
   1. **`sig_hash`**: Hash of the symbol's public signature / schema (types, parameters, return type, exported fields). Changing this triggers a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
-  2. **`body_hash`**: Normalized AST hash of the implementation body (whitespace & comment insensitive). Changing this triggers a **Soft Drift** warning (`W_BODY_DRIFT`), telling the human/agent: *"You changed the logic of `BillingService::charge`—verify section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `stratum ack`."*
+  2. **`body_hash`**: Normalized AST hash of the implementation body (whitespace & comment insensitive). Changing this triggers a **Soft Drift** warning (`W_BODY_DRIFT`), telling the human/agent: *"You changed the logic of `BillingService::charge`—verify section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
 
 ---
 
-## 3. Repository Configuration (`stratum.toml`)
+## 3. Repository Configuration (`ply.toml`)
 
 Teams add **one** config file to the repo root—**not** a runtime library dependency in `Cargo.toml` or `package.json`:
 
@@ -124,7 +124,7 @@ exclude_kinds = ["scratch"]
 always_include_kinds = ["invariant", "contract"]
 
 [federation]
-registry = "oci://ghcr.io/acme/stratum-contracts"
+registry = "oci://ghcr.io/acme/ply-contracts"
 publish_on_branch = "main"
 
 [federation.dependencies]
@@ -136,13 +136,13 @@ events  = { package = "platform-events", version = "^1.8" }
 
 ## 4. Rust Engine Architecture
 
-Rust is the ideal foundation because Stratum must run **sub-50ms incremental checks** on every file save, pre-commit hook, LSP keystroke, and agent tool call—distributed as a **single static binary** with zero Node/Python runtime friction.
+Rust is the ideal foundation because Ply must run **sub-50ms incremental checks** on every file save, pre-commit hook, LSP keystroke, and agent tool call—distributed as a **single static binary** with zero Node/Python runtime friction.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                          stratum (Single Binary)                        │
+│                          ply (Single Binary)                        │
 ├─────────────┬──────────────┬───────────────┬──────────────┬─────────────┤
-│  stratum    │  stratum     │  stratum      │  stratum     │  stratum    │
+│  ply    │  ply     │  ply      │  ply     │  ply    │
 │  check/ctx  │  mcp         │  lsp          │  ui          │  federate   │
 │  (CLI / CI) │  (Agents)    │  (Editors)    │  (Web / App) │  (OCI/Lock) │
 └──────┬──────┴──────┬───────┴───────┬───────┴──────┬───────┴──────┬──────┘
@@ -151,7 +151,7 @@ Rust is the ideal foundation because Stratum must run **sub-50ms incremental che
 ┌─────────────────────────────────────────────────────────────────────────┐
 │               Incremental Query Engine (Salsa-inspired)                 │
 │  • Memoized dependency queries (only re-index touched files on save)    │
-│  • Petgraph in-memory Knowledge Graph + SQLite (.stratum/index.db)      │
+│  • Petgraph in-memory Knowledge Graph + SQLite (.ply/index.db)      │
 │  • Context Ranker (graph distance × authority weight × token budget)    │
 └──────────────────┬───────────────────────────────────┬──────────────────┘
                    ▼                                   ▼
@@ -159,7 +159,7 @@ Rust is the ideal foundation because Stratum must run **sub-50ms incremental che
 │     Markdown CST & Frontmatter    │ │     Multi-Language AST Indexer    │
 │  • pulldown-cmark + YAML parser   │ │  • tree-sitter (Rust/TS/Py/Go/    │
 │  • [[anchor]] extractor           │ │    Java/Proto/SQL/OpenAPI)        │
-│  • ```stratum-graph``` DSL parser │ │  • Normalized sig_hash & body_hash│
+│  • ```ply-graph``` DSL parser │ │  • Normalized sig_hash & body_hash│
 └───────────────────────────────────┘ └───────────────────────────────────┘
 ```
 
@@ -167,48 +167,48 @@ Rust is the ideal foundation because Stratum must run **sub-50ms incremental che
 - **`tree-sitter` + language grammars**: Fast, error-tolerant incremental AST parsing across polyglot repos (Rust, TS, Python, Go, Protobuf, SQL) without needing language-specific compilers installed.
 - **`pulldown-cmark` + `serde_yaml`**: Exact byte-span tracking for every Markdown heading, paragraph, and `[[anchor]]` so LSP diagnostics and drift warnings point to the exact line and column.
 - **`salsa` (same incremental framework powering `rust-analyzer`)**: Recomputing the graph after editing one file takes milliseconds.
-- **`petgraph` + `rusqlite` (FTS5)**: Instant graph traversals (`callers()`, `downstream_of()`, `shortest_path()`) combined with full-text search persisted in `.stratum/index.db` (gitignored).
+- **`petgraph` + `rusqlite` (FTS5)**: Instant graph traversals (`callers()`, `downstream_of()`, `shortest_path()`) combined with full-text search persisted in `.ply/index.db` (gitignored).
 - **`tower-lsp`**: Native Language Server Protocol support for VS Code, Cursor, Neovim, and Zed.
 - **`rmcp` (Rust MCP SDK)**: Zero-overhead stdio/SSE Model Context Protocol server for coding agents.
-- **`axum` + `rust-embed`**: Embeds the entire local-first web UI right inside the binary (`stratum ui` opens `http://127.0.0.1:4173` with live WebSocket reloads via `notify`).
+- **`axum` + `rust-embed`**: Embeds the entire local-first web UI right inside the binary (`ply ui` opens `http://127.0.0.1:4173` with live WebSocket reloads via `notify`).
 
 ---
 
 ## 5. How Teams & Agents Actually Use It
 
 ### 5.1 Installation & Setup (Zero Runtime Dependency)
-Teams never import Stratum into production code. They install the CLI via Homebrew, Cargo, Nix, mise, or a single GitHub Action:
+Teams never import Ply into production code. They install the CLI via Homebrew, Cargo, Nix, mise, or a single GitHub Action:
 
 ```bash
-brew install stratum-cli          # or: cargo install stratum-cli
-stratum init                      # detects languages, creates stratum.toml, indexes existing docs/
-stratum ui                        # opens interactive graph + spec board + drift dashboard
+brew install ply-docs          # or: cargo install ply-docs
+ply init                      # detects languages, creates ply.toml, indexes existing docs/
+ply ui                        # opens interactive graph + spec board + drift dashboard
 ```
 
-### 5.2 Visualizing It (`stratum ui` & `stratum build`)
-- **Local interactive app (`stratum ui`)**: Runs locally against your working tree with live file-watching. Includes:
+### 5.2 Visualizing It (`ply ui` & `ply build`)
+- **Local interactive app (`ply ui`)**: Runs locally against your working tree with live file-watching. Includes:
   - **Knowledge Graph:** Zoomable graph of Code Modules ↔ Specs ↔ Invariants ↔ ADRs ↔ Upstream Contracts.
   - **Spec Board (Linear-style):** Filter specs by status (`draft`, `approved`, `implemented`, `verified`), owner, and linked test pass/fail badges.
   - **Drift Heatmap:** Highlights stale doc sections side-by-side with the git diff of the code symbols that drifted.
-  - **PR Knowledge Diff (`stratum diff main..HEAD`)**: Summarizes *intent changes* before you read raw code diffs—which invariants were touched, which specs advanced, which contracts shifted.
-- **Static portal (`stratum build --out dist/`)**: Compiles the graph, docs, and search index into a static HTML/WASM bundle you can publish on every merge to GitHub Pages / internal docs hosting.
-- **In-Editor (`stratum lsp`)**: Hover over `fn charge(...)` in your IDE and immediately see bound Invariants, active ADRs, and linked Specs without leaving your code.
+  - **PR Knowledge Diff (`ply diff main..HEAD`)**: Summarizes *intent changes* before you read raw code diffs—which invariants were touched, which specs advanced, which contracts shifted.
+- **Static portal (`ply build --out dist/`)**: Compiles the graph, docs, and search index into a static HTML/WASM bundle you can publish on every merge to GitHub Pages / internal docs hosting.
+- **In-Editor (`ply lsp`)**: Hover over `fn charge(...)` in your IDE and immediately see bound Invariants, active ADRs, and linked Specs without leaving your code.
 
 ### 5.3 Pointing Agents at It (MCP + CLI + `AGENTS.md`)
 
-You wire agents into Stratum in **two ways**:
+You wire agents into Ply in **two ways**:
 
-1. **MCP Server (`stratum mcp`)** — Configured once in the team's IDE/agent config:
-   - `stratum_context(paths, symbols, token_budget)` → Returns a ranked, de-duplicated, token-budgeted bundle of **binding invariants → active contracts → relevant specs → non-superseded ADRs**.
-   - `stratum_check_diff(base_ref)` → Runs before the agent opens a PR or declares done; surfaces broken anchors, signature drift, and touched invariants.
-   - `stratum_query_graph(query)` → Lets agents traverse architecture relationships without grepping 40 files.
-   - `stratum_draft_adr(title, supersedes, anchors)` → Generates a properly formatted, anchored ADR ready for human sign-off.
+1. **MCP Server (`ply mcp`)** — Configured once in the team's IDE/agent config:
+   - `ply_context(paths, symbols, token_budget)` → Returns a ranked, de-duplicated, token-budgeted bundle of **binding invariants → active contracts → relevant specs → non-superseded ADRs**.
+   - `ply_check_diff(base_ref)` → Runs before the agent opens a PR or declares done; surfaces broken anchors, signature drift, and touched invariants.
+   - `ply_query_graph(query)` → Lets agents traverse architecture relationships without grepping 40 files.
+   - `ply_draft_adr(title, supersedes, anchors)` → Generates a properly formatted, anchored ADR ready for human sign-off.
 2. **CLI Fallback + 6-line `AGENTS.md` rule** — Works with *any* agent (even shell-only ones):
    ```markdown
-   ## Engineering Knowledge (Stratum)
-   - Before modifying code, run `stratum context --for <files>` to load binding invariants, contracts, and active ADRs.
+   ## Engineering Knowledge (Ply)
+   - Before modifying code, run `ply context --for <files>` to load binding invariants, contracts, and active ADRs.
    - Do not modify `kind: invariant` or `kind: contract` docs without explicit user approval.
-   - Before finishing, run `stratum check --diff` and reconcile or flag any drifted anchors.
+   - Before finishing, run `ply check --diff` and reconcile or flag any drifted anchors.
    ```
 
 ---
@@ -217,7 +217,7 @@ You wire agents into Stratum in **two ways**:
 
 Monorepos are easy; real companies run 15–200 microservices across separate repositories. A hardcoded GitHub URL to another repo’s `README.md` is dead on arrival.
 
-Stratum solves this with **Federated Doc Contracts**, borrowing the best ideas from **Cargo lockfiles**, **OCI artifacts**, and **Pact consumer-driven contract testing**.
+Ply solves this with **Federated Doc Contracts**, borrowing the best ideas from **Cargo lockfiles**, **OCI artifacts**, and **Pact consumer-driven contract testing**.
 
 ### 6.1 How It Works (4-Step Protocol)
 
@@ -225,14 +225,14 @@ Stratum solves this with **Federated Doc Contracts**, borrowing the best ideas f
 ┌───────────────────────────┐            OCI / S3 / Git Registry            ┌───────────────────────────┐
 │   Provider Repo           │     ┌───────────────────────────────────┐     │   Consumer Repo           │
 │   (billing-service)       │     │  billing-service@2.4.0            │     │   (checkout-service)      │
-│                           │────▶│  • stratum-manifest.json (signed) │◀────│                           │
-│  docs/contracts/          │push │  • exported invariants & specs    │pull │  stratum.toml:            │
+│                           │────▶│  • ply-manifest.json (signed) │◀────│                           │
+│  docs/contracts/          │push │  • exported invariants & specs    │pull │  ply.toml:            │
 │    idempotent-writes.md   │     │  • AST/proto/route sig_hashes     │     │    billing = "^2.4"       │
-│  proto/billing.proto      │     │  • consumer lockfile registry     │     │  stratum.lock (pinned!)   │
+│  proto/billing.proto      │     │  • consumer lockfile registry     │     │  ply.lock (pinned!)   │
 └─────────────┬─────────────┘     └─────────────────┬─────────────────┘     └─────────────┬─────────────┘
               │                                     │                                     │
               │  PR in billing-service:             │                                     │
-              │  `stratum check --can-i-deploy` ────┘                                     │
+              │  `ply check --can-i-deploy` ────┘                                     │
               │  Queries consumer lockfiles -> reports blast radius                       │
               │  across checkout, subscriptions, ledger-worker!                           │
 ```
@@ -241,19 +241,19 @@ Stratum solves this with **Federated Doc Contracts**, borrowing the best ideas f
 Docs marked `export: true` (`kind: contract` or `kind: invariant`) bind to boundary interfaces (`[[proto:...]]`, `[[route:...]]`, `[[event:...]]`, or public SDK symbols).
 On merge to `main`, CI runs:
 ```bash
-stratum publish
+ply publish
 ```
-This compiles a tiny, content-addressed **`stratum-manifest.json`** (~10–50 KB) containing:
+This compiles a tiny, content-addressed **`ply-manifest.json`** (~10–50 KB) containing:
 - Exported contract/invariant text + metadata + semver version
 - Normalized AST/schema fingerprints (`sig_hash`) of every anchored interface (OpenAPI, Protobuf, Kafka schema)
 - Active ADRs tagged `export: true`
-- Published as an OCI artifact (`oci://ghcr.io/acme/stratum-contracts/billing-service:2.4.0`), S3 object, or Git release asset.
+- Published as an OCI artifact (`oci://ghcr.io/acme/ply-contracts/billing-service:2.4.0`), S3 object, or Git release asset.
 
 #### Step 2: Consumer Subscribes & Pins (`checkout-service`)
-`checkout-service` declares its upstream doc dependencies in `stratum.toml`, and `stratum sync` writes **`stratum.lock`**:
+`checkout-service` declares its upstream doc dependencies in `ply.toml`, and `ply sync` writes **`ply.lock`**:
 
 ```toml
-# stratum.lock (committed to git — deterministic & offline-friendly)
+# ply.lock (committed to git — deterministic & offline-friendly)
 [[package]]
 name = "billing-service"
 version = "2.4.0"
@@ -274,18 +274,18 @@ Payment submission in [[sym:CheckoutFlow::submit]] relies on
 [[ext:billing::contract/idempotent-writes]] for safe automatic retries.
 ```
 
-And crucially: **agents working in `checkout-service` get upstream truth automatically.** When an agent runs `stratum context --for src/checkout/flow.rs`, Stratum follows the `[[ext:billing::...]]` edge into the cached `stratum.lock` snapshot and injects `billing-service`'s exact idempotency contract—without needing access to the `billing-service` repo!
+And crucially: **agents working in `checkout-service` get upstream truth automatically.** When an agent runs `ply context --for src/checkout/flow.rs`, Ply follows the `[[ext:billing::...]]` edge into the cached `ply.lock` snapshot and injects `billing-service`'s exact idempotency contract—without needing access to the `billing-service` repo!
 
 #### Step 3: Consumer-Side Verification (`checkout-service` CI)
-When `checkout-service` updates its dependency (`stratum update billing`), Stratum diffs the old vs. new contract hashes:
-- If `billing-service` changed an exported invariant or `proto:billing.v1.ChargeRequest` signature, `stratum check` flags every local doc and code anchor in `checkout-service` that depends on it—and hands the exact diff to an agent/engineer to adapt before upgrading.
+When `checkout-service` updates its dependency (`ply update billing`), Ply diffs the old vs. new contract hashes:
+- If `billing-service` changed an exported invariant or `proto:billing.v1.ChargeRequest` signature, `ply check` flags every local doc and code anchor in `checkout-service` that depends on it—and hands the exact diff to an agent/engineer to adapt before upgrading.
 
-#### Step 4: Provider-Side Blast Radius (`stratum check --can-i-deploy`)
-Just like Pact's *Can I Deploy?*, whenever a consumer merges `stratum.lock`, its lightweight consumer-edge list (`checkout-service@main -> billing::contract/idempotent-writes@2.4.0`) is registered in the shared manifest index.
+#### Step 4: Provider-Side Blast Radius (`ply check --can-i-deploy`)
+Just like Pact's *Can I Deploy?*, whenever a consumer merges `ply.lock`, its lightweight consumer-edge list (`checkout-service@main -> billing::contract/idempotent-writes@2.4.0`) is registered in the shared manifest index.
 
 When an engineer or agent opens a PR in **`billing-service`** that edits `POST /v1/charges` or weakens the 24-hour idempotency invariant:
 ```
-$ stratum check --can-i-deploy
+$ ply check --can-i-deploy
 ✗ BREAKING CONTRACT IMPACT on billing::contract/idempotent-writes (v2.4.0)
   Anchor mutated: proto:billing.v1.ChargeRequest (field `idempotency_key` changed optionality)
 
@@ -297,8 +297,8 @@ $ stratum check --can-i-deploy
   Action: Bump major version (3.0.0), author migration ADR, or preserve backward compatibility.
 ```
 
-#### Step 5: Org-Wide Federated Map (`stratum ui --federated`)
-Point `stratum ui --federated` at your OCI/S3 contract registry to render an **interactive multi-repo architecture graph** across the entire organization—showing every service, exported contract, version skew, and live drift status across teams, without ever forcing a monorepo.
+#### Step 5: Org-Wide Federated Map (`ply ui --federated`)
+Point `ply ui --federated` at your OCI/S3 contract registry to render an **interactive multi-repo architecture graph** across the entire organization—showing every service, exported contract, version skew, and live drift status across teams, without ever forcing a monorepo.
 
 ---
 
@@ -306,7 +306,7 @@ Point `stratum ui --federated` at your OCI/S3 contract registry to render an **i
 
 | Phase | Effort | What You Get Immediately |
 | :--- | :--- | :--- |
-| **Day 1** | 5 min (`stratum init`) | Indexes existing Markdown + code AST; interactive graph (`stratum ui`) + `stratum context` for agents |
-| **Week 1** | Add frontmatter to top 5 critical docs | `kind: invariant` + `[[sym:...]]` anchors; `stratum check` in CI catches doc drift on PRs |
-| **Month 1** | Enable `stratum lsp` + `stratum mcp` | Agents auto-load scoped context; engineers see ADR/Invariant hovers directly in VS Code / Neovim |
-| **Quarter 1** | Enable `[federation]` across services | Cross-repo `[[ext:...]]` links, `stratum.lock` pinning, and `--can-i-deploy` contract blast-radius checks |
+| **Day 1** | 5 min (`ply init`) | Indexes existing Markdown + code AST; interactive graph (`ply ui`) + `ply context` for agents |
+| **Week 1** | Add frontmatter to top 5 critical docs | `kind: invariant` + `[[sym:...]]` anchors; `ply check` in CI catches doc drift on PRs |
+| **Month 1** | Enable `ply lsp` + `ply mcp` | Agents auto-load scoped context; engineers see ADR/Invariant hovers directly in VS Code / Neovim |
+| **Quarter 1** | Enable `[federation]` across services | Cross-repo `[[ext:...]]` links, `ply.lock` pinning, and `--can-i-deploy` contract blast-radius checks |

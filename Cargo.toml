@@ -1,19 +1,19 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/stratum-core",
-    "crates/stratum-ast",
-    "crates/stratum-federation",
-    "crates/stratum-mcp",
-    "crates/stratum-lsp",
-    "crates/stratum-cli",
+    "crates/ply-core",
+    "crates/ply-ast",
+    "crates/ply-federation",
+    "crates/ply-mcp",
+    "crates/ply-lsp",
+    "crates/ply-cli",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-repository = "https://github.com/drewjst/stratum"
+repository = "https://github.com/drewjst/ply-docs"
 
 [workspace.dependencies]
 anyhow = "1.0"
@@ -27,8 +27,8 @@ sha2 = "0.10"
 toml = "0.8"
 walkdir = "2.5"
 
-stratum-core = { path = "crates/stratum-core" }
-stratum-ast = { path = "crates/stratum-ast" }
-stratum-federation = { path = "crates/stratum-federation" }
-stratum-mcp = { path = "crates/stratum-mcp" }
-stratum-lsp = { path = "crates/stratum-lsp" }
+ply-core = { path = "crates/ply-core" }
+ply-ast = { path = "crates/ply-ast" }
+ply-federation = { path = "crates/ply-federation" }
+ply-mcp = { path = "crates/ply-mcp" }
+ply-lsp = { path = "crates/ply-lsp" }
