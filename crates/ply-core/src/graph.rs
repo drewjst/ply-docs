@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::config::PlyConfig;
-use crate::lock::resolve_anchor;
+use crate::lock::{resolve_anchor, resolved_evidence};
 use crate::model::{AnchorKind, Authority, DocKind, Document, Evidence};
 use crate::parser::parse_document;
 
@@ -332,7 +332,7 @@ impl KnowledgeGraph {
                 kind: doc.kind,
                 authority: doc.authority,
                 editable_by_agent,
-                evidence: doc.evidence(),
+                evidence: resolved_evidence(doc, syms),
                 reason: candidate.reason,
                 approx_tokens: doc.approx_tokens,
                 body: doc.body.clone(),
@@ -454,6 +454,29 @@ mod tests {
         let ctx = compile(&[("docs/a.md", &inv)], 1);
         assert_eq!(ids(&ctx), vec!["inv/a"]);
         assert!(ctx.over_budget);
+    }
+
+    /// The evidence label tells an agent how far to trust a doc. A citation of
+    /// a test that no longer exists is not evidence.
+    #[test]
+    fn slice_evidence_counts_only_anchors_that_resolve() {
+        let cites_missing_test = doc(
+            "inv/a",
+            "invariant",
+            "",
+            "[[sym:Billing::charge]] enforced by [[test:no_such_test]]",
+        );
+        let cites_nothing_real = doc("inv/b", "invariant", "", "[[test:no_such_test]]");
+        let ctx = compile(
+            &[
+                ("docs/a.md", &cites_missing_test),
+                ("docs/b.md", &cites_nothing_real),
+            ],
+            6000,
+        );
+        let evidence = |id: &str| ctx.slices.iter().find(|s| s.doc_id == id).unwrap().evidence;
+        assert_eq!(evidence("inv/a"), Evidence::Anchored);
+        assert_eq!(evidence("inv/b"), Evidence::Prose);
     }
 
     /// When a relevant doc does not fit, the agent is told that it exists.

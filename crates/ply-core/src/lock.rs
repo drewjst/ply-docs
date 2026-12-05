@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::graph::KnowledgeGraph;
-use crate::model::{Anchor, AnchorKind, Document};
+use crate::model::{Anchor, AnchorKind, Document, Evidence};
 
 pub const LOCK_PATH: &str = ".ply/anchors.lock";
 pub const LOCK_VERSION: u32 = 2;
@@ -153,6 +153,27 @@ pub fn resolve_anchor<'a>(syms: &'a SymbolIndex, anchor: &Anchor) -> Resolution<
         AnchorKind::Test => syms.resolve_test(&anchor.target),
         _ => syms.resolve(&anchor.target),
     }
+}
+
+/// The evidence tier that a doc's anchors support. A `sym` or `test` anchor
+/// counts only when it resolves to exactly one symbol, so a doc whose cited
+/// test was renamed or deleted is not reported as backed by a test.
+pub fn resolved_evidence(doc: &Document, syms: &SymbolIndex) -> Evidence {
+    let mut evidence = Evidence::Prose;
+    for anchor in &doc.anchors {
+        let tier = match anchor.kind {
+            AnchorKind::Doc | AnchorKind::Ext => continue,
+            AnchorKind::Sym | AnchorKind::Test
+                if !matches!(resolve_anchor(syms, anchor), Resolution::Unique(_)) =>
+            {
+                continue
+            }
+            AnchorKind::Test => Evidence::Tested,
+            _ => Evidence::Anchored,
+        };
+        evidence = evidence.max(tier);
+    }
+    evidence
 }
 
 /// Hashes what a doc claims: its text, and the fields that decide how much

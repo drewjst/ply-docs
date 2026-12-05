@@ -9,7 +9,9 @@ use serde::Serialize;
 
 use crate::config::PlyConfig;
 use crate::graph::KnowledgeGraph;
-use crate::lock::{anchor_key, doc_text_hash, resolve_anchor, Lock, LockState, LOCK_PATH};
+use crate::lock::{
+    anchor_key, doc_text_hash, resolve_anchor, resolved_evidence, Lock, LockState, LOCK_PATH,
+};
 use crate::model::{AnchorKind, Evidence};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -300,7 +302,9 @@ pub fn verify(
         if !doc.is_binding() {
             continue;
         }
-        report.binding_docs.insert(doc.id.clone(), doc.evidence());
+        report
+            .binding_docs
+            .insert(doc.id.clone(), resolved_evidence(doc, syms));
         lockable += 1;
         if !have_lock {
             continue;
@@ -629,6 +633,8 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("not a test function"));
+        // A citation that does not resolve to a test is not evidence.
+        assert_eq!(report.binding_docs["inv/t"], Evidence::Prose);
     }
 
     #[test]

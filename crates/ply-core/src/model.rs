@@ -168,20 +168,4 @@ impl Document {
     pub fn is_binding(&self) -> bool {
         self.authority == Authority::Binding
     }
-
-    /// The evidence tier that the doc declares through its anchors. `verify`
-    /// reports separately whether those anchors resolve.
-    pub fn evidence(&self) -> Evidence {
-        if self.anchors.iter().any(|a| a.kind == AnchorKind::Test) {
-            Evidence::Tested
-        } else if self
-            .anchors
-            .iter()
-            .any(|a| !matches!(a.kind, AnchorKind::Doc | AnchorKind::Ext))
-        {
-            Evidence::Anchored
-        } else {
-            Evidence::Prose
-        }
-    }
 }
