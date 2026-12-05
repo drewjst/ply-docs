@@ -297,7 +297,10 @@ fn lock_at_ref(root: &Path, base: &str) -> Result<LockState> {
         .arg("-C")
         .arg(root)
         .arg("show")
-        .arg(format!("{base}:{LOCK_PATH}"))
+        // `./` makes git resolve the path against `root`. Without it, git
+        // resolves from the top of the repository, which is a different
+        // directory when the Ply root is a subdirectory.
+        .arg(format!("{base}:./{LOCK_PATH}"))
         .output()
         .context("failed to run git")?;
     if !show.status.success() {
