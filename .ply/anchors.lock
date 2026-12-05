@@ -9,7 +9,7 @@
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:parse_document","symbol":"ply_core::parser::parse_document","sig":"6ba423039695d8ed","body":"5a33426ede62ed95"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"3d991cc5d147f40c"}
 {"bind":"inv/agent-authority-boundaries","anchor":"sym:KnowledgeGraph::compile_context","symbol":"ply_core::graph::KnowledgeGraph::compile_context","sig":"3cab63a8bfd72944","body":"51fe4dc72952563c"}
-{"bind":"inv/agent-authority-boundaries","anchor":"test:invariant_and_contract_slices_are_never_agent_editable","symbol":"ply_core::graph::tests::invariant_and_contract_slices_are_never_agent_editable","sig":"5c80808680237463","body":"630e082b0fb30f56"}
+{"bind":"inv/agent-authority-boundaries","anchor":"test:invariant_and_contract_slices_are_never_agent_editable","symbol":"ply_core::graph::tests::invariant_and_contract_slices_are_never_agent_editable","sig":"5c80808680237463","body":"7673d15437fc7119"}
 {"bind":"inv/agent-authority-boundaries","anchor":"test:scratch_docs_are_excluded_by_default","symbol":"ply_core::graph::tests::scratch_docs_are_excluded_by_default","sig":"eb48702621b96afc","body":"ec8534fd8c00c968"}
 {"bind":"inv/agent-authority-boundaries","anchor":"test:superseded_and_deprecated_docs_never_reach_the_agent","symbol":"ply_core::graph::tests::superseded_and_deprecated_docs_never_reach_the_agent","sig":"7d82516b00df6047","body":"0289106f0324cf30"}
 {"bind":"inv/zero-ceremony","anchor":"sym:PlyConfig::load_or_default","symbol":"ply_core::config::PlyConfig::load_or_default","sig":"6de4db0f60f27d63","body":"b8acee82050a3c0c"}

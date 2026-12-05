@@ -424,12 +424,14 @@ mod tests {
         let inv = doc("inv/a", "invariant", "", "[[sym:Billing::charge]]");
         let contract = doc("contract/a", "contract", "", "[[sym:Billing::charge]]");
         let advisory_inv = doc("inv/b", "invariant", "authority: advisory\n", "text");
+        let advisory_contract = doc("contract/b", "contract", "authority: advisory\n", "text");
         let spec = doc("spec/a", "spec", "", "[[sym:Billing::charge]]");
         let ctx = compile(
             &[
                 ("docs/a.md", &inv),
                 ("docs/b.md", &contract),
                 ("docs/c.md", &advisory_inv),
+                ("docs/e.md", &advisory_contract),
                 ("docs/d.md", &spec),
             ],
             6000,
@@ -438,7 +440,7 @@ mod tests {
             let locked = matches!(slice.kind, DocKind::Invariant | DocKind::Contract);
             assert_eq!(slice.editable_by_agent, !locked, "{}", slice.doc_id);
         }
-        assert_eq!(ctx.slices.len(), 4);
+        assert_eq!(ctx.slices.len(), 5);
     }
 
     /// A binding rule about the code being edited is not optional context.

@@ -682,6 +682,17 @@ mod tests {
         assert_eq!(outside, 3);
     }
 
+    /// A citation that matches two tests names neither, so it backs nothing.
+    #[test]
+    fn an_ambiguous_test_citation_is_not_evidence() {
+        let code = "#[cfg(test)]\nmod a {\n    #[test]\n    fn dup() {}\n}\n#[cfg(test)]\nmod b {\n    #[test]\n    fn dup() {}\n}\n";
+        let doc = "---\nid: inv/t\nkind: invariant\n---\n# T\n\nEnforced by [[test:dup]].\n";
+        let docs: &[(&str, &str)] = &[("docs/invariants/t.md", doc)];
+        let report = run(docs, code, &LockState::Missing);
+        assert!(report.has("E_AMBIGUOUS_ANCHOR"));
+        assert_eq!(report.binding_docs["inv/t"], Evidence::Prose);
+    }
+
     #[test]
     fn ambiguous_anchor_is_an_error_that_lists_the_candidates() {
         let code = "pub mod a { pub fn load() {} }\npub mod b { pub fn load() {} }\n";

@@ -643,6 +643,8 @@ impl BillingService {
         };
         assert_eq!(body("let _ = (a, a,);"), body("let _ = (a, a);"));
         assert_eq!(body("drop(a,);"), body("drop(a);"));
+        // Inside a macro call, a lone trailing comma might be a tuple's.
+        assert_ne!(body("let _ = vec![(a,)];"), body("let _ = vec![(a)];"));
     }
 
     /// rustfmt adds a comma after the last predicate when it wraps a `where`
