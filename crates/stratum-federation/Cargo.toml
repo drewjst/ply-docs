@@ -1,0 +1,11 @@
+[package]
+name = "stratum-federation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-repo federated doc contracts, stratum-manifest.json export, stratum.lock pinning, and --can-i-deploy blast-radius verification."
+
+[dependencies]
+serde.workspace = true
+stratum-core.workspace = true

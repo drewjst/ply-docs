@@ -1,0 +1,147 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StratumConfig {
+    #[serde(default)]
+    pub project: ProjectConfig,
+    #[serde(default)]
+    pub drift: DriftConfig,
+    #[serde(default)]
+    pub agent: AgentConfig,
+    #[serde(default)]
+    pub federation: FederationConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectConfig {
+    #[serde(default = "default_project_name")]
+    pub name: String,
+    #[serde(default = "default_doc_roots")]
+    pub docs: Vec<String>,
+    #[serde(default = "default_code_roots")]
+    pub code: Vec<String>,
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        Self {
+            name: default_project_name(),
+            docs: default_doc_roots(),
+            code: default_code_roots(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftConfig {
+    #[serde(default = "default_error")]
+    pub broken_anchor: String,
+    #[serde(default = "default_error")]
+    pub signature_drift: String,
+    #[serde(default = "default_warn")]
+    pub body_drift: String,
+}
+
+impl Default for DriftConfig {
+    fn default() -> Self {
+        Self {
+            broken_anchor: default_error(),
+            signature_drift: default_error(),
+            body_drift: default_warn(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConfig {
+    #[serde(default = "default_budget")]
+    pub default_token_budget: usize,
+    #[serde(default = "default_exclude_kinds")]
+    pub exclude_kinds: Vec<String>,
+    #[serde(default = "default_always_kinds")]
+    pub always_include_kinds: Vec<String>,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            default_token_budget: default_budget(),
+            exclude_kinds: default_exclude_kinds(),
+            always_include_kinds: default_always_kinds(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FederationConfig {
+    pub registry: Option<String>,
+    pub publish_on_branch: Option<String>,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, FederationDependency>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FederationDependency {
+    pub package: String,
+    pub version: String,
+}
+
+fn default_project_name() -> String {
+    "unnamed-repo".to_string()
+}
+
+fn default_doc_roots() -> Vec<String> {
+    vec!["docs".to_string(), "rfcs".to_string(), "adrs".to_string()]
+}
+
+fn default_code_roots() -> Vec<String> {
+    vec![
+        "src".to_string(),
+        "crates".to_string(),
+        "packages".to_string(),
+    ]
+}
+
+fn default_error() -> String {
+    "error".to_string()
+}
+
+fn default_warn() -> String {
+    "warn".to_string()
+}
+
+fn default_budget() -> usize {
+    6000
+}
+
+fn default_exclude_kinds() -> Vec<String> {
+    vec!["scratch".to_string()]
+}
+
+fn default_always_kinds() -> Vec<String> {
+    vec!["invariant".to_string(), "contract".to_string()]
+}
+
+impl StratumConfig {
+    /// Loads `stratum.toml` if present, or falls back to zero-ceremony defaults.
+    pub fn load_or_default(repo_root: &Path) -> Result<Self> {
+        let path = repo_root.join("stratum.toml");
+        if !path.exists() {
+            let mut cfg = Self::default();
+            if let Some(name) = repo_root.file_name().and_then(|n| n.to_str()) {
+                cfg.project.name = name.to_string();
+            }
+            return Ok(cfg);
+        }
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let cfg: Self =
+            toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
+        Ok(cfg)
+    }
+}

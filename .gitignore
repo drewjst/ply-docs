@@ -1,0 +1,14 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Local Stratum caches & ephemeral index (keep .stratum/anchors.lock tracked!)
+.stratum/index.db
+.stratum/cache/
+
+# OS & editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo

@@ -1,0 +1,18 @@
+---
+id: inv/agent-authority-boundaries
+kind: invariant
+status: active
+authority: binding
+export: true
+version: "0.1.0"
+owners: ["@drewjst"]
+tags: ["agents", "context", "safety"]
+---
+
+# Authority Boundaries in Agent Context Compilation
+
+[[sym:KnowledgeGraph::compile_context]] must enforce strict epistemic boundaries when assembling context bundles for AI agents:
+
+1. Superseded or deprecated documents (`status: superseded`, `status: deprecated`, or non-null `superseded_by`) are **always pruned** so agents never follow dead decisions.
+2. Ephemeral `scratch` documents are excluded by default.
+3. `invariant` and `contract` slices must always emit `editable_by_agent: false`.

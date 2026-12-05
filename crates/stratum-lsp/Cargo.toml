@@ -1,0 +1,11 @@
+[package]
+name = "stratum-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Language Server Protocol (LSP) provider for bidirectional code-to-doc hover cards, goto-definition, and inline drift diagnostics."
+
+[dependencies]
+serde.workspace = true
+stratum-core.workspace = true

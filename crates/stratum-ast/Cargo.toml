@@ -1,0 +1,14 @@
+[package]
+name = "stratum-ast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Polyglot source symbol indexing and dual signature/body drift fingerprinting for Stratum."
+
+[dependencies]
+anyhow.workspace = true
+hex.workspace = true
+serde.workspace = true
+sha2.workspace = true
+walkdir.workspace = true

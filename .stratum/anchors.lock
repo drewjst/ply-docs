@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "entries": {
+    "inv/agent-authority-boundaries::sym:KnowledgeGraph::compile_context": {
+      "doc_id": "inv/agent-authority-boundaries",
+      "target": "KnowledgeGraph::compile_context",
+      "sig_hash": "a04b5a3e0daa",
+      "body_hash": "91a833d4b9f6"
+    },
+    "inv/zero-ceremony::sym:StratumConfig::load_or_default": {
+      "doc_id": "inv/zero-ceremony",
+      "target": "StratumConfig::load_or_default",
+      "sig_hash": "7163cc8d91fb",
+      "body_hash": "fd208f2639f8"
+    },
+    "inv/zero-ceremony::sym:parse_document": {
+      "doc_id": "inv/zero-ceremony",
+      "target": "parse_document",
+      "sig_hash": "86ec4fbe590d",
+      "body_hash": "702d0fddab05"
+    },
+    "spec/v0.1-drift-engine::sym:SymbolIndex::build_from_repo": {
+      "doc_id": "spec/v0.1-drift-engine",
+      "target": "SymbolIndex::build_from_repo",
+      "sig_hash": "daaae1483a64",
+      "body_hash": "70b1e0032f49"
+    },
+    "spec/v0.1-drift-engine::sym:SymbolIndex::find_by_body_hash": {
+      "doc_id": "spec/v0.1-drift-engine",
+      "target": "SymbolIndex::find_by_body_hash",
+      "sig_hash": "6a76a2fc867f",
+      "body_hash": "59d515ed915f"
+    },
+    "spec/v0.1-drift-engine::sym:build_manifest": {
+      "doc_id": "spec/v0.1-drift-engine",
+      "target": "build_manifest",
+      "sig_hash": "eeb89b67dd4c",
+      "body_hash": "4af7fd029911"
+    },
+    "spec/v0.1-drift-engine::sym:hover_for_symbol": {
+      "doc_id": "spec/v0.1-drift-engine",
+      "target": "hover_for_symbol",
+      "sig_hash": "79e1876894ba",
+      "body_hash": "ff24dc5d4fde"
+    }
+  }
+}

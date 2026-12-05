@@ -1,0 +1,14 @@
+[project]
+name = "stratum"
+docs = ["docs"]
+code = ["crates"]
+
+[drift]
+broken_anchor = "error"
+signature_drift = "error"
+body_drift = "warn"
+
+[agent]
+default_token_budget = 6000
+exclude_kinds = ["scratch"]
+always_include_kinds = ["invariant", "contract"]
