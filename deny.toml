@@ -14,6 +14,7 @@ allow = [
     "MIT",
     "Unicode-3.0",
     "Unlicense",
+    "Zlib",
 ]
 # AGPL-3.0-only is allowed for this workspace's own crates only. A third-party
 # dependency under AGPL fails the check.
