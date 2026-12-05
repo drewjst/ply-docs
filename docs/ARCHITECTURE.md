@@ -94,7 +94,7 @@ Ply uses a unified wikilink grammar that stays readable as plain text:
 
 Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed lockfile at `.ply/anchors.lock`. The lock is JSON Lines, sorted, with one record per line, so that branches that touch different anchors merge without a conflict. It holds two kinds of record:
 
-- A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, and authority. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
+- A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, and `superseded_by`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
 - A **`bind` record** for every `[[sym:...]]` and `[[test:...]]` anchor, with the fully qualified name of the symbol that the anchor resolved to and **two hashes**:
   1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields). A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
   2. **`body`**: Hash of the implementation's token stream, without comments or formatting. A change is a **Soft Drift** warning (`W_BODY_DRIFT`), which tells the human or agent: *"You changed the logic of `BillingService::charge`. Verify that section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*

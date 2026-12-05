@@ -156,7 +156,7 @@ pub fn resolve_anchor<'a>(syms: &'a SymbolIndex, anchor: &Anchor) -> Resolution<
 }
 
 /// Hashes what a doc claims: its text, and the fields that decide how much
-/// weight the text carries. Whitespace runs are collapsed, so rewrapping a
+/// weight the text carries (kind, status, authority, and `superseded_by`). Whitespace runs are collapsed, so rewrapping a
 /// paragraph is not an intent change.
 pub fn doc_text_hash(doc: &Document) -> String {
     let mut hasher = Sha256::new();
@@ -164,6 +164,12 @@ pub fn doc_text_hash(doc: &Document) -> String {
     hasher.update(format!("|{:?}|{:?}|", doc.status, doc.authority).as_bytes());
     let body = doc.body.split_whitespace().collect::<Vec<_>>().join(" ");
     hasher.update(body.as_bytes());
+    // Supersession removes a doc from every context bundle, so it is part of
+    // what the doc claims. It is hashed only when set, which leaves the hash of
+    // every other doc as it was.
+    if let Some(successor) = &doc.superseded_by {
+        hasher.update(format!("|superseded_by:{successor}").as_bytes());
+    }
     hex::encode(hasher.finalize())[..16].to_string()
 }
 

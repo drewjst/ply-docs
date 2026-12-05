@@ -540,6 +540,19 @@ mod tests {
         assert!(run(docs, CODE, &acked(DOCS, CODE)).diagnostics.is_empty());
     }
 
+    /// `compile_context` drops every doc that names a successor. Setting
+    /// `superseded_by` therefore retires a binding doc just as an edit to its
+    /// status does, and it must be reported the same way.
+    #[test]
+    fn marking_a_binding_doc_as_superseded_is_an_intent_change() {
+        let retired =
+            INVARIANT.replace("kind: invariant", "kind: invariant\nsuperseded_by: adr/999");
+        let docs: &[(&str, &str)] = &[("docs/invariants/idempotent.md", &retired)];
+        let report = run(docs, CODE, &acked(DOCS, CODE));
+        assert!(report.has("W_INTENT_CHANGED"), "{:?}", report.diagnostics);
+        assert!(!report.passes(true));
+    }
+
     #[test]
     fn code_and_binding_doc_changing_together_is_called_out() {
         let weakened = INVARIANT.replace("must persist", "may persist");
