@@ -145,3 +145,23 @@ impl PlyConfig {
         Ok(cfg)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Guarantee 1 of `inv/zero-ceremony`: a repo with no `ply.toml` works,
+    /// with defaults that find the conventional doc and code directories.
+    #[test]
+    fn loads_defaults_when_ply_toml_is_absent() {
+        let dir = std::env::temp_dir().join(format!("ply-cfg-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = PlyConfig::load_or_default(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!(cfg.project.docs.contains(&"docs".to_string()));
+        assert!(cfg.project.code.contains(&"src".to_string()));
+        assert_eq!(cfg.drift.signature_drift, "error");
+        assert_eq!(cfg.agent.exclude_kinds, vec!["scratch"]);
+    }
+}

@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::model::{
-    Anchor, AnchorKind, DocFrontmatter, DocKind, DocStatus, Document, GraphQueryBlock,
+    Anchor, AnchorKind, Authority, DocFrontmatter, DocKind, DocStatus, Document, GraphQueryBlock,
 };
 
 /// Parses a Markdown document (with optional YAML frontmatter) into a typed Ply `Document`.
@@ -33,9 +33,17 @@ pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
         .kind
         .unwrap_or_else(|| infer_kind_from_path(rel_path));
     let status = frontmatter.status.unwrap_or(DocStatus::Active);
-    let authority = frontmatter
-        .authority
-        .unwrap_or_else(|| kind.default_authority());
+    // Binding authority is always declared, never inferred. A doc becomes
+    // binding only when its frontmatter states `kind` or `authority`, so a file
+    // that lands in the wrong directory cannot bind agents by accident.
+    let authority = frontmatter.authority.unwrap_or_else(|| {
+        let default = kind.default_authority();
+        if frontmatter.kind.is_none() && default == Authority::Binding {
+            Authority::Advisory
+        } else {
+            default
+        }
+    });
 
     let mut anchors = Vec::new();
     for a in &frontmatter.anchors {
@@ -94,23 +102,23 @@ fn split_frontmatter(raw: &str) -> Result<(DocFrontmatter, &str, usize)> {
     Ok((DocFrontmatter::default(), normalized, 0))
 }
 
+/// Infers a doc kind from the names of the directories that contain the file.
+/// Only whole directory names count, so `docs/quadrant-notes.md` is not an ADR.
 fn infer_kind_from_path(rel_path: &Path) -> DocKind {
-    let s = rel_path.to_string_lossy().to_lowercase();
-    if s.contains("invariant") {
-        DocKind::Invariant
-    } else if s.contains("contract") {
-        DocKind::Contract
-    } else if s.contains("adr") {
-        DocKind::Adr
-    } else if s.contains("spec") || s.contains("rfc") {
-        DocKind::Spec
-    } else if s.contains("runbook") {
-        DocKind::Runbook
-    } else if s.contains("scratch") {
-        DocKind::Scratch
-    } else {
-        DocKind::Doc
+    let dirs = rel_path.parent().into_iter().flat_map(Path::components);
+    for dir in dirs {
+        let kind = match dir.as_os_str().to_string_lossy().to_lowercase().as_str() {
+            "invariant" | "invariants" => DocKind::Invariant,
+            "contract" | "contracts" => DocKind::Contract,
+            "adr" | "adrs" | "decisions" => DocKind::Adr,
+            "spec" | "specs" | "rfc" | "rfcs" => DocKind::Spec,
+            "runbook" | "runbooks" => DocKind::Runbook,
+            "scratch" => DocKind::Scratch,
+            _ => continue,
+        };
+        return kind;
     }
+    DocKind::Doc
 }
 
 fn scan_markdown_body(
@@ -277,5 +285,44 @@ callers(sym:BillingService::charge, depth=2)
         assert_eq!(doc.anchors[0].target, "BillingService::charge");
         assert_eq!(doc.anchors[1].kind, AnchorKind::Ext);
         assert_eq!(doc.query_blocks.len(), 1);
+    }
+
+    /// Guarantee 2 of `inv/zero-ceremony`: plain Markdown with no frontmatter
+    /// and no anchors is a valid doc.
+    #[test]
+    fn plain_markdown_without_frontmatter_parses() {
+        let doc =
+            parse_document_str(Path::new("docs/guide.md"), "# Guide\n\nSome *text*.\n").unwrap();
+        assert_eq!(doc.id, "docs/guide");
+        assert_eq!(doc.title, "Guide");
+        assert_eq!(doc.kind, DocKind::Doc);
+        assert!(doc.anchors.is_empty());
+    }
+
+    /// Substring matching once made `docs/quadrant-notes.md` an ADR. Kind
+    /// inference uses whole directory names only.
+    #[test]
+    fn kind_inference_uses_directory_names_not_substrings() {
+        let kind = |p: &str| parse_document_str(Path::new(p), "# T\n").unwrap().kind;
+        assert_eq!(kind("docs/quadrant-notes.md"), DocKind::Doc);
+        assert_eq!(kind("docs/contractors.md"), DocKind::Doc);
+        assert_eq!(kind("docs/adrs/001-x.md"), DocKind::Adr);
+        assert_eq!(kind("docs/specs/x.md"), DocKind::Spec);
+    }
+
+    /// A doc binds agents only when a human declared it binding. A file that is
+    /// dropped into `docs/invariants/` without frontmatter stays advisory.
+    #[test]
+    fn binding_authority_is_declared_never_inferred() {
+        let inferred = parse_document_str(Path::new("docs/invariants/x.md"), "# X\n").unwrap();
+        assert_eq!(inferred.kind, DocKind::Invariant);
+        assert_eq!(inferred.authority, Authority::Advisory);
+
+        let declared = parse_document_str(
+            Path::new("docs/invariants/x.md"),
+            "---\nkind: invariant\n---\n# X\n",
+        )
+        .unwrap();
+        assert_eq!(declared.authority, Authority::Binding);
     }
 }

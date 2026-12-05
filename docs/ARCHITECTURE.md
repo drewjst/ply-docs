@@ -90,14 +90,16 @@ Ply uses a unified wikilink grammar that stays readable as plain text:
 | `[[adr/014-retry-storm]]` | Internal Ply doc node | Graph node ID |
 | `[[ext:billing::contract/idempotent-writes]]` | Cross-repo federated contract | Resolved via `ply.toml` + `ply.lock` |
 
-### 2.4 Lock-Free Drift Fingerprinting (`.ply/anchors.lock`)
+### 2.4 Drift Fingerprinting and the Agreement Ledger (`.ply/anchors.lock`)
 
-How does Ply detect *granular* drift without polluting every Markdown file with noisy hashes?
+Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed lockfile at `.ply/anchors.lock`. The lock is JSON Lines, sorted, with one record per line, so that branches that touch different anchors merge without a conflict. It holds two kinds of record:
 
-- Ply maintains a compact, git-committed lockfile at `.ply/anchors.lock` (or inline optional `<!-- ply:hash=... -->` comments if teams prefer single-file locality).
-- For every anchor binding `(doc_id, section_heading, symbol_id)`, Ply stores **two hashes**:
-  1. **`sig_hash`**: Hash of the symbol's public signature / schema (types, parameters, return type, exported fields). Changing this triggers a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
-  2. **`body_hash`**: Normalized AST hash of the implementation body (whitespace & comment insensitive). Changing this triggers a **Soft Drift** warning (`W_BODY_DRIFT`), telling the human/agent: *"You changed the logic of `BillingService::charge`—verify section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
+- A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, and `superseded_by`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
+- A **`bind` record** for every `[[sym:...]]` and `[[test:...]]` anchor, with the fully qualified name of the symbol that the anchor resolved to and **two hashes**:
+  1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields). A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
+  2. **`body`**: Hash of the implementation's token stream, without comments or formatting. A change is a **Soft Drift** warning (`W_BODY_DRIFT`), which tells the human or agent: *"You changed the logic of `BillingService::charge`. Verify that section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
+
+`ply ack` is the only command that writes the lock, so the lock's git diff is the complete list of what a change acknowledged. `ply diff <base>` prints that list. A hash change says where to look. A `[[test:...]]` anchor is what shows that a claim still holds, so `ply check` reports how many binding docs cite a test. For the reasoning, see [ADR-002](./adrs/002-lock-as-ledger-and-evidence-tiers.md).
 
 ---
 
