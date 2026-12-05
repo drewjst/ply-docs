@@ -14,6 +14,25 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 repository = "https://github.com/drewjst/ply-docs"
+# Equals the pinned toolchain in rust-toolchain.toml. It is a pin, not a measured
+# minimum; scripts/check.sh fails if the two drift apart.
+rust-version = "1.100"
+
+# Every crate opts in with `[lints] workspace = true`. Do not add `#[allow(...)]`
+# to get past a lint: `allow_attributes` denies it. Fix the code, or use
+# `#[expect(..., reason = "...")]` where the exception is intended.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+allow_attributes = "deny"
+dbg_macro = "deny"
+expect_used = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
 
 [workspace.dependencies]
 anyhow = "1.0"

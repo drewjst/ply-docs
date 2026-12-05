@@ -1,3 +1,9 @@
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the CLI writes results and diagnostics to the terminal"
+)]
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};

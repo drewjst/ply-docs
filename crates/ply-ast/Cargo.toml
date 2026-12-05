@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+rust-version.workspace = true
 description = "Polyglot source symbol indexing and dual signature/body drift fingerprinting for Ply."
 
 [dependencies]
@@ -12,3 +13,6 @@ hex.workspace = true
 serde.workspace = true
 sha2.workspace = true
 walkdir.workspace = true
+
+[lints]
+workspace = true
