@@ -470,6 +470,17 @@ fn collect_tokens<'a>(node: Node, src: &'a [u8], skip_fn_bodies: bool, out: &mut
             out.push(SIGNIFICANT_COMMA);
             continue;
         }
+        // rustfmt ends a wrapped `where` clause with a comma. The token after
+        // it (`{` or `;`) belongs to another node, so `hash_tokens` cannot see
+        // that the comma is trailing.
+        let ends_where_clause = node.kind() == "where_clause"
+            && child.kind() == ","
+            && children[idx + 1..]
+                .iter()
+                .all(|c| matches!(c.kind(), "line_comment" | "block_comment"));
+        if ends_where_clause {
+            continue;
+        }
         collect_tokens(*child, src, skip_fn_bodies, out);
     }
 }
@@ -632,6 +643,32 @@ impl BillingService {
         };
         assert_eq!(body("let _ = (a, a,);"), body("let _ = (a, a);"));
         assert_eq!(body("drop(a,);"), body("drop(a);"));
+    }
+
+    /// rustfmt adds a comma after the last predicate when it wraps a `where`
+    /// clause. Without this rule, formatting a file was a signature error.
+    #[test]
+    fn trailing_comma_in_a_where_clause_is_formatting() {
+        let sig = |src: &str, name: &str| unique(&index(src), name).sig_hash.clone();
+        assert_eq!(
+            sig("pub fn f<T>(x: T) -> T where T: Clone { x }", "f"),
+            sig(
+                "pub fn f<T>(x: T) -> T\nwhere\n    T: Clone,\n{\n    x\n}",
+                "f"
+            )
+        );
+        assert_eq!(
+            sig("pub struct W<T> where T: Clone { pub t: T }", "W"),
+            sig(
+                "pub struct W<T>\nwhere\n    T: Clone,\n{\n    pub t: T,\n}",
+                "W"
+            )
+        );
+        // A second predicate is a real change.
+        assert_ne!(
+            sig("pub fn f<T>(x: T) -> T where T: Clone { x }", "f"),
+            sig("pub fn f<T>(x: T) -> T where T: Clone, T: Send { x }", "f")
+        );
     }
 
     /// The line-based extractor stopped reading a body after 200 lines, so a
