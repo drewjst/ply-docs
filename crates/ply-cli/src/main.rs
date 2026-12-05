@@ -347,7 +347,7 @@ fn cmd_context(
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
-    let paths: Vec<String> = paths.iter().map(|p| repo_relative(root, p)).collect();
+    let paths = target_paths(root, paths)?;
     let compiled = kg.compile_context(&paths, &syms, &cfg, budget);
 
     if json_out {
@@ -400,6 +400,24 @@ fn cmd_context(
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+/// Converts `--for` arguments to repo-relative paths. A path that does not
+/// exist is an error: it would match no symbol, and the bundle would look
+/// complete while missing every doc that governs the intended file.
+fn target_paths(root: &Path, args: &[String]) -> Result<Vec<String>> {
+    args.iter()
+        .map(|arg| {
+            let rel = repo_relative(root, arg);
+            if !root.join(&rel).exists() {
+                bail!(
+                    "`--for {arg}` does not exist under {}; pass an existing file or directory, relative to the repository root",
+                    root.display()
+                );
+            }
+            Ok(rel)
+        })
+        .collect()
 }
 
 /// Converts a `--for` argument to a repo-relative path with forward slashes.
@@ -466,4 +484,31 @@ fn cmd_mcp() -> Result<ExitCode> {
     let tools = ply_mcp::advertised_tools();
     println!("{}", serde_json::to_string_pretty(&tools)?);
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mistyped path once produced a bundle with no direct matches and no
+    /// warning, so an agent could not tell "nothing governs this file" from
+    /// "this file was not found".
+    #[test]
+    fn context_rejects_a_target_path_that_does_not_exist() {
+        let root = env::temp_dir().join(format!("ply-cli-test-{}", std::process::id()));
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/graph.rs"), "").unwrap();
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let ok = target_paths(&root, &args(&["./src/graph.rs", "src"]));
+        let typo = target_paths(&root, &args(&["src/graph.rs", "src/grpah.rs"]));
+        let absolute = root.join("src/graph.rs").to_string_lossy().to_string();
+        let abs = target_paths(&root, &[absolute]);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(ok.unwrap(), vec!["src/graph.rs", "src"]);
+        assert_eq!(abs.unwrap(), vec!["src/graph.rs"]);
+        let err = typo.unwrap_err().to_string();
+        assert!(err.contains("src/grpah.rs"), "{err}");
+    }
 }
