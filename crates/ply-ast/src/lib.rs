@@ -448,14 +448,34 @@ fn collect_tokens<'a>(node: Node, src: &'a [u8], skip_fn_bodies: bool, out: &mut
     } else {
         None
     };
+    // In a one-element tuple the comma is syntax, not formatting: `(a,)` is a
+    // tuple and `(a)` is not. Inside a macro the two cannot be told apart, so a
+    // lone comma is kept there too.
+    let lone_comma = matches!(
+        node.kind(),
+        "tuple_expression" | "tuple_type" | "tuple_pattern" | "token_tree"
+    );
     let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
+    let children: Vec<Node> = node.children(&mut cursor).collect();
+    let commas = children.iter().filter(|c| c.kind() == ",").count();
+    for (idx, child) in children.iter().enumerate() {
         if Some(child.id()) == skipped_body {
             continue;
         }
-        collect_tokens(child, src, skip_fn_bodies, out);
+        let closes_list = children[idx + 1..]
+            .iter()
+            .find(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
+            .is_some_and(|c| c.kind() == ")");
+        if lone_comma && commas == 1 && child.kind() == "," && closes_list {
+            out.push(SIGNIFICANT_COMMA);
+            continue;
+        }
+        collect_tokens(*child, src, skip_fn_bodies, out);
     }
 }
+
+/// A comma that `hash_tokens` must not treat as a trailing comma.
+const SIGNIFICANT_COMMA: &str = ",\u{0}";
 
 fn node_text<'a>(node: Node, src: &'a [u8]) -> &'a str {
     node.utf8_text(src).unwrap_or("")
@@ -588,6 +608,30 @@ impl BillingService {
             unique(&a, "BillingService").sig_hash,
             unique(&b, "BillingService").sig_hash
         );
+    }
+
+    /// Dropping every comma before a closing delimiter made `(a,)` hash like
+    /// `(a)`, which hid a change from a tuple to a scalar.
+    #[test]
+    fn one_element_tuple_differs_from_a_parenthesized_value() {
+        let tuple = "pub fn f(a: u64) -> (u64,) { let x = (a,); x }";
+        let scalar = "pub fn f(a: u64) -> (u64) { let x = (a); x }";
+        let (a, b) = (index(tuple), index(scalar));
+        assert_ne!(unique(&a, "f").sig_hash, unique(&b, "f").sig_hash);
+        assert_ne!(unique(&a, "f").body_hash, unique(&b, "f").body_hash);
+
+        let pattern = |p: &str| format!("pub fn g(t: (u8,)) -> u8 {{ let {p} = t; 0 }}");
+        let (c, d) = (index(&pattern("(v,)")), index(&pattern("(v)")));
+        assert_ne!(unique(&c, "g").body_hash, unique(&d, "g").body_hash);
+
+        // A trailing comma in a longer tuple, or after a lone argument, is still formatting.
+        let body = |b: &str| {
+            unique(&index(&format!("pub fn h(a: u8) {{ {b} }}")), "h")
+                .body_hash
+                .clone()
+        };
+        assert_eq!(body("let _ = (a, a,);"), body("let _ = (a, a);"));
+        assert_eq!(body("drop(a,);"), body("drop(a);"));
     }
 
     /// The line-based extractor stopped reading a body after 200 lines, so a
