@@ -2,7 +2,7 @@
 //! difference. Nothing that `verify` cannot check is counted as verified.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::Path;
+use std::path::{Component, Path};
 
 use ply_ast::{Resolution, SymbolIndex};
 use serde::Serialize;
@@ -255,7 +255,21 @@ pub fn verify(
                     }
                 }
                 AnchorKind::File => {
-                    if repo_root.join(&anchor.target).exists() {
+                    // A file anchor is a claim about this repository. A target
+                    // outside it resolves differently on every machine.
+                    let target = Path::new(&anchor.target);
+                    let outside = target.is_absolute()
+                        || target.components().any(|c| c == Component::ParentDir);
+                    if outside {
+                        emit(
+                            &mut report,
+                            broken,
+                            "E_BROKEN_ANCHOR",
+                            anchor.line,
+                            format!("file `{}` is outside the repository", anchor.target),
+                            Some("use a path relative to the repository root".to_string()),
+                        );
+                    } else if repo_root.join(target).exists() {
                         report.verified_anchors += 1;
                     } else {
                         emit(
@@ -635,6 +649,37 @@ mod tests {
             .contains("not a test function"));
         // A citation that does not resolve to a test is not evidence.
         assert_eq!(report.binding_docs["inv/t"], Evidence::Prose);
+    }
+
+    /// A file anchor that leaves the repository would count as verified on a
+    /// machine where the path happens to exist, and fail on every other one.
+    #[test]
+    fn file_anchors_outside_the_repository_are_broken() {
+        let root = std::env::temp_dir();
+        let inside = root.join(format!("ply-verify-test-{}", std::process::id()));
+        std::fs::write(&inside, "").unwrap();
+        let name = inside.file_name().unwrap().to_string_lossy().to_string();
+        let doc = format!(
+            "---\nid: spec/f\nkind: spec\n---\n# F\n\n[[file:{name}]] [[file:{}]] [[file:../]] [[file:sub/../{name}]]\n",
+            inside.display()
+        );
+        let docs: &[(&str, &str)] = &[("docs/specs/f.md", &doc)];
+        let report = verify(
+            &root,
+            &graph(docs),
+            &index(CODE),
+            &LockState::Missing,
+            &PlyConfig::default(),
+        );
+        std::fs::remove_file(&inside).unwrap();
+
+        assert_eq!(report.verified_anchors, 1, "{:?}", report.diagnostics);
+        let outside = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E_BROKEN_ANCHOR" && d.message.contains("outside"))
+            .count();
+        assert_eq!(outside, 3);
     }
 
     #[test]
