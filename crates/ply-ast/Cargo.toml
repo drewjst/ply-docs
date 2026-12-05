@@ -4,11 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Polyglot source symbol indexing and dual signature/body drift fingerprinting for Ply."
+description = "Tree-sitter source symbol indexing and dual signature/body drift fingerprinting for Ply."
 
 [dependencies]
 anyhow.workspace = true
 hex.workspace = true
 serde.workspace = true
 sha2.workspace = true
+toml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-rust.workspace = true
 walkdir.workspace = true

@@ -26,12 +26,12 @@ Ply solves this by keeping **plain `.md` files in git** while binding specs, inv
 ```text
 ply-docs/
 ├── crates/
-│   ├── ply-core/         # Epistemic Markdown parser, [[anchor]] extractor, petgraph, context compiler
-│   ├── ply-ast/          # Polyglot symbol indexing & dual sig_hash / body_hash drift fingerprints
+│   ├── ply-core/         # Epistemic Markdown parser, [[anchor]] extractor, lock ledger, verifier, context compiler
+│   ├── ply-ast/          # Tree-sitter symbol index (Rust today) & dual sig_hash / body_hash drift fingerprints
 │   ├── ply-federation/   # ply-manifest.json export, ply.lock pinning, --can-i-deploy
 │   ├── ply-mcp/          # Model Context Protocol server for AI coding agents
 │   ├── ply-lsp/          # Bidirectional IDE hover cards, goto-definition & drift diagnostics
-│   └── ply-cli/          # `ply-docs` package shipping the `ply` binary (init, check, ack, context, graph, manifest, hover, mcp)
+│   └── ply-cli/          # `ply-docs` package shipping the `ply` binary (init, check, ack, diff, context, graph, manifest, hover, mcp)
 ├── docs/                 # Dogfooded invariants, ADRs, specs & full ARCHITECTURE.md
 ├── web/landing/          # Interactive HTML concept showcase (deployed to GitHub Pages)
 ├── ply.toml              # Repository configuration (optional — zero-ceremony defaults)
@@ -51,13 +51,16 @@ cargo run -p ply-docs -- check
 # 2. Compile an authority-ranked, token-budgeted context bundle for an agent
 cargo run -p ply-docs -- context --for crates/ply-core/src/graph.rs
 
-# 3. Inspect the repository knowledge graph
+# 3. Show what a branch acknowledged: edited binding docs, accepted drift, added and removed anchors
+cargo run -p ply-docs -- diff main
+
+# 4. Inspect the repository knowledge graph
 cargo run -p ply-docs -- graph
 
-# 4. Preview bidirectional LSP hover docs for any symbol
+# 5. Preview bidirectional LSP hover docs for any symbol
 cargo run -p ply-docs -- hover KnowledgeGraph::compile_context
 
-# 5. Emit exported cross-repo contracts (ply-manifest.json)
+# 6. Emit exported cross-repo contracts (ply-manifest.json)
 cargo run -p ply-docs -- manifest
 ```
 
@@ -65,11 +68,12 @@ cargo run -p ply-docs -- manifest
 
 ## Roadmap
 
-- [x] **v0.1 Workspace & Core Engine** — Epistemic frontmatter parser, `[[anchor]]` extraction, polyglot symbol resolver, dual `sig_hash`/`body_hash` drift lockfile (`.ply/anchors.lock`), token-budgeted `ply context`, and self-dogfooding CI
-- [ ] **v0.2 Tree-sitter + Salsa Incremental Index** — Full `tree-sitter` grammars (Rust, TS, Python, Go, Proto, SQL) + sub-50ms incremental recomputation
+- [x] **v0.1 Workspace & Core Engine** — Epistemic frontmatter parser, `[[anchor]]` extraction, dual `sig_hash`/`body_hash` drift lockfile (`.ply/anchors.lock`), token-budgeted `ply context`, and self-dogfooding CI
+- [x] **v0.2 Verified Foundation** — Tree-sitter symbol index for Rust, suffix-resolved anchors with ambiguity errors, lock v2 as a ledger of acknowledged docs and code, `[[test:...]]` anchors and evidence tiers, `ply diff`, and a verifier that reports everything it cannot check ([spec](./docs/specs/v0.2-verified-foundation.md))
+- [ ] **v0.2.x More Languages & Incremental Index** — `tree-sitter` grammars for TS, Python, Go, Proto, and SQL, each with drift-detection tests, plus incremental recomputation
 - [ ] **v0.3 Live MCP & LSP Daemons** — Full stdio/HTTP MCP server (`ply mcp`) + `tower-lsp` editor server (`ply lsp`)
 - [ ] **v0.4 Embedded Local UI (`ply ui`)** — Interactive Knowledge Graph, Linear-style Spec Board, Drift Heatmap, and static portal export (`ply build`)
-- [ ] **v0.5 Federated Org Graph** — OCI/S3 manifest publishing (`ply publish`), `ply.lock` sync, `ply check --can-i-deploy`, and org-wide multi-repo graph aggregation
+- [ ] **v0.5 Federated Org Graph (deferred)** — OCI/S3 manifest publishing (`ply publish`), `ply.lock` sync, `ply check --can-i-deploy`, and org-wide multi-repo graph aggregation. Federation stays on the roadmap, and it starts after the single-repo layers are complete. It also needs a signing and trust design first, because it places text from an upstream repo into the context of agents that work in a downstream repo.
 
 ---
 

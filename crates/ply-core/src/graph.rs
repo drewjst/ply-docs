@@ -1,13 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use petgraph::graph::{DiGraph, NodeIndex};
+use ply_ast::{path_matches, Resolution, SymbolIndex};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::config::PlyConfig;
-use crate::model::{AnchorKind, DocKind, Document};
+use crate::lock::resolve_anchor;
+use crate::model::{AnchorKind, Authority, DocKind, Document, Evidence};
 use crate::parser::parse_document;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,9 +36,24 @@ pub struct ContextSlice {
     pub kind: DocKind,
     pub authority: crate::model::Authority,
     pub editable_by_agent: bool,
+    /// How the doc's claims are backed: by a test, by code anchors, or by prose alone.
+    pub evidence: Evidence,
     pub reason: String,
     pub approx_tokens: usize,
     pub body: String,
+}
+
+/// A relevant doc that did not fit the token budget. The agent is told that it
+/// exists, so that a missing doc is never mistaken for an absent rule.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OmittedDoc {
+    pub doc_id: String,
+    pub path: String,
+    pub title: String,
+    pub kind: DocKind,
+    pub authority: Authority,
+    pub approx_tokens: usize,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,9 +61,12 @@ pub struct CompiledContext {
     pub target_paths: Vec<String>,
     pub token_budget: usize,
     pub tokens_used: usize,
+    /// True when binding docs that govern the target files exceed the budget on their own.
+    pub over_budget: bool,
     pub naive_repo_doc_tokens: usize,
     pub pruned_inactive_docs: usize,
     pub slices: Vec<ContextSlice>,
+    pub omitted: Vec<OmittedDoc>,
 }
 
 pub struct KnowledgeGraph {
@@ -58,20 +78,46 @@ pub struct KnowledgeGraph {
 impl KnowledgeGraph {
     /// Walks configured documentation directories and compiles the in-memory knowledge graph.
     pub fn build_from_repo(repo_root: &Path, cfg: &PlyConfig) -> Result<Self> {
-        let mut docs = HashMap::new();
+        let mut docs = Vec::new();
 
         for doc_root in &cfg.project.docs {
             let abs_root = repo_root.join(doc_root);
             if !abs_root.exists() {
                 continue;
             }
-            for entry in WalkDir::new(&abs_root).into_iter().filter_map(Result::ok) {
+            for entry in WalkDir::new(&abs_root)
+                .sort_by_file_name()
+                .into_iter()
+                .filter_map(Result::ok)
+            {
                 let path = entry.path();
                 if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
-                    let doc = parse_document(repo_root, path)?;
-                    docs.insert(doc.id.clone(), doc);
+                    docs.push(parse_document(repo_root, path)?);
                 }
             }
+        }
+
+        Self::from_documents(docs)
+    }
+
+    /// Builds the graph from parsed documents. Two docs with the same ID are an
+    /// error: if one replaced the other, a binding doc could vanish from every
+    /// check and every context bundle without a trace.
+    pub fn from_documents(documents: Vec<Document>) -> Result<Self> {
+        let mut docs: HashMap<String, Document> = HashMap::new();
+        for doc in documents {
+            if let Some(existing) = docs.get(&doc.id) {
+                if existing.path == doc.path {
+                    continue;
+                }
+                bail!(
+                    "duplicate doc id `{}`: declared by both {} and {}",
+                    doc.id,
+                    existing.path.display(),
+                    doc.path.display()
+                );
+            }
+            docs.insert(doc.id.clone(), doc);
         }
 
         let mut kg = Self {
@@ -81,6 +127,13 @@ impl KnowledgeGraph {
         };
         kg.wire_edges();
         Ok(kg)
+    }
+
+    /// All docs in ID order, for deterministic output.
+    pub fn sorted_docs(&self) -> Vec<&Document> {
+        let mut docs: Vec<&Document> = self.docs.values().collect();
+        docs.sort_by(|a, b| a.id.cmp(&b.id));
+        docs
     }
 
     fn intern(&mut self, key: String, node: GraphNode) -> NodeIndex {
@@ -93,7 +146,7 @@ impl KnowledgeGraph {
     }
 
     fn wire_edges(&mut self) {
-        let docs_snapshot: Vec<Document> = self.docs.values().cloned().collect();
+        let docs_snapshot: Vec<Document> = self.sorted_docs().into_iter().cloned().collect();
         for doc in docs_snapshot {
             let doc_idx = self.intern(format!("doc:{}", doc.id), GraphNode::Doc(doc.id.clone()));
 
@@ -105,7 +158,7 @@ impl KnowledgeGraph {
 
             for anchor in &doc.anchors {
                 match anchor.kind {
-                    AnchorKind::Sym => {
+                    AnchorKind::Sym | AnchorKind::Test => {
                         let sym_idx = self.intern(
                             format!("sym:{}", anchor.target),
                             GraphNode::Symbol(anchor.target.clone()),
@@ -141,20 +194,36 @@ impl KnowledgeGraph {
     }
 
     /// Compiles an authority-ranked, token-budgeted context bundle for agents editing `target_paths`.
+    ///
+    /// A binding doc that anchors code in the target files is always included,
+    /// even when it exceeds the budget. Every other relevant doc that does not
+    /// fit is listed in `omitted` instead of being dropped silently.
     pub fn compile_context(
         &self,
         target_paths: &[String],
-        symbols_in_targets: &HashSet<String>,
+        syms: &SymbolIndex,
         cfg: &PlyConfig,
         budget_override: Option<usize>,
     ) -> CompiledContext {
         let budget = budget_override.unwrap_or(cfg.agent.default_token_budget);
         let naive_repo_doc_tokens: usize = self.docs.values().map(|d| d.approx_tokens).sum();
+        let target_symbols: HashSet<&str> = syms
+            .symbols_in_paths(target_paths)
+            .into_iter()
+            .map(|s| s.fqn.as_str())
+            .collect();
+
+        struct Candidate<'a> {
+            doc: &'a Document,
+            score: u32,
+            reason: String,
+            required: bool,
+        }
 
         let mut pruned_inactive_docs = 0usize;
-        let mut candidates: Vec<(u32, String, &Document)> = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
 
-        for doc in self.docs.values() {
+        for doc in self.sorted_docs() {
             if doc.status.is_inactive() || doc.superseded_by.is_some() {
                 pruned_inactive_docs += 1;
                 continue;
@@ -171,18 +240,27 @@ impl KnowledgeGraph {
 
             let mut score = 0u32;
             let mut reasons = Vec::new();
+            let mut seen: HashSet<&str> = HashSet::new();
 
-            // Direct symbol or file anchor matches get highest relevance.
+            // Anchors into the target files are the strongest relevance signal.
             for anchor in &doc.anchors {
+                if !seen.insert(anchor.raw.as_str()) {
+                    continue;
+                }
                 match anchor.kind {
-                    AnchorKind::Sym if symbols_in_targets.contains(&anchor.target) => {
-                        score += 200;
-                        reasons.push(format!("anchors symbol `{}`", anchor.target));
+                    AnchorKind::Sym | AnchorKind::Test => {
+                        if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
+                            if target_symbols.contains(sym.fqn.as_str()) {
+                                score += 200;
+                                reasons.push(format!("anchors `{}`", anchor.target));
+                            }
+                        }
                     }
                     AnchorKind::File
-                        if target_paths
-                            .iter()
-                            .any(|p| p.ends_with(&anchor.target) || anchor.target.ends_with(p)) =>
+                        if target_paths.iter().any(|p| {
+                            path_matches(Path::new(&anchor.target), p)
+                                || path_matches(Path::new(p), &anchor.target)
+                        }) =>
                     {
                         score += 180;
                         reasons.push(format!("anchors file `{}`", anchor.target));
@@ -190,6 +268,7 @@ impl KnowledgeGraph {
                     _ => {}
                 }
             }
+            let direct = score > 0;
 
             let always_include = cfg
                 .agent
@@ -200,37 +279,61 @@ impl KnowledgeGraph {
             if always_include {
                 score += doc.kind.rank_weight();
                 if reasons.is_empty() {
-                    reasons.push(format!("repo-wide binding {}", doc.kind.as_str()));
+                    reasons.push(format!("repo-wide {}", doc.kind.as_str()));
                 }
-            } else if score > 0 {
+            } else if direct {
                 score += doc.kind.rank_weight();
             }
 
             if score > 0 {
-                candidates.push((score, reasons.join(", "), doc));
+                candidates.push(Candidate {
+                    doc,
+                    score,
+                    reason: reasons.join(", "),
+                    required: direct && doc.is_binding(),
+                });
             }
         }
 
-        // Highest authority & relevance first; deterministic tie-breaker by doc ID.
-        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.id.cmp(&b.2.id)));
+        // Required docs first, then by relevance; ties break on doc ID.
+        candidates.sort_by(|a, b| {
+            b.required
+                .cmp(&a.required)
+                .then(b.score.cmp(&a.score))
+                .then_with(|| a.doc.id.cmp(&b.doc.id))
+        });
 
         let mut slices = Vec::new();
+        let mut omitted = Vec::new();
         let mut tokens_used = 0usize;
 
-        for (_score, reason, doc) in candidates {
-            if tokens_used + doc.approx_tokens > budget && !slices.is_empty() {
+        for candidate in candidates {
+            let doc = candidate.doc;
+            let path = doc.path.to_string_lossy().to_string();
+            if !candidate.required && tokens_used + doc.approx_tokens > budget {
+                omitted.push(OmittedDoc {
+                    doc_id: doc.id.clone(),
+                    path,
+                    title: doc.title.clone(),
+                    kind: doc.kind,
+                    authority: doc.authority,
+                    approx_tokens: doc.approx_tokens,
+                    reason: format!("{}; over the token budget", candidate.reason),
+                });
                 continue;
             }
             tokens_used += doc.approx_tokens;
-            let editable_by_agent = !matches!(doc.kind, DocKind::Invariant | DocKind::Contract);
+            let editable_by_agent =
+                !matches!(doc.kind, DocKind::Invariant | DocKind::Contract) && !doc.is_binding();
             slices.push(ContextSlice {
                 doc_id: doc.id.clone(),
-                path: doc.path.to_string_lossy().to_string(),
+                path,
                 title: doc.title.clone(),
                 kind: doc.kind,
                 authority: doc.authority,
                 editable_by_agent,
-                reason,
+                evidence: doc.evidence(),
+                reason: candidate.reason,
                 approx_tokens: doc.approx_tokens,
                 body: doc.body.clone(),
             });
@@ -240,9 +343,177 @@ impl KnowledgeGraph {
             target_paths: target_paths.to_vec(),
             token_budget: budget,
             tokens_used,
+            over_budget: tokens_used > budget,
             naive_repo_doc_tokens,
             pruned_inactive_docs,
             slices,
+            omitted,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_document_str;
+
+    const CODE: &str = "pub struct Billing;\nimpl Billing {\n    pub fn charge(&self) {}\n}\n";
+
+    fn graph(docs: &[(&str, &str)]) -> KnowledgeGraph {
+        let docs = docs
+            .iter()
+            .map(|(path, raw)| parse_document_str(Path::new(path), raw).unwrap())
+            .collect();
+        KnowledgeGraph::from_documents(docs).unwrap()
+    }
+
+    fn doc(id: &str, kind: &str, extra: &str, body: &str) -> String {
+        format!("---\nid: {id}\nkind: {kind}\n{extra}---\n# {id}\n\n{body}\n")
+    }
+
+    fn compile(docs: &[(&str, &str)], budget: usize) -> CompiledContext {
+        let syms = SymbolIndex::from_sources(&[("src/billing.rs", CODE)]).unwrap();
+        graph(docs).compile_context(
+            &["src/billing.rs".to_string()],
+            &syms,
+            &PlyConfig::default(),
+            Some(budget),
+        )
+    }
+
+    fn ids(ctx: &CompiledContext) -> Vec<&str> {
+        ctx.slices.iter().map(|s| s.doc_id.as_str()).collect()
+    }
+
+    /// Rule 1 of `inv/agent-authority-boundaries`: an agent must never follow a
+    /// decision that was superseded or deprecated.
+    #[test]
+    fn superseded_and_deprecated_docs_never_reach_the_agent() {
+        let anchored = "[[sym:Billing::charge]]";
+        let live = doc("inv/live", "invariant", "", anchored);
+        let superseded = doc("inv/old", "invariant", "status: superseded\n", anchored);
+        let deprecated = doc("inv/dep", "invariant", "status: deprecated\n", anchored);
+        let replaced = doc("adr/1", "adr", "superseded_by: adr/2\n", anchored);
+        let ctx = compile(
+            &[
+                ("docs/a.md", &live),
+                ("docs/b.md", &superseded),
+                ("docs/c.md", &deprecated),
+                ("docs/d.md", &replaced),
+            ],
+            6000,
+        );
+        assert_eq!(ids(&ctx), vec!["inv/live"]);
+        assert_eq!(ctx.pruned_inactive_docs, 3);
+        assert!(ctx.omitted.is_empty());
+    }
+
+    /// Rule 2 of `inv/agent-authority-boundaries`: scratch notes are excluded
+    /// by default, even when they anchor the code being edited.
+    #[test]
+    fn scratch_docs_are_excluded_by_default() {
+        let scratch = doc("scratch/notes", "scratch", "", "[[sym:Billing::charge]]");
+        let ctx = compile(&[("docs/scratch/notes.md", &scratch)], 6000);
+        assert!(ctx.slices.is_empty());
+    }
+
+    /// Rule 3 of `inv/agent-authority-boundaries`: invariant and contract
+    /// slices tell the agent that it must not edit them.
+    #[test]
+    fn invariant_and_contract_slices_are_never_agent_editable() {
+        let inv = doc("inv/a", "invariant", "", "[[sym:Billing::charge]]");
+        let contract = doc("contract/a", "contract", "", "[[sym:Billing::charge]]");
+        let advisory_inv = doc("inv/b", "invariant", "authority: advisory\n", "text");
+        let spec = doc("spec/a", "spec", "", "[[sym:Billing::charge]]");
+        let ctx = compile(
+            &[
+                ("docs/a.md", &inv),
+                ("docs/b.md", &contract),
+                ("docs/c.md", &advisory_inv),
+                ("docs/d.md", &spec),
+            ],
+            6000,
+        );
+        for slice in &ctx.slices {
+            let locked = matches!(slice.kind, DocKind::Invariant | DocKind::Contract);
+            assert_eq!(slice.editable_by_agent, !locked, "{}", slice.doc_id);
+        }
+        assert_eq!(ctx.slices.len(), 4);
+    }
+
+    /// A binding rule about the code being edited is not optional context.
+    /// Dropping it to save tokens would let the agent break it unknowingly.
+    #[test]
+    fn binding_docs_that_govern_the_target_are_included_even_over_budget() {
+        let inv = doc(
+            "inv/a",
+            "invariant",
+            "",
+            "[[sym:Billing::charge]] must be idempotent.",
+        );
+        let ctx = compile(&[("docs/a.md", &inv)], 1);
+        assert_eq!(ids(&ctx), vec!["inv/a"]);
+        assert!(ctx.over_budget);
+    }
+
+    /// When a relevant doc does not fit, the agent is told that it exists.
+    #[test]
+    fn docs_that_do_not_fit_are_listed_as_omitted_not_dropped() {
+        let direct = doc("inv/direct", "invariant", "", "[[sym:Billing::charge]]");
+        let filler = "word ".repeat(400);
+        let repo_wide = doc("inv/wide", "invariant", "", &filler);
+        let spec = doc(
+            "spec/a",
+            "spec",
+            "",
+            &format!("[[sym:Billing::charge]] {filler}"),
+        );
+        let ctx = compile(
+            &[
+                ("docs/a.md", &direct),
+                ("docs/b.md", &repo_wide),
+                ("docs/c.md", &spec),
+            ],
+            100,
+        );
+        assert_eq!(ids(&ctx), vec!["inv/direct"]);
+        let omitted: Vec<&str> = ctx.omitted.iter().map(|o| o.doc_id.as_str()).collect();
+        assert_eq!(omitted, vec!["spec/a", "inv/wide"]);
+        assert!(!ctx.over_budget);
+    }
+
+    /// Relevance comes from where an anchor resolves, not from a name match:
+    /// a doc about `other::Billing::charge` says nothing about this file.
+    #[test]
+    fn docs_anchored_to_other_files_are_not_direct_matches() {
+        let syms = SymbolIndex::from_sources(&[
+            ("src/billing.rs", CODE),
+            ("src/other.rs", "pub fn unrelated() {}"),
+        ])
+        .unwrap();
+        let spec = doc("spec/other", "spec", "", "[[sym:unrelated]]");
+        let ctx = graph(&[("docs/s.md", &spec)]).compile_context(
+            &["src/billing.rs".to_string()],
+            &syms,
+            &PlyConfig::default(),
+            None,
+        );
+        assert!(ctx.slices.is_empty());
+    }
+
+    /// If a second doc could reuse an ID, it would replace a binding doc in
+    /// every check and bundle. The graph refuses to build instead.
+    #[test]
+    fn duplicate_doc_ids_are_rejected() {
+        let inv = doc("inv/a", "invariant", "", "rule");
+        let impostor = doc("inv/a", "scratch", "", "notes");
+        let docs = vec![
+            parse_document_str(Path::new("docs/a.md"), &inv).unwrap(),
+            parse_document_str(Path::new("docs/b.md"), &impostor).unwrap(),
+        ];
+        let err = KnowledgeGraph::from_documents(docs)
+            .err()
+            .expect("must fail");
+        assert!(err.to_string().contains("duplicate doc id `inv/a`"));
     }
 }

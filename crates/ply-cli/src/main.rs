@@ -1,13 +1,16 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use ply_ast::SymbolIndex;
-use ply_core::{AnchorKind, AnchorLockEntry, AnchorsLock, KnowledgeGraph, PlyConfig};
+use ply_core::{
+    build_lock, diff_locks, load_lock, parse_lock, verify, Evidence, KnowledgeGraph, Lock,
+    LockDiff, LockState, PlyConfig, Severity, LOCK_PATH,
+};
 
 #[derive(Parser)]
 #[command(
@@ -30,12 +33,22 @@ enum Commands {
     Init,
     /// Verify semantic code anchors and check for AST signature/body drift.
     Check {
-        /// Fail on soft body-drift warnings as well as hard errors.
+        /// Fail on warnings as well as errors.
         #[arg(long)]
         strict: bool,
+        /// Emit the full report as JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
-    /// Acknowledge current symbol hashes and update .ply/anchors.lock.
+    /// Acknowledge the current docs and code, and rewrite .ply/anchors.lock.
     Ack,
+    /// Show what a change acknowledged: compare the lock at a git ref with the lock on disk.
+    Diff {
+        /// Git ref to compare against, for example `main` or `origin/main`.
+        base: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Compile an authority-ranked, token-budgeted context bundle for AI agents.
     Context {
         /// One or more source file paths to compile context for.
@@ -80,8 +93,9 @@ fn run() -> Result<ExitCode> {
 
     match cli.command {
         Commands::Init => cmd_init(&root),
-        Commands::Check { strict } => cmd_check(&root, strict),
+        Commands::Check { strict, json } => cmd_check(&root, strict, json),
         Commands::Ack => cmd_ack(&root),
+        Commands::Diff { base, json } => cmd_diff(&root, &base, json),
         Commands::Context {
             paths,
             budget,
@@ -107,138 +121,79 @@ fn cmd_init(root: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn load_lock(root: &Path) -> Result<AnchorsLock> {
-    let path = root.join(".ply/anchors.lock");
-    if !path.exists() {
-        return Ok(AnchorsLock {
-            version: 1,
-            ..Default::default()
-        });
-    }
-    let raw =
-        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    let lock: AnchorsLock = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse {}", path.display()))?;
-    Ok(lock)
-}
-
-fn cmd_check(root: &Path, strict: bool) -> Result<ExitCode> {
+fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
     let started = Instant::now();
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
     let lock = load_lock(root)?;
+    let report = verify(root, &kg, &syms, &lock, &cfg);
+    let passed = report.passes(strict);
 
-    let mut errors = 0usize;
-    let mut warnings = 0usize;
-    let mut verified_anchors = 0usize;
-
-    let mut doc_ids: Vec<&String> = kg.docs.keys().collect();
-    doc_ids.sort();
-
-    for doc_id in doc_ids {
-        let doc = &kg.docs[doc_id];
-        for anchor in &doc.anchors {
-            match anchor.kind {
-                AnchorKind::Sym => {
-                    let lock_key = format!("{}::sym:{}", doc.id, anchor.target);
-                    match syms.lookup(&anchor.target) {
-                        None => {
-                            errors += 1;
-                            eprintln!(
-                                "error[E_BROKEN_ANCHOR]: symbol `{}` not found\n  --> {}:{}\n",
-                                anchor.target,
-                                doc.path.display(),
-                                anchor.line
-                            );
-                            if let Some(prev) = lock.entries.get(&lock_key) {
-                                if let Some(candidate) = syms.find_by_body_hash(&prev.body_hash) {
-                                    eprintln!(
-                                        "  help: body hash matches renamed symbol `{}` ({}:{})\n",
-                                        candidate.qualified_name,
-                                        candidate.file.display(),
-                                        candidate.line
-                                    );
-                                }
-                            }
-                        }
-                        Some(rec) => {
-                            verified_anchors += 1;
-                            if let Some(prev) = lock.entries.get(&lock_key) {
-                                if prev.sig_hash != rec.sig_hash {
-                                    errors += 1;
-                                    eprintln!(
-                                        "error[E_SIGNATURE_DRIFT]: signature changed for `{}` ({} -> {})\n  --> {}:{}\n  help: verify `{}` still holds, then run `ply ack`\n",
-                                        anchor.target,
-                                        prev.sig_hash,
-                                        rec.sig_hash,
-                                        doc.path.display(),
-                                        anchor.line,
-                                        doc.id
-                                    );
-                                } else if prev.body_hash != rec.body_hash {
-                                    warnings += 1;
-                                    eprintln!(
-                                        "warning[W_BODY_DRIFT]: implementation changed for `{}` ({} -> {})\n  --> {}:{}\n  help: review section {} and run `ply ack`\n",
-                                        anchor.target,
-                                        prev.body_hash,
-                                        rec.body_hash,
-                                        doc.path.display(),
-                                        anchor.line,
-                                        anchor.section.as_deref().unwrap_or("(top)")
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                AnchorKind::File => {
-                    if !root.join(&anchor.target).exists() {
-                        errors += 1;
-                        eprintln!(
-                            "error[E_BROKEN_ANCHOR]: file `{}` does not exist\n  --> {}:{}\n",
-                            anchor.target,
-                            doc.path.display(),
-                            anchor.line
-                        );
-                    } else {
-                        verified_anchors += 1;
-                    }
-                }
-                AnchorKind::Doc => {
-                    if !kg.docs.contains_key(&anchor.target) {
-                        errors += 1;
-                        eprintln!(
-                            "error[E_BROKEN_DOC_LINK]: referenced doc `{}` not found\n  --> {}:{}\n",
-                            anchor.target,
-                            doc.path.display(),
-                            anchor.line
-                        );
-                    } else {
-                        verified_anchors += 1;
-                    }
-                }
-                _ => {}
-            }
-        }
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(exit_code(passed));
     }
 
-    let elapsed_ms = started.elapsed().as_millis();
+    for diag in &report.diagnostics {
+        let label = match diag.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Note => "note",
+        };
+        eprintln!("{label}[{}]: {}", diag.code, diag.message);
+        if diag.line > 0 {
+            eprintln!("  --> {}:{}", diag.path, diag.line);
+        } else {
+            eprintln!("  --> {}", diag.path);
+        }
+        if let Some(help) = &diag.help {
+            eprintln!("  help: {help}");
+        }
+        eprintln!();
+    }
+
+    let unsupported = syms.unsupported_files();
+    if !unsupported.is_empty() {
+        let total: usize = unsupported.values().sum();
+        let by_ext: Vec<String> = unsupported
+            .iter()
+            .map(|(ext, n)| format!("{n} .{ext}"))
+            .collect();
+        eprintln!(
+            "note[N_UNINDEXED_SOURCES]: {total} source files are not indexed ({}); this build indexes Rust only, so anchors into those files cannot resolve\n",
+            by_ext.join(", ")
+        );
+    }
+
     println!(
-        "ply check: {} docs, {} source files ({} symbols), {} anchors verified in {}ms [{} errors, {} warnings]",
+        "ply check: {} docs, {} source files ({} symbols), {} anchors verified, {} not checkable, in {}ms [{} errors, {} warnings]",
         kg.docs.len(),
         syms.total_files(),
         syms.total_symbols(),
-        verified_anchors,
-        elapsed_ms,
-        errors,
-        warnings
+        report.verified_anchors,
+        report.unverifiable_anchors,
+        started.elapsed().as_millis(),
+        report.count(Severity::Error),
+        report.count(Severity::Warning)
+    );
+    let tier = |e: Evidence| report.binding_docs.values().filter(|v| **v == e).count();
+    println!(
+        "binding docs: {} ({} backed by a test, {} anchored to code only, {} prose only)",
+        report.binding_docs.len(),
+        tier(Evidence::Tested),
+        tier(Evidence::Anchored),
+        tier(Evidence::Prose)
     );
 
-    if errors > 0 || (strict && warnings > 0) {
-        Ok(ExitCode::FAILURE)
+    Ok(exit_code(passed))
+}
+
+fn exit_code(passed: bool) -> ExitCode {
+    if passed {
+        ExitCode::SUCCESS
     } else {
-        Ok(ExitCode::SUCCESS)
+        ExitCode::FAILURE
     }
 }
 
@@ -246,40 +201,140 @@ fn cmd_ack(root: &Path) -> Result<ExitCode> {
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
+    let previous = load_lock(root)?;
+    let lock = build_lock(&kg, &syms);
 
-    let mut lock = AnchorsLock {
-        version: 1,
-        ..Default::default()
-    };
+    let lock_path = root.join(LOCK_PATH);
+    if let Some(dir) = lock_path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(&lock_path, lock.render())?;
+    println!(
+        "updated {} ({} binding docs, {} anchors locked)",
+        lock_path.display(),
+        lock.docs.len(),
+        lock.binds.len()
+    );
 
-    for doc in kg.docs.values() {
-        for anchor in &doc.anchors {
-            if anchor.kind == AnchorKind::Sym {
-                if let Some(rec) = syms.lookup(&anchor.target) {
-                    let key = format!("{}::sym:{}", doc.id, anchor.target);
-                    lock.entries.insert(
-                        key,
-                        AnchorLockEntry {
-                            doc_id: doc.id.clone(),
-                            target: anchor.target.clone(),
-                            sig_hash: rec.sig_hash.clone(),
-                            body_hash: rec.body_hash.clone(),
-                        },
-                    );
-                }
+    // Say exactly what this ack accepted, so that it is a decision and not a reflex.
+    match previous {
+        LockState::Loaded(prev) => {
+            let diff = diff_locks(&prev, &lock);
+            if diff.is_empty() {
+                println!("nothing changed since the last ack");
+            } else {
+                println!("this ack accepted:");
+                print_lock_diff(&diff, &kg);
             }
         }
+        LockState::Legacy => println!("replaced a version 1 lock; every record is new"),
+        LockState::Missing => println!("created the lock; every record is new"),
     }
 
-    let dir = root.join(".ply");
-    fs::create_dir_all(&dir)?;
-    let lock_path = dir.join("anchors.lock");
-    fs::write(&lock_path, serde_json::to_string_pretty(&lock)?)?;
-    println!(
-        "updated {} ({} anchored symbols locked)",
-        lock_path.display(),
-        lock.entries.len()
-    );
+    let report = verify(root, &kg, &syms, &LockState::Loaded(lock), &cfg);
+    let unresolved = report
+        .diagnostics
+        .iter()
+        .filter(|d| matches!(d.code, "E_BROKEN_ANCHOR" | "E_AMBIGUOUS_ANCHOR"))
+        .count();
+    if unresolved > 0 {
+        eprintln!(
+            "warning: {unresolved} anchors do not resolve and were not locked; run `ply check` for details"
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
+    let tag = |doc: &str| match kg.docs.get(doc) {
+        Some(d) if d.is_binding() => " [binding]",
+        _ => "",
+    };
+    for doc in &diff.intent_changed {
+        println!("  binding doc edited:     {doc}");
+    }
+    for doc in &diff.binding_removed {
+        println!("  binding doc removed or downgraded: {doc}");
+    }
+    for doc in &diff.binding_added {
+        println!("  binding doc added:      {doc}");
+    }
+    for r in &diff.reacked {
+        let what = match (r.signature_changed, r.body_changed) {
+            (true, true) => "signature and body changed",
+            (true, false) => "signature changed",
+            (false, true) => "body changed",
+            (false, false) => "moved, code identical",
+        };
+        println!(
+            "  drift acknowledged:     {} <-> {} ({what}){}",
+            r.doc,
+            r.anchor,
+            tag(&r.doc)
+        );
+    }
+    for (doc, anchor) in &diff.anchors_removed {
+        println!("  anchor removed:         {doc} <-> {anchor}{}", tag(doc));
+    }
+    for (doc, anchor) in &diff.anchors_added {
+        println!("  anchor added:           {doc} <-> {anchor}{}", tag(doc));
+    }
+}
+
+/// Reads the lock as it was at a git ref. A ref without a lock file is an empty baseline.
+fn lock_at_ref(root: &Path, base: &str) -> Result<LockState> {
+    let verify_ref = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{base}^{{commit}}"))
+        .output()
+        .context("failed to run git")?;
+    if !verify_ref.status.success() {
+        bail!("`{base}` is not a commit in this repository");
+    }
+    let show = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("show")
+        .arg(format!("{base}:{LOCK_PATH}"))
+        .output()
+        .context("failed to run git")?;
+    if !show.status.success() {
+        return Ok(LockState::Missing);
+    }
+    parse_lock(&String::from_utf8_lossy(&show.stdout))
+        .with_context(|| format!("failed to parse {LOCK_PATH} at `{base}`"))
+}
+
+fn cmd_diff(root: &Path, base: &str, json_out: bool) -> Result<ExitCode> {
+    let cfg = PlyConfig::load_or_default(root)?;
+    let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
+    let old = match lock_at_ref(root, base)? {
+        LockState::Loaded(lock) => lock,
+        LockState::Missing => Lock::default(),
+        LockState::Legacy => {
+            eprintln!(
+                "note: the lock at `{base}` is version 1 and is not comparable; every record is shown as new"
+            );
+            Lock::default()
+        }
+    };
+    let new = match load_lock(root)? {
+        LockState::Loaded(lock) => lock,
+        LockState::Missing => Lock::default(),
+        LockState::Legacy => bail!("{LOCK_PATH} is version 1; run `ply ack` to rewrite it"),
+    };
+    let diff = diff_locks(&old, &new);
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&diff)?);
+    } else if diff.is_empty() {
+        println!("ply diff {base}: the lock is unchanged; nothing was acknowledged");
+    } else {
+        println!("ply diff {base}: acknowledged since `{base}`");
+        print_lock_diff(&diff, &kg);
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -292,8 +347,8 @@ fn cmd_context(
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
-    let target_syms = syms.symbols_for_paths(paths);
-    let compiled = kg.compile_context(paths, &target_syms, &cfg, budget);
+    let paths: Vec<String> = paths.iter().map(|p| repo_relative(root, p)).collect();
+    let compiled = kg.compile_context(&paths, &syms, &cfg, budget);
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&compiled)?);
@@ -307,21 +362,58 @@ fn cmd_context(
         compiled.naive_repo_doc_tokens,
         compiled.pruned_inactive_docs
     );
+    if compiled.over_budget {
+        println!(
+            "> Over budget: the binding docs that govern these files need {} tokens. None was dropped.\n",
+            compiled.tokens_used
+        );
+    }
 
     for slice in &compiled.slices {
         println!(
-            "---\n## [{}] {} (`{}`)\n- **Authority:** {:?} | **Agent Editable:** {} | **Why:** {}\n",
+            "---\n## [{}] {} (`{}`)\n- **Authority:** {:?} | **Agent Editable:** {} | **Evidence:** {:?} | **Why:** {}\n",
             slice.kind.as_str().to_uppercase(),
             slice.title,
             slice.path,
             slice.authority,
             slice.editable_by_agent,
+            slice.evidence,
             slice.reason
         );
         println!("{}\n", slice.body.trim());
     }
 
+    if !compiled.omitted.is_empty() {
+        println!("---\n## Omitted: relevant docs that did not fit the budget\n");
+        for doc in &compiled.omitted {
+            println!(
+                "- [{}] {} (`{}`, ~{} tokens, {:?}): {}",
+                doc.kind.as_str().to_uppercase(),
+                doc.title,
+                doc.path,
+                doc.approx_tokens,
+                doc.authority,
+                doc.reason
+            );
+        }
+        println!("\nRead an omitted doc before you change code that it might govern.");
+    }
+
     Ok(ExitCode::SUCCESS)
+}
+
+/// Converts a `--for` argument to a repo-relative path with forward slashes.
+fn repo_relative(root: &Path, arg: &str) -> String {
+    let path = Path::new(arg);
+    let rel = if path.is_absolute() {
+        path.strip_prefix(root).unwrap_or(path)
+    } else {
+        path
+    };
+    rel.to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
 }
 
 fn cmd_graph(root: &Path, json_out: bool) -> Result<ExitCode> {

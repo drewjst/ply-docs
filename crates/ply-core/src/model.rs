@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -153,17 +152,36 @@ pub struct Document {
     pub approx_tokens: usize,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AnchorsLock {
-    pub version: u32,
-    #[serde(default)]
-    pub entries: BTreeMap<String, AnchorLockEntry>,
+/// How strongly a doc's claims are tied to something Ply can check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Evidence {
+    /// No code anchors. Nothing detects when the claim stops being true.
+    Prose,
+    /// Anchored to code. A change to the code prompts a review of the claim.
+    Anchored,
+    /// Anchored to at least one test. The test fails when the claim stops being true.
+    Tested,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnchorLockEntry {
-    pub doc_id: String,
-    pub target: String,
-    pub sig_hash: String,
-    pub body_hash: String,
+impl Document {
+    pub fn is_binding(&self) -> bool {
+        self.authority == Authority::Binding
+    }
+
+    /// The evidence tier that the doc declares through its anchors. `verify`
+    /// reports separately whether those anchors resolve.
+    pub fn evidence(&self) -> Evidence {
+        if self.anchors.iter().any(|a| a.kind == AnchorKind::Test) {
+            Evidence::Tested
+        } else if self
+            .anchors
+            .iter()
+            .any(|a| !matches!(a.kind, AnchorKind::Doc | AnchorKind::Ext))
+        {
+            Evidence::Anchored
+        } else {
+            Evidence::Prose
+        }
+    }
 }

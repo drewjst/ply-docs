@@ -16,3 +16,9 @@ tags: ["agents", "context", "safety"]
 1. Superseded or deprecated documents (`status: superseded`, `status: deprecated`, or non-null `superseded_by`) are **always pruned** so agents never follow dead decisions.
 2. Ephemeral `scratch` documents are excluded by default.
 3. `invariant` and `contract` slices must always emit `editable_by_agent: false`.
+
+## Enforced by
+
+- Rule 1: [[test:superseded_and_deprecated_docs_never_reach_the_agent]]
+- Rule 2: [[test:scratch_docs_are_excluded_by_default]]
+- Rule 3: [[test:invariant_and_contract_slices_are_never_agent_editable]]
