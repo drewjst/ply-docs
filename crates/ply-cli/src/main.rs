@@ -384,7 +384,7 @@ fn cmd_context(
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
     let paths = target_paths(root, paths)?;
-    let compiled = kg.compile_context(&paths, &syms, &cfg, budget);
+    let compiled = kg.compile_context(root, &paths, &syms, &cfg, budget);
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&compiled)?);

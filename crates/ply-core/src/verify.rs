@@ -382,7 +382,7 @@ pub fn verify(
         }
         report
             .binding_docs
-            .insert(doc.id.clone(), resolved_evidence(doc, syms));
+            .insert(doc.id.clone(), resolved_evidence(repo_root, doc, syms));
         lockable += 1;
         if !have_lock {
             continue;
@@ -748,6 +748,47 @@ mod tests {
             .filter(|d| d.code == "E_BROKEN_ANCHOR" && d.message.contains("outside"))
             .count();
         assert_eq!(outside, 3);
+    }
+
+    /// The evidence tier tells a reviewer and an agent how far to trust a
+    /// binding doc. A doc whose only citation is a file that was deleted, or a
+    /// path outside the repository, is backed by its prose alone, and labeling
+    /// it `anchored` would claim a check that no longer happens.
+    #[test]
+    fn file_anchors_count_as_evidence_only_when_the_file_exists() {
+        let root = std::env::temp_dir().join(format!("ply-file-evidence-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("migrations")).unwrap();
+        std::fs::write(
+            root.join("migrations/001_init.sql"),
+            "CREATE TABLE t (k TEXT);\n",
+        )
+        .unwrap();
+        let cites = |id: &str, target: &str| {
+            format!("---\nid: {id}\nkind: invariant\n---\n# {id}\n\nSee [[file:{target}]].\n")
+        };
+        let file = cites("inv/file", "migrations/001_init.sql");
+        let dir = cites("inv/dir", "migrations");
+        let deleted = cites("inv/deleted", "migrations/002_gone.sql");
+        let outside = cites("inv/outside", "../ply-file-evidence-elsewhere.sql");
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/file.md", &file),
+            ("docs/invariants/dir.md", &dir),
+            ("docs/invariants/deleted.md", &deleted),
+            ("docs/invariants/outside.md", &outside),
+        ];
+        let report = verify(
+            &root,
+            &graph(docs),
+            &index(CODE),
+            &LockState::Missing,
+            &PlyConfig::default(),
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.binding_docs["inv/file"], Evidence::Anchored);
+        assert_eq!(report.binding_docs["inv/dir"], Evidence::Anchored);
+        assert_eq!(report.binding_docs["inv/deleted"], Evidence::Prose);
+        assert_eq!(report.binding_docs["inv/outside"], Evidence::Prose);
     }
 
     /// A file anchor is the only drift signal for a language without a

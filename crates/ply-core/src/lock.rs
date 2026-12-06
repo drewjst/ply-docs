@@ -256,14 +256,24 @@ pub fn resolve_anchor<'a>(syms: &'a SymbolIndex, anchor: &Anchor) -> Resolution<
 
 /// The evidence tier that a doc's anchors support. A `sym` or `test` anchor
 /// counts only when it resolves to exactly one symbol, so a doc whose cited
-/// test was renamed or deleted is not reported as backed by a test.
-pub fn resolved_evidence(doc: &Document, syms: &SymbolIndex) -> Evidence {
+/// test was renamed or deleted is not reported as backed by a test. A `file`
+/// anchor counts only when [`file_target`] finds a file or a directory under
+/// `repo_root`, so a doc that cites a deleted file is not reported as anchored.
+pub fn resolved_evidence(repo_root: &Path, doc: &Document, syms: &SymbolIndex) -> Evidence {
     let mut evidence = Evidence::Prose;
     for anchor in &doc.anchors {
         let tier = match anchor.kind {
             AnchorKind::Doc | AnchorKind::Ext => continue,
             AnchorKind::Sym | AnchorKind::Test
                 if !matches!(resolve_anchor(syms, anchor), Resolution::Unique(_)) =>
+            {
+                continue
+            }
+            AnchorKind::File
+                if !matches!(
+                    file_target(repo_root, &anchor.target),
+                    FileTarget::File(_) | FileTarget::Directory
+                ) =>
             {
                 continue
             }
