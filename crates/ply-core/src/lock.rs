@@ -196,7 +196,8 @@ pub fn anchor_key(anchor: &Anchor) -> Option<String> {
 /// What the path in a `[[file:...]]` anchor names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileTarget {
-    /// The path is absolute or contains `..`. A file anchor is a claim about
+    /// The path is absolute, contains `..`, or passes through a symbolic link
+    /// that resolves outside the repository. A file anchor is a claim about
     /// this repository, and such a path resolves differently on every machine.
     Outside,
     Missing,
@@ -210,17 +211,28 @@ pub enum FileTarget {
 }
 
 /// Resolves the path in a `[[file:...]]` anchor and hashes the file it names.
+///
+/// Symbolic links are followed, and the resolved path must stay under the
+/// canonical repository root. A link that stays inside resolves to content in
+/// the same commit; a link that leaves would hash a file that the commit does
+/// not contain.
 pub fn file_target(repo_root: &Path, target: &str) -> FileTarget {
     let rel = Path::new(target);
     if rel.is_absolute() || rel.components().any(|c| c == Component::ParentDir) {
         return FileTarget::Outside;
     }
-    let path = repo_root.join(rel);
+    let path = match repo_root.join(rel).canonicalize() {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return FileTarget::Missing,
+        Err(err) => return FileTarget::Unreadable(err.to_string()),
+    };
+    match repo_root.canonicalize() {
+        Ok(root) if path.starts_with(&root) => {}
+        Ok(_) => return FileTarget::Outside,
+        Err(err) => return FileTarget::Unreadable(err.to_string()),
+    }
     if path.is_dir() {
         return FileTarget::Directory;
-    }
-    if !path.exists() {
-        return FileTarget::Missing;
     }
     match fs::read(&path) {
         Ok(bytes) => FileTarget::File(file_content_hash(&bytes)),
