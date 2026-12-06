@@ -208,7 +208,7 @@ fn cmd_ack(root: &Path) -> Result<ExitCode> {
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
     let previous = load_lock(root)?;
-    let lock = build_lock(&kg, &syms);
+    let lock = build_lock(root, &kg, &syms);
 
     let lock_path = root.join(LOCK_PATH);
     if let Some(dir) = lock_path.parent() {
@@ -219,7 +219,7 @@ fn cmd_ack(root: &Path) -> Result<ExitCode> {
         "updated {} ({} binding docs, {} anchors locked)",
         lock_path.display(),
         lock.docs.len(),
-        lock.binds.len()
+        lock.binds.len() + lock.files.len()
     );
 
     // Say exactly what this ack accepted, so that it is a decision and not a reflex.
@@ -277,6 +277,12 @@ fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
             r.doc,
             r.anchor,
             tag(&r.doc)
+        );
+    }
+    for (doc, anchor) in &diff.files_reacked {
+        println!(
+            "  drift acknowledged:     {doc} <-> {anchor} (file content changed){}",
+            tag(doc)
         );
     }
     for (doc, anchor) in &diff.anchors_removed {
