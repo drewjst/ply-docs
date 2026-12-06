@@ -9,6 +9,9 @@
 //! Both hashes are computed over the parser's token stream with comments
 //! removed, so formatting and comment edits never register as drift, and every
 //! other edit does.
+//!
+//! Each language is read by an adapter in [`lang`]. The index itself knows
+//! nothing about any one language.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -16,12 +19,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use tree_sitter::{Node, Parser};
+use tree_sitter::Parser;
 use walkdir::WalkDir;
 
-/// Extensions that Ply parses with a real grammar.
-const SUPPORTED_EXTENSIONS: &[&str] = &["rs"];
+pub mod lang;
+
+pub use lang::{supported_languages, Language};
 
 /// Source extensions that Ply recognizes but cannot index. Files with these
 /// extensions are counted and reported instead of being skipped silently.
@@ -71,7 +74,7 @@ impl SymbolIndex {
     /// Indexes source files under `code_roots` to resolve `[[sym:...]]` anchors and compute drift hashes.
     pub fn build_from_repo(repo_root: &Path, code_roots: &[String]) -> Result<Self> {
         let mut index = Self::default();
-        let mut crate_names: HashMap<PathBuf, Option<(PathBuf, String)>> = HashMap::new();
+        let mut manifests = lang::Manifests::new(repo_root);
         let mut seen: HashSet<PathBuf> = HashSet::new();
 
         for root in code_roots {
@@ -93,18 +96,17 @@ impl SymbolIndex {
                     continue;
                 }
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                if UNSUPPORTED_EXTENSIONS.contains(&ext) {
-                    *index.unsupported.entry(ext.to_string()).or_default() += 1;
+                let Some(language) = lang::for_extension(ext) else {
+                    if UNSUPPORTED_EXTENSIONS.contains(&ext) {
+                        *index.unsupported.entry(ext.to_string()).or_default() += 1;
+                    }
                     continue;
-                }
-                if !SUPPORTED_EXTENSIONS.contains(&ext) {
-                    continue;
-                }
+                };
                 let raw = fs::read_to_string(path)
                     .with_context(|| format!("failed to read source file {}", path.display()))?;
                 let rel = path.strip_prefix(repo_root).unwrap_or(path).to_path_buf();
-                let scope = rust_module_scope(repo_root, &rel, &mut crate_names);
-                index.add_rust_source(&rel, &scope, &raw)?;
+                let scope = language.module_scope(&rel, Some(&mut manifests));
+                index.add_source(language, &rel, scope, &raw)?;
             }
         }
 
@@ -112,35 +114,49 @@ impl SymbolIndex {
         Ok(index)
     }
 
-    /// Builds an index from in-memory Rust sources. The module scope of each
-    /// file is derived from its path alone, without reading `Cargo.toml`.
+    /// Builds an index from in-memory sources, choosing each file's language
+    /// by its extension. The module scope of each file is derived from its path
+    /// alone, without reading manifests such as `Cargo.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a path whose extension no adapter owns.
     pub fn from_sources(sources: &[(&str, &str)]) -> Result<Self> {
         let mut index = Self::default();
         for (path, src) in sources {
             let rel = PathBuf::from(path);
-            let scope = module_segments_from_path(&rel);
-            index.add_rust_source(&rel, &scope, src)?;
+            let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let language = lang::for_extension(ext)
+                .with_context(|| format!("no language adapter for {path}"))?;
+            let scope = language.module_scope(&rel, None);
+            index.add_source(language, &rel, scope, src)?;
         }
         index.finish();
         Ok(index)
     }
 
-    fn add_rust_source(&mut self, rel: &Path, scope: &[String], src: &str) -> Result<()> {
+    fn add_source(
+        &mut self,
+        language: &dyn Language,
+        rel: &Path,
+        mut scope: Vec<String>,
+        src: &str,
+    ) -> Result<()> {
+        let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
         let mut parser = Parser::new();
         parser
-            .set_language(&tree_sitter_rust::LANGUAGE.into())
-            .context("failed to load the Rust grammar")?;
+            .set_language(&language.grammar(ext))
+            .with_context(|| format!("failed to load the {} grammar", language.name()))?;
         let tree = parser
             .parse(src, None)
             .with_context(|| format!("failed to parse {}", rel.display()))?;
-        let mut scope = scope.to_vec();
-        collect_rust_items(
-            tree.root_node(),
+        let mut cx = lang::Collector::new(
             src.as_bytes(),
             rel,
-            &mut scope,
+            language.normalization(),
             &mut self.symbols,
         );
+        language.collect(tree.root_node(), &mut cx, &mut scope);
         self.files += 1;
         Ok(())
     }
@@ -266,289 +282,6 @@ pub fn path_matches(file: &Path, query: &str) -> bool {
         return false;
     }
     file == query || file.starts_with(&format!("{query}/"))
-}
-
-/// Computes the module scope of a Rust file: the crate name from the nearest
-/// `Cargo.toml`, followed by the module path derived from the file path.
-fn rust_module_scope(
-    repo_root: &Path,
-    rel: &Path,
-    cache: &mut HashMap<PathBuf, Option<(PathBuf, String)>>,
-) -> Vec<String> {
-    let mut dir = rel.parent().map(Path::to_path_buf).unwrap_or_default();
-    let mut found: Option<(PathBuf, String)> = None;
-    loop {
-        let entry = cache
-            .entry(dir.clone())
-            .or_insert_with(|| read_crate_name(&repo_root.join(&dir)).map(|n| (dir.clone(), n)));
-        if let Some(hit) = entry {
-            found = Some(hit.clone());
-            break;
-        }
-        if !dir.pop() {
-            break;
-        }
-    }
-
-    match found {
-        Some((crate_dir, name)) => {
-            let inner = rel.strip_prefix(&crate_dir).unwrap_or(rel);
-            let mut scope = vec![name.replace('-', "_")];
-            scope.extend(module_segments_from_path(inner));
-            scope
-        }
-        None => module_segments_from_path(rel),
-    }
-}
-
-fn read_crate_name(dir: &Path) -> Option<String> {
-    let raw = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-    let value: toml::Value = toml::from_str(&raw).ok()?;
-    value
-        .get("package")?
-        .get("name")?
-        .as_str()
-        .map(str::to_string)
-}
-
-/// Maps `src/a/b.rs` to `[a, b]`, and `src/lib.rs`, `src/main.rs`, and `src/a/mod.rs` to their parent module.
-fn module_segments_from_path(rel: &Path) -> Vec<String> {
-    let mut parts: Vec<String> = rel
-        .with_extension("")
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_string())
-        .collect();
-    if parts.first().map(String::as_str) == Some("src") {
-        parts.remove(0);
-    }
-    if matches!(
-        parts.last().map(String::as_str),
-        Some("lib" | "main" | "mod")
-    ) {
-        parts.pop();
-    }
-    parts
-}
-
-fn collect_rust_items(
-    node: Node,
-    src: &[u8],
-    file: &Path,
-    scope: &mut Vec<String>,
-    out: &mut Vec<SymbolRecord>,
-) {
-    let mut cursor = node.walk();
-    let children: Vec<Node> = node.named_children(&mut cursor).collect();
-
-    for (idx, child) in children.iter().enumerate() {
-        let kind = match child.kind() {
-            "function_item" | "function_signature_item" => "fn",
-            "struct_item" => "struct",
-            "enum_item" => "enum",
-            "union_item" => "union",
-            "trait_item" => "trait",
-            "type_item" => "type",
-            "const_item" => "const",
-            "static_item" => "static",
-            "mod_item" => "mod",
-            "impl_item" => "impl",
-            _ => continue,
-        };
-
-        if kind == "impl" {
-            // An impl block is a scope, not a symbol: its methods are named `Type::method`.
-            let Some(ty) = child
-                .child_by_field_name("type")
-                .and_then(|t| impl_type_name(node_text(t, src)))
-            else {
-                continue;
-            };
-            if let Some(body) = child.child_by_field_name("body") {
-                scope.push(ty);
-                collect_rust_items(body, src, file, scope, out);
-                scope.pop();
-            }
-            continue;
-        }
-
-        let Some(name) = child
-            .child_by_field_name("name")
-            .map(|n| node_text(n, src).to_string())
-        else {
-            continue;
-        };
-
-        if kind == "mod" {
-            if let Some(body) = child.child_by_field_name("body") {
-                scope.push(name);
-                collect_rust_items(body, src, file, scope, out);
-                scope.pop();
-            }
-            continue;
-        }
-
-        let mut segments = scope.clone();
-        segments.push(name.clone());
-
-        let body_node = child.child_by_field_name("body");
-        // Outer attributes are siblings of the item in the grammar. They change
-        // what the item is (`#[derive]`, `#[serde(...)]`, `#[cfg]`, `#[ignore]`),
-        // so they belong to its declaration.
-        let attributes = outer_attributes(&children[..idx]);
-        let mut sig_tokens = Vec::new();
-        for attribute in &attributes {
-            collect_tokens(*attribute, src, true, &mut sig_tokens);
-        }
-        collect_tokens(*child, src, true, &mut sig_tokens);
-        let mut body_tokens = Vec::new();
-        match body_node {
-            Some(body) => collect_tokens(body, src, false, &mut body_tokens),
-            None if kind == "fn" => {}
-            None => collect_tokens(*child, src, false, &mut body_tokens),
-        }
-
-        out.push(SymbolRecord {
-            fqn: segments.join("::"),
-            segments,
-            kind: kind.to_string(),
-            is_test: kind == "fn" && has_test_attribute(&attributes, src),
-            file: file.to_path_buf(),
-            line: child.start_position().row + 1,
-            sig_hash: hash_tokens(&sig_tokens),
-            body_hash: hash_tokens(&body_tokens),
-        });
-
-        // Trait methods are anchorable as `Trait::method`.
-        if kind == "trait" {
-            if let Some(body) = body_node {
-                scope.push(name);
-                collect_rust_items(body, src, file, scope, out);
-                scope.pop();
-            }
-        }
-    }
-}
-
-/// Collects the leaf tokens under `node`, skipping comments. When
-/// `skip_fn_bodies` is set, the body block of every function is skipped too,
-/// which leaves only declarations.
-fn collect_tokens<'a>(node: Node, src: &'a [u8], skip_fn_bodies: bool, out: &mut Vec<&'a str>) {
-    if matches!(node.kind(), "line_comment" | "block_comment") {
-        return;
-    }
-    if node.child_count() == 0 {
-        let text = node_text(node, src);
-        if !text.is_empty() {
-            out.push(text);
-        }
-        return;
-    }
-    let skipped_body = if skip_fn_bodies && node.kind() == "function_item" {
-        node.child_by_field_name("body").map(|b| b.id())
-    } else {
-        None
-    };
-    // In a one-element tuple the comma is syntax, not formatting: `(a,)` is a
-    // tuple and `(a)` is not. Inside a macro the two cannot be told apart, so a
-    // lone comma is kept there too.
-    let lone_comma = matches!(
-        node.kind(),
-        "tuple_expression" | "tuple_type" | "tuple_pattern" | "token_tree"
-    );
-    let mut cursor = node.walk();
-    let children: Vec<Node> = node.children(&mut cursor).collect();
-    let commas = children.iter().filter(|c| c.kind() == ",").count();
-    for (idx, child) in children.iter().enumerate() {
-        if Some(child.id()) == skipped_body {
-            continue;
-        }
-        let closes_list = children[idx + 1..]
-            .iter()
-            .find(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
-            .is_some_and(|c| c.kind() == ")");
-        if lone_comma && commas == 1 && child.kind() == "," && closes_list {
-            out.push(SIGNIFICANT_COMMA);
-            continue;
-        }
-        // rustfmt ends a wrapped `where` clause with a comma. The token after
-        // it (`{` or `;`) belongs to another node, so `hash_tokens` cannot see
-        // that the comma is trailing.
-        let ends_where_clause = node.kind() == "where_clause"
-            && child.kind() == ","
-            && children[idx + 1..]
-                .iter()
-                .all(|c| matches!(c.kind(), "line_comment" | "block_comment"));
-        if ends_where_clause {
-            continue;
-        }
-        collect_tokens(*child, src, skip_fn_bodies, out);
-    }
-}
-
-/// A comma that `hash_tokens` must not treat as a trailing comma.
-const SIGNIFICANT_COMMA: &str = ",\u{0}";
-
-fn node_text<'a>(node: Node, src: &'a [u8]) -> &'a str {
-    node.utf8_text(src).unwrap_or("")
-}
-
-/// Reduces an impl target such as `fmt::Wrapper<'a, T>` or `&mut Foo` to `Wrapper` or `Foo`.
-fn impl_type_name(text: &str) -> Option<String> {
-    let head = text.split('<').next().unwrap_or(text);
-    let last = head.rsplit("::").next().unwrap_or(head);
-    let word = last.split_whitespace().last().unwrap_or(last);
-    let ident: String = word
-        .trim_start_matches(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    (!ident.is_empty()).then_some(ident)
-}
-
-/// The attributes directly above an item, in source order. Comments between
-/// them are skipped.
-fn outer_attributes<'t>(preceding: &[Node<'t>]) -> Vec<Node<'t>> {
-    let mut attributes: Vec<Node<'t>> = preceding
-        .iter()
-        .rev()
-        .take_while(|n| {
-            matches!(
-                n.kind(),
-                "attribute_item" | "line_comment" | "block_comment"
-            )
-        })
-        .filter(|n| n.kind() == "attribute_item")
-        .copied()
-        .collect();
-    attributes.reverse();
-    attributes
-}
-
-/// True when an item's attributes include `#[test]` or a path attribute that
-/// ends in `test`, such as `#[tokio::test]`.
-fn has_test_attribute(attributes: &[Node], src: &[u8]) -> bool {
-    attributes.iter().any(|n| {
-        let text = node_text(*n, src);
-        let inner = text.trim_start_matches("#[").trim_end_matches(']');
-        let path = inner.split('(').next().unwrap_or(inner).trim();
-        path.rsplit("::").next().map(str::trim) == Some("test")
-    })
-}
-
-/// Hashes a token stream. A comma directly before a closing delimiter is
-/// dropped, because formatters add and remove trailing commas when they rewrap
-/// a list, and that is not a change to the code.
-fn hash_tokens(tokens: &[&str]) -> String {
-    let mut hasher = Sha256::new();
-    for (idx, token) in tokens.iter().enumerate() {
-        let next_closes = matches!(tokens.get(idx + 1), Some(&(")" | "]" | "}" | ">")));
-        if *token == "," && next_closes {
-            continue;
-        }
-        hasher.update(token.as_bytes());
-        hasher.update([0x1f]);
-    }
-    hex::encode(hasher.finalize())[..16].to_string()
 }
 
 #[cfg(test)]
@@ -722,16 +455,6 @@ impl BillingService {
             unique(&a, "BillingService").sig_hash,
             unique(&b, "BillingService").sig_hash
         );
-    }
-
-    #[test]
-    fn impl_targets_reduce_to_the_type_name() {
-        assert_eq!(
-            impl_type_name("fmt::Wrapper<'a, T>").as_deref(),
-            Some("Wrapper")
-        );
-        assert_eq!(impl_type_name("&mut Foo").as_deref(), Some("Foo"));
-        assert_eq!(impl_type_name("dyn Handler").as_deref(), Some("Handler"));
     }
 
     /// An attribute can change an item's wire format, its trait surface, or
