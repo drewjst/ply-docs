@@ -23,12 +23,18 @@ use tree_sitter::Node;
 
 use crate::SymbolRecord;
 
+pub mod go;
 pub mod python;
 pub mod rust;
 pub mod typescript;
 
 /// Every language that this build indexes.
-const LANGUAGES: &[&dyn Language] = &[&rust::Rust, &typescript::TypeScript, &python::Python];
+const LANGUAGES: &[&dyn Language] = &[
+    &rust::Rust,
+    &typescript::TypeScript,
+    &python::Python,
+    &go::Go,
+];
 
 /// The adapter that owns files with extension `ext`, if any.
 pub fn for_extension(ext: &str) -> Option<&'static dyn Language> {

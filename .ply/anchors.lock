@@ -44,6 +44,7 @@
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:test_anchors_resolve_only_to_test_functions","symbol":"ply_ast::tests::test_anchors_resolve_only_to_test_functions","sig":"1012bfc676ac1ec5","body":"45a48cde44a09a43"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:version_1_lock_is_reported_as_legacy_not_parsed","symbol":"ply_core::lock::tests::version_1_lock_is_reported_as_legacy_not_parsed","sig":"b04062cf226ce73a","body":"483ad0c0da31b529"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Collector::emit","symbol":"ply_ast::lang::Collector::emit","sig":"cd67a8efc14e44a1","body":"0f8bf20cbd6fcf68"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:Go","symbol":"ply_ast::lang::go::Go","sig":"0a613904e48d4e98","body":"0a613904e48d4e98"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Language","symbol":"ply_ast::lang::Language","sig":"494ee73966613dd5","body":"112cf9c78aa466a0"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Manifests::nearest","symbol":"ply_ast::lang::Manifests::nearest","sig":"da8ed9fb99ab63c2","body":"840be1ce9938b251"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Normalization","symbol":"ply_ast::lang::Normalization","sig":"a26fac214b488d54","body":"66603cdf74997951"}
@@ -63,6 +64,15 @@
 {"bind":"spec/v0.2.x-languages","anchor":"test:file_hash_reads_crlf_as_lf_and_nothing_else","symbol":"ply_core::lock::tests::file_hash_reads_crlf_as_lf_and_nothing_else","sig":"25c2501d11f3cf22","body":"08915934902bf101"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:file_records_round_trip_and_a_version_2_lock_still_loads","symbol":"ply_core::lock::tests::file_records_round_trip_and_a_version_2_lock_still_loads","sig":"89ba78770636a6c1","body":"2737a9b0cf7a07cb"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:files_with_syntax_errors_are_reported","symbol":"ply_ast::tests::files_with_syntax_errors_are_reported","sig":"1b35f829bbd3a4ad","body":"8c08253e733178dc"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_ambiguous_names_are_reported_and_resolved_by_qualifying","symbol":"ply_ast::lang::go::tests::go_ambiguous_names_are_reported_and_resolved_by_qualifying","sig":"542b64178e76c4af","body":"8f3644c3e6db044d"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_body_change_late_in_a_long_function_is_detected","symbol":"ply_ast::lang::go::tests::go_body_change_late_in_a_long_function_is_detected","sig":"b6ce206ffe7da0d8","body":"e00e152059fd2c71"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_change_inside_a_string_is_detected","symbol":"ply_ast::lang::go::tests::go_change_inside_a_string_is_detected","sig":"01de807b9795a7f9","body":"b7d0f769042070e4"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_declarations_are_named_by_package_and_receiver","symbol":"ply_ast::lang::go::tests::go_declarations_are_named_by_package_and_receiver","sig":"855d959e301ef9a3","body":"54a49dfa037d25e9"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_formatting_and_comments_do_not_change_hashes","symbol":"ply_ast::lang::go::tests::go_formatting_and_comments_do_not_change_hashes","sig":"c8b8c978c18d223f","body":"229e5ccc9228b3ea"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_precedence_and_statement_boundaries_are_not_formatting","symbol":"ply_ast::lang::go::tests::go_precedence_and_statement_boundaries_are_not_formatting","sig":"a1495ac580de1799","body":"13be3b33850bd0c6"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_simplify_rewrites_apply_only_where_meaning_is_unchanged","symbol":"ply_ast::lang::go::tests::go_simplify_rewrites_apply_only_where_meaning_is_unchanged","sig":"1bd2380e01bc6909","body":"6b644a17c6604048"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_subtest_edits_are_drift_on_the_subtest_and_its_test","symbol":"ply_ast::lang::go::tests::go_subtest_edits_are_drift_on_the_subtest_and_its_test","sig":"e8332db90e517aee","body":"02ac3e9e0a3fc1f2"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:go_test_anchors_resolve_only_to_tests","symbol":"ply_ast::lang::go::tests::go_test_anchors_resolve_only_to_tests","sig":"20327a70ddf276ff","body":"7b47fdb3b2437e33"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_ambiguous_names_are_reported_and_resolved_by_qualifying","symbol":"ply_ast::lang::python::tests::python_ambiguous_names_are_reported_and_resolved_by_qualifying","sig":"f1b9a96f8209a8c5","body":"4f3b6d89211f4a0d"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_body_change_late_in_a_long_function_is_detected","symbol":"ply_ast::lang::python::tests::python_body_change_late_in_a_long_function_is_detected","sig":"278691c66812b42e","body":"24570776611faa1b"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_change_inside_a_string_is_detected","symbol":"ply_ast::lang::python::tests::python_change_inside_a_string_is_detected","sig":"7389e28f181b6e22","body":"f509dead9fbd7ba8"}
@@ -86,5 +96,5 @@
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_precedence_and_statement_boundaries_are_not_formatting","symbol":"ply_ast::lang::typescript::tests::typescript_precedence_and_statement_boundaries_are_not_formatting","sig":"995b369323918faf","body":"993693492d0a3867"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_skipping_a_test_is_a_signature_change","symbol":"ply_ast::lang::typescript::tests::typescript_skipping_a_test_is_a_signature_change","sig":"d17b18e291fb5a81","body":"263691c22a8604e7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_test_anchors_resolve_only_to_tests","symbol":"ply_ast::lang::typescript::tests::typescript_test_anchors_resolve_only_to_tests","sig":"6688d284d5a179a3","body":"a97d1ce325e89827"}
-{"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"e59ec42b6290e327"}
+{"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"0c26c133c207d8ad"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
