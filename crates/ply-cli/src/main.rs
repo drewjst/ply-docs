@@ -167,8 +167,29 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
             .map(|(ext, n)| format!("{n} .{ext}"))
             .collect();
         eprintln!(
-            "note[N_UNINDEXED_SOURCES]: {total} source files are not indexed ({}); this build indexes Rust only, so anchors into those files cannot resolve\n",
-            by_ext.join(", ")
+            "note[N_UNINDEXED_SOURCES]: {total} source files are not indexed ({}); this build indexes {}, so `sym` and `test` anchors into those files cannot resolve, and `file` anchors still track them\n",
+            by_ext.join(", "),
+            ply_ast::supported_languages().join(", ")
+        );
+    }
+
+    let syntax_errors = syms.files_with_syntax_errors();
+    if !syntax_errors.is_empty() {
+        let shown: Vec<String> = syntax_errors
+            .iter()
+            .take(5)
+            .map(|p| p.display().to_string())
+            .collect();
+        let more = syntax_errors.len().saturating_sub(shown.len());
+        let more = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "note[N_SYNTAX_ERRORS]: {} indexed files contain a syntax error ({}{more}); a symbol near an error can be missing or hash differently\n",
+            syntax_errors.len(),
+            shown.join(", ")
         );
     }
 

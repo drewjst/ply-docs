@@ -9,7 +9,7 @@ use std::path::Path;
 
 use tree_sitter::Node;
 
-use super::{Body, Collector, Item, Language, Manifests, Normalization};
+use super::{Collector, Item, Language, Manifests, Normalization};
 
 pub struct Rust;
 
@@ -26,6 +26,9 @@ static NORMALIZATION: Normalization = Normalization {
     // rustfmt ends a wrapped `where` clause with a comma.
     open_list_kinds: &["where_clause"],
     function_kinds: &["function_item"],
+    function_value_kinds: &[],
+    binding_kinds: &[],
+    structure: None,
 };
 
 impl Language for Rust {
@@ -156,10 +159,10 @@ fn collect_items(node: Node, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
         let mut declaration = attributes;
         declaration.push(*child);
         let body = match body_node {
-            Some(body) => Body::Node(body),
-            None if kind == "fn" => Body::Empty,
-            // A struct without a body, such as a tuple struct, is its own body.
-            None => Body::Node(*child),
+            Some(body) => vec![body],
+            None if kind == "fn" => Vec::new(),
+            // An item without a body, such as a tuple struct, is its own body.
+            None => vec![*child],
         };
 
         cx.emit(Item {

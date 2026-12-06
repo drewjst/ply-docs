@@ -13,6 +13,7 @@
 //! are nested inside other function bodies, and reports no enclosing scope,
 //! which a fully qualified name needs.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,9 +24,10 @@ use tree_sitter::Node;
 use crate::SymbolRecord;
 
 pub mod rust;
+pub mod typescript;
 
 /// Every language that this build indexes.
-const LANGUAGES: &[&dyn Language] = &[&rust::Rust];
+const LANGUAGES: &[&dyn Language] = &[&rust::Rust, &typescript::TypeScript];
 
 /// The adapter that owns files with extension `ext`, if any.
 pub fn for_extension(ext: &str) -> Option<&'static dyn Language> {
@@ -81,16 +83,43 @@ pub struct Normalization {
     /// Node kinds of functions. A declaration hash skips the node in their
     /// `body` field, so that it covers the signature only.
     pub function_kinds: &'static [&'static str],
+    /// Node kinds of function expressions, such as an arrow function. A
+    /// declaration hash skips their body only when the expression is the
+    /// value of a node of `binding_kinds`, as in `const f = () => {}`. Any
+    /// other function expression in a declaration, such as a default parameter
+    /// value or a decorator argument, is part of the declaration.
+    pub function_value_kinds: &'static [&'static str],
+    /// Node kinds that bind a name to a value. See `function_value_kinds`.
+    pub binding_kinds: &'static [&'static str],
+    /// When set, the hash covers the shape of the syntax tree as well as its
+    /// tokens. A language needs this when its formatter adds or removes
+    /// tokens that carry no meaning of their own, such as parentheses and
+    /// semicolons: with the shape hashed, those tokens can be dropped without
+    /// hiding a change that moves them, such as `(a + b) * c` to `a + b * c`.
+    pub structure: Option<Structure>,
 }
 
-/// What a symbol's body hash covers.
-#[derive(Debug, Clone, Copy)]
-pub enum Body<'t> {
-    /// The tokens of this node.
-    Node(Node<'t>),
-    /// Nothing, as for a function signature without a body.
-    Empty,
+/// The rules of [`Normalization::structure`].
+#[derive(Debug)]
+pub struct Structure {
+    /// Node kinds that hash as their contents, without their own `(` and `)`
+    /// and without a shape marker, so that redundant parentheses are formatting.
+    pub transparent_kinds: &'static [&'static str],
+    /// Leaf kinds that are always formatting once the shape is hashed, such
+    /// as a `;` that ends a statement.
+    pub dropped_leaf_kinds: &'static [&'static str],
+    /// Node kinds whose `,` children are separators that a formatter swaps
+    /// for another separator, as in a TypeScript object type.
+    pub separator_kinds: &'static [&'static str],
+    /// Emits the tokens of one child node, with the field it fills in its
+    /// parent, when the adapter rewrites that child. Returns `false` to let
+    /// the [`Emitter`] emit the child as usual.
+    pub rewrite: fn(&mut Emitter<'_, '_>, Node<'_>, Option<&str>) -> bool,
 }
+
+/// What a symbol's body hash covers: the tokens of these nodes, in order. An
+/// empty list hashes as an empty body, as for a function signature.
+pub type Body<'t> = Vec<Node<'t>>;
 
 /// One anchorable symbol, as an adapter found it.
 #[derive(Debug)]
@@ -142,12 +171,14 @@ impl<'a> Collector<'a> {
     /// Hashes `item` and records it.
     pub fn emit(&mut self, item: Item<'_>) {
         let mut sig_tokens = Vec::new();
+        let mut sig = Emitter::new(self.norm, self.src, true, &mut sig_tokens);
         for node in &item.declaration {
-            collect_tokens(self.norm, *node, self.src, true, &mut sig_tokens);
+            sig.node(*node);
         }
         let mut body_tokens = Vec::new();
-        if let Body::Node(body) = item.body {
-            collect_tokens(self.norm, body, self.src, false, &mut body_tokens);
+        let mut body = Emitter::new(self.norm, self.src, false, &mut body_tokens);
+        for node in &item.body {
+            body.node(*node);
         }
         self.out.push(SymbolRecord {
             fqn: item.segments.join("::"),
@@ -209,62 +240,191 @@ impl<'r> Manifests<'r> {
     }
 }
 
-/// Collects the leaf tokens under `node`, skipping comments. When
-/// `skip_fn_bodies` is set, the body of every function is skipped too, which
-/// leaves only declarations.
-fn collect_tokens<'s>(
-    norm: &Normalization,
-    node: Node,
+/// Turns syntax nodes into the token stream that a hash covers.
+pub struct Emitter<'s, 'o> {
+    norm: &'static Normalization,
     src: &'s [u8],
+    /// When set, the body of every function is skipped, which leaves only
+    /// declarations.
     skip_fn_bodies: bool,
-    out: &mut Vec<&'s str>,
-) {
-    let is_comment = |n: &Node| norm.comment_kinds.contains(&n.kind());
-    if is_comment(&node) {
-        return;
+    out: &'o mut Vec<Cow<'s, str>>,
+}
+
+impl<'s, 'o> Emitter<'s, 'o> {
+    fn new(
+        norm: &'static Normalization,
+        src: &'s [u8],
+        skip_fn_bodies: bool,
+        out: &'o mut Vec<Cow<'s, str>>,
+    ) -> Self {
+        Self {
+            norm,
+            src,
+            skip_fn_bodies,
+            out,
+        }
     }
-    if node.child_count() == 0 {
-        let text = node_text(node, src);
-        if !text.is_empty() {
-            out.push(text);
-        }
-        return;
+
+    /// The source text of `node`.
+    pub fn text(&self, node: Node<'_>) -> &'s str {
+        node_text(node, self.src)
     }
-    let skipped_body = if skip_fn_bodies && norm.function_kinds.contains(&node.kind()) {
-        node.child_by_field_name("body").map(|b| b.id())
-    } else {
-        None
-    };
-    // In a one-element tuple the comma is syntax, not formatting: `(a,)` is a
-    // tuple and `(a)` is not.
-    let lone_comma = norm.tuple_kinds.contains(&node.kind());
-    let mut cursor = node.walk();
-    let children: Vec<Node> = node.children(&mut cursor).collect();
-    let commas = children.iter().filter(|c| c.kind() == ",").count();
-    for (idx, child) in children.iter().enumerate() {
-        if Some(child.id()) == skipped_body {
-            continue;
+
+    /// Appends one token.
+    pub fn push(&mut self, token: impl Into<Cow<'s, str>>) {
+        self.out.push(token.into());
+    }
+
+    /// Appends the marker that opens a node of `kind` when the shape is hashed.
+    pub fn open(&mut self, kind: &str) {
+        self.out.push(Cow::Owned(format!("{OPEN}{kind}")));
+    }
+
+    /// Appends the marker that closes a node when the shape is hashed.
+    pub fn close(&mut self) {
+        self.out.push(Cow::Borrowed(CLOSE));
+    }
+
+    /// Appends the marker for the parent field that the next node fills.
+    pub fn field(&mut self, name: &str) {
+        self.out.push(Cow::Owned(format!("{FIELD}{name}")));
+    }
+
+    fn is_comment(&self, node: &Node) -> bool {
+        self.norm.comment_kinds.contains(&node.kind())
+    }
+
+    /// Appends the tokens under `node`, without comments.
+    pub fn node(&mut self, node: Node) {
+        self.child(node, None);
+    }
+
+    /// Appends the tokens of `node` as if it filled `field` in its parent.
+    pub fn node_in_field(&mut self, node: Node, field: Option<&str>) {
+        self.child(node, field);
+    }
+
+    /// Appends the tokens of `node`, which fills `field` in its parent: the
+    /// adapter's rewrite if it has one, or else the field marker and the node.
+    fn child(&mut self, node: Node, field: Option<&str>) {
+        if let Some(structure) = self.norm.structure.as_ref() {
+            if self.is_comment(&node) {
+                return;
+            }
+            if (structure.rewrite)(self, node, field) {
+                return;
+            }
+            if let Some(field) = field {
+                self.field(field);
+            }
         }
-        let closes_list = children[idx + 1..]
-            .iter()
-            .find(|c| !is_comment(c))
-            .is_some_and(|c| c.kind() == ")");
-        if lone_comma && commas == 1 && child.kind() == "," && closes_list {
-            out.push(SIGNIFICANT_COMMA);
-            continue;
+        self.plain(node);
+    }
+
+    /// Appends the tokens under `node` without consulting the adapter's
+    /// rewrite for `node` itself. Its children are still rewritten.
+    pub fn plain(&mut self, node: Node) {
+        if self.is_comment(&node) {
+            return;
         }
-        // The token after the last comma of an open list (`{` or `;` after a
-        // Rust `where` clause) belongs to another node, so `hash_tokens`
-        // cannot see that the comma is trailing.
-        let ends_open_list = norm.open_list_kinds.contains(&node.kind())
-            && child.kind() == ","
-            && children[idx + 1..].iter().all(is_comment);
-        if ends_open_list {
-            continue;
+        let structure = self.norm.structure.as_ref();
+        if node.child_count() == 0 {
+            if structure.is_some_and(|s| s.dropped_leaf_kinds.contains(&node.kind())) {
+                return;
+            }
+            let text = node_text(node, self.src);
+            if !text.is_empty() {
+                self.out.push(Cow::Borrowed(text));
+            }
+            return;
         }
-        collect_tokens(norm, *child, src, skip_fn_bodies, out);
+        let transparent = structure.is_some_and(|s| s.transparent_kinds.contains(&node.kind()));
+        let marked = structure.is_some() && node.is_named() && !transparent;
+        if marked {
+            self.open(node.kind());
+        }
+        self.children(node, transparent);
+        if marked {
+            self.close();
+        }
+    }
+
+    /// Appends the tokens of `node`'s children. With `transparent`, the
+    /// node's own `(` and `)` are dropped.
+    pub fn children(&mut self, node: Node, transparent: bool) {
+        let norm = self.norm;
+        let structure = norm.structure.as_ref();
+        let skipped_body = if self.skip_fn_bodies && skips_body(norm, node) {
+            node.child_by_field_name("body").map(|b| b.id())
+        } else {
+            None
+        };
+        // In a one-element tuple the comma is syntax, not formatting: `(a,)` is a
+        // tuple and `(a)` is not.
+        let lone_comma = norm.tuple_kinds.contains(&node.kind());
+        let separators = structure.is_some_and(|s| s.separator_kinds.contains(&node.kind()));
+        let mut cursor = node.walk();
+        let children: Vec<Node> = node.children(&mut cursor).collect();
+        let commas = children.iter().filter(|c| c.kind() == ",").count();
+        for (idx, child) in children.iter().enumerate() {
+            if Some(child.id()) == skipped_body {
+                continue;
+            }
+            if transparent && matches!(child.kind(), "(" | ")") {
+                continue;
+            }
+            if separators && child.kind() == "," {
+                continue;
+            }
+            let closes_list = children[idx + 1..]
+                .iter()
+                .find(|c| !self.is_comment(c))
+                .is_some_and(|c| c.kind() == ")");
+            if lone_comma && commas == 1 && child.kind() == "," && closes_list {
+                self.out.push(Cow::Borrowed(SIGNIFICANT_COMMA));
+                continue;
+            }
+            // The token after the last comma of an open list (`{` or `;` after a
+            // Rust `where` clause) belongs to another node, so `hash_tokens`
+            // cannot see that the comma is trailing.
+            let ends_open_list = norm.open_list_kinds.contains(&node.kind())
+                && child.kind() == ","
+                && children[idx + 1..].iter().all(|c| self.is_comment(c));
+            if ends_open_list {
+                continue;
+            }
+            let field = u32::try_from(idx)
+                .ok()
+                .and_then(|i| node.field_name_for_child(i));
+            self.child(*child, field);
+        }
     }
 }
+
+/// True when a declaration hash skips the body of `node`.
+fn skips_body(norm: &Normalization, node: Node) -> bool {
+    if norm.function_kinds.contains(&node.kind()) {
+        return true;
+    }
+    if !norm.function_value_kinds.contains(&node.kind()) {
+        return false;
+    }
+    let transparent = norm
+        .structure
+        .as_ref()
+        .map_or(&[][..], |s| s.transparent_kinds);
+    let mut parent = node.parent();
+    while let Some(p) = parent.filter(|p| transparent.contains(&p.kind())) {
+        parent = p.parent();
+    }
+    parent.is_some_and(|p| norm.binding_kinds.contains(&p.kind()))
+}
+
+/// Shape markers. They start with control characters, which no source token
+/// contains, so a marker never equals a token.
+const OPEN: &str = "\u{1}";
+const CLOSE: &str = "\u{2}";
+const FIELD: &str = "\u{3}";
 
 /// A comma that `hash_tokens` must not treat as a trailing comma.
 const SIGNIFICANT_COMMA: &str = ",\u{0}";
@@ -276,11 +436,14 @@ pub(crate) fn node_text<'a>(node: Node, src: &'a [u8]) -> &'a str {
 /// Hashes a token stream. A comma directly before a closing delimiter is
 /// dropped, because formatters add and remove trailing commas when they rewrap
 /// a list, and that is not a change to the code.
-fn hash_tokens(tokens: &[&str]) -> String {
+fn hash_tokens(tokens: &[Cow<'_, str>]) -> String {
     let mut hasher = Sha256::new();
     for (idx, token) in tokens.iter().enumerate() {
-        let next_closes = matches!(tokens.get(idx + 1), Some(&(")" | "]" | "}" | ">")));
-        if *token == "," && next_closes {
+        let next_closes = matches!(
+            tokens.get(idx + 1).map(|t| t.as_ref()),
+            Some(")" | "]" | "}" | ">")
+        );
+        if token == "," && next_closes {
             continue;
         }
         hasher.update(token.as_bytes());

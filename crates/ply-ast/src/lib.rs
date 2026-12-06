@@ -28,7 +28,7 @@ pub use lang::{supported_languages, Language};
 
 /// Source extensions that Ply recognizes but cannot index. Files with these
 /// extensions are counted and reported instead of being skipped silently.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "py", "go", "java", "proto"];
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "py", "go", "java", "proto"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolRecord {
@@ -68,6 +68,8 @@ pub struct SymbolIndex {
     files: usize,
     /// Count of unindexed source files, by extension.
     unsupported: BTreeMap<String, usize>,
+    /// Indexed files that the grammar could not parse cleanly, in index order.
+    syntax_errors: Vec<PathBuf>,
 }
 
 impl SymbolIndex {
@@ -157,6 +159,9 @@ impl SymbolIndex {
             &mut self.symbols,
         );
         language.collect(tree.root_node(), &mut cx, &mut scope);
+        if tree.root_node().has_error() {
+            self.syntax_errors.push(rel.to_path_buf());
+        }
         self.files += 1;
         Ok(())
     }
@@ -269,6 +274,13 @@ impl SymbolIndex {
     /// Source files that Ply saw but cannot index, counted by extension.
     pub fn unsupported_files(&self) -> &BTreeMap<String, usize> {
         &self.unsupported
+    }
+
+    /// Indexed files that contain a syntax error. Tree-sitter recovers from
+    /// an error and the rest of the file is indexed, but a symbol near the
+    /// error can be missing or hash differently, so these files are reported.
+    pub fn files_with_syntax_errors(&self) -> &[PathBuf] {
+        &self.syntax_errors
     }
 }
 
@@ -513,6 +525,26 @@ impl BillingService {
             "b::Config::load"
         );
         assert_eq!(idx.resolve("Config::save"), Resolution::Missing);
+    }
+
+    /// Tree-sitter recovers from a syntax error and indexes the rest of the
+    /// file, so a symbol near the error can vanish without a trace. The file
+    /// must be reported instead.
+    #[test]
+    fn files_with_syntax_errors_are_reported() {
+        let idx = SymbolIndex::from_sources(&[
+            ("src/ok.ts", "export function ok() {}"),
+            (
+                "src/bad.ts",
+                "export function bad( {}\nexport function after() {}",
+            ),
+            ("src/fine.rs", "pub fn fine() {}"),
+        ])
+        .unwrap();
+        assert_eq!(
+            idx.files_with_syntax_errors(),
+            &[PathBuf::from("src/bad.ts")]
+        );
     }
 
     #[test]
