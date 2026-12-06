@@ -28,7 +28,7 @@ pub use lang::{supported_languages, Language};
 
 /// Source extensions that Ply recognizes but cannot index. Files with these
 /// extensions are counted and reported instead of being skipped silently.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "py", "go", "java", "proto"];
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "go", "java", "proto"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolRecord {
