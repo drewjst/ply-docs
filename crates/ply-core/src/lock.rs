@@ -1,6 +1,6 @@
 //! The anchor lock: a committed ledger of what was agreed.
 //!
-//! The lock holds two kinds of record:
+//! The lock holds three kinds of record:
 //!
 //! - A `doc` record for every binding doc, with a hash of the doc's text.
 //! - A `bind` record for every `[[sym:...]]` and `[[test:...]]` anchor, with
@@ -212,7 +212,14 @@ pub enum FileTarget {
 /// Resolves the path in a `[[file:...]]` anchor and hashes the file it names.
 pub fn file_target(repo_root: &Path, target: &str) -> FileTarget {
     let rel = Path::new(target);
-    if rel.is_absolute() || rel.components().any(|c| c == Component::ParentDir) {
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
         return FileTarget::Outside;
     }
     let path = repo_root.join(rel);

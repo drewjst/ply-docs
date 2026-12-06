@@ -54,7 +54,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"e9082a4c78db0bba"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_content_hash","symbol":"ply_core::lock::file_content_hash","sig":"94c86f54bbd89774","body":"d2c27f59d2efaece"}
-{"bind":"spec/v0.2.x-languages","anchor":"sym:file_target","symbol":"ply_core::lock::file_target","sig":"2ddb12a38356ec4b","body":"f8ac1bb90a94ff11"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:file_target","symbol":"ply_core::lock::file_target","sig":"2ddb12a38356ec4b","body":"3dfbafc6a52e90bf"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"03e567a5ff4303c3"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"10900cb775e6ea28"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:diff_reports_acknowledged_file_changes","symbol":"ply_core::lock::tests::diff_reports_acknowledged_file_changes","sig":"05719592c8dd7b0c","body":"f7c6a7ccff2c7a4a"}

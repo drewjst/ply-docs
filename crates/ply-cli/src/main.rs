@@ -186,8 +186,13 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
         } else {
             String::new()
         };
+        let noun = if syntax_errors.len() == 1 {
+            "file contains"
+        } else {
+            "files contain"
+        };
         eprintln!(
-            "note[N_SYNTAX_ERRORS]: {} indexed files contain a syntax error ({}{more}); a symbol near an error can be missing or hash differently\n",
+            "note[N_SYNTAX_ERRORS]: {} indexed {noun} a syntax error ({}{more}); a symbol near an error can be missing or hash differently\n",
             syntax_errors.len(),
             shown.join(", ")
         );
