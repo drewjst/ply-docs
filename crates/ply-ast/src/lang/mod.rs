@@ -247,6 +247,11 @@ pub struct Emitter<'s, 'o> {
     /// When set, the body of every function is skipped, which leaves only
     /// declarations.
     skip_fn_bodies: bool,
+    /// Node ID of the root node currently passed to [`Self::node`], so a
+    /// function expression passed directly in `Item::declaration` (such as a
+    /// test callback or `export default () => {}`) has its own body skipped
+    /// while nested function expressions in parameters or decorators are kept.
+    root_id: Option<usize>,
     out: &'o mut Vec<Cow<'s, str>>,
 }
 
@@ -261,6 +266,7 @@ impl<'s, 'o> Emitter<'s, 'o> {
             norm,
             src,
             skip_fn_bodies,
+            root_id: None,
             out,
         }
     }
@@ -296,7 +302,9 @@ impl<'s, 'o> Emitter<'s, 'o> {
 
     /// Appends the tokens under `node`, without comments.
     pub fn node(&mut self, node: Node) {
+        let prev = self.root_id.replace(node.id());
         self.child(node, None);
+        self.root_id = prev;
     }
 
     /// Appends the tokens of `node` as if it filled `field` in its parent.
@@ -354,11 +362,12 @@ impl<'s, 'o> Emitter<'s, 'o> {
     pub fn children(&mut self, node: Node, transparent: bool) {
         let norm = self.norm;
         let structure = norm.structure.as_ref();
-        let skipped_body = if self.skip_fn_bodies && skips_body(norm, node) {
-            node.child_by_field_name("body").map(|b| b.id())
-        } else {
-            None
-        };
+        let skipped_body =
+            if self.skip_fn_bodies && skips_body(norm, node, self.root_id == Some(node.id())) {
+                node.child_by_field_name("body").map(|b| b.id())
+            } else {
+                None
+            };
         // In a one-element tuple the comma is syntax, not formatting: `(a,)` is a
         // tuple and `(a)` is not.
         let lone_comma = norm.tuple_kinds.contains(&node.kind());
@@ -402,12 +411,15 @@ impl<'s, 'o> Emitter<'s, 'o> {
 }
 
 /// True when a declaration hash skips the body of `node`.
-fn skips_body(norm: &Normalization, node: Node) -> bool {
+fn skips_body(norm: &Normalization, node: Node, is_root: bool) -> bool {
     if norm.function_kinds.contains(&node.kind()) {
         return true;
     }
     if !norm.function_value_kinds.contains(&node.kind()) {
         return false;
+    }
+    if is_root {
+        return true;
     }
     let transparent = norm
         .structure
@@ -435,7 +447,9 @@ pub(crate) fn node_text<'a>(node: Node, src: &'a [u8]) -> &'a str {
 
 /// Hashes a token stream. A comma directly before a closing delimiter is
 /// dropped, because formatters add and remove trailing commas when they rewrap
-/// a list, and that is not a change to the code.
+/// a list, and that is not a change to the code. A comma immediately after `[`
+/// or `,` is an elision (such as `[,]` or `[1, ,]` in JavaScript/TypeScript)
+/// rather than a trailing comma, so it is kept.
 fn hash_tokens(tokens: &[Cow<'_, str>]) -> String {
     let mut hasher = Sha256::new();
     for (idx, token) in tokens.iter().enumerate() {
@@ -443,7 +457,8 @@ fn hash_tokens(tokens: &[Cow<'_, str>]) -> String {
             tokens.get(idx + 1).map(|t| t.as_ref()),
             Some(")" | "]" | "}" | ">")
         );
-        if token == "," && next_closes {
+        let is_elision = idx > 0 && matches!(tokens[idx - 1].as_ref(), "[" | ",");
+        if token == "," && next_closes && !is_elision {
             continue;
         }
         hasher.update(token.as_bytes());

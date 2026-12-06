@@ -40,21 +40,22 @@ static NORMALIZATION: Normalization = Normalization {
     comment_kinds: &["comment", "html_comment"],
     tuple_kinds: &[],
     open_list_kinds: &[],
-    function_kinds: &[
-        "function_declaration",
-        "generator_function_declaration",
-        "method_definition",
-    ],
+    function_kinds: &["function_declaration", "generator_function_declaration"],
+    // `method_definition` also appears in object literals (such as default
+    // parameters and decorators), so its body is skipped only when it is a
+    // direct member of a `class_body` or the root of a method's declaration.
     function_value_kinds: &[
         "arrow_function",
         "function_expression",
         "generator_function",
+        "method_definition",
     ],
     // `export default () => {}` binds the function to the name `default`.
     binding_kinds: &[
         "variable_declarator",
         "public_field_definition",
         "export_statement",
+        "class_body",
     ],
     structure: Some(Structure {
         transparent_kinds: &["parenthesized_expression", "parenthesized_type"],
@@ -171,7 +172,7 @@ fn statements<'t>(
     let mut cursor = node.walk();
     let children: Vec<Node<'t>> = node.named_children(&mut cursor).collect();
     for child in children {
-        declaration(child, Vec::new(), cx, scope, pending);
+        declaration(child, child, Vec::new(), cx, scope, pending);
     }
 }
 
@@ -180,6 +181,7 @@ fn statements<'t>(
 /// any decorators.
 fn declaration<'t>(
     node: Node<'t>,
+    line_node: Node<'t>,
     mut prefix: Vec<Node<'t>>,
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
@@ -187,28 +189,43 @@ fn declaration<'t>(
 ) {
     match node.kind() {
         "export_statement" | "ambient_declaration" => {
-            let inner = node
-                .child_by_field_name("declaration")
-                .or_else(|| node.child_by_field_name("value"))
-                .or_else(|| {
-                    // `declare` wraps its declaration without a field name.
-                    let mut cursor = node.walk();
-                    let last = node.named_children(&mut cursor).last();
-                    last
-                });
+            let inner = if node.kind() == "export_statement" {
+                node.child_by_field_name("declaration")
+                    .or_else(|| node.child_by_field_name("value"))
+            } else {
+                // `declare` wraps its declaration without a field name.
+                let mut cursor = node.walk();
+                let last = node
+                    .named_children(&mut cursor)
+                    .filter(|c| !matches!(c.kind(), "comment" | "html_comment"))
+                    .last();
+                last
+            };
             let Some(inner) = inner else {
                 return;
             };
             let mut cursor = node.walk();
-            prefix.extend(
-                node.children(&mut cursor)
-                    .filter(|c| c.id() != inner.id() && c.kind() != "comment"),
-            );
+            prefix.extend(node.children(&mut cursor).filter(|c| {
+                c.id() != inner.id() && !matches!(c.kind(), "comment" | "html_comment")
+            }));
+            // `export declare ...` nests `ambient_declaration` inside `export_statement`.
+            if inner.kind() == "ambient_declaration" {
+                declaration(inner, line_node, prefix, cx, scope, pending);
+                return;
+            }
+            // Look through redundant parens on `export default (() => {})`.
+            let mut target = inner;
+            while target.kind() == "parenthesized_expression" {
+                let Some(child) = target.named_child(0) else {
+                    return;
+                };
+                target = child;
+            }
             // `export default function () {}` has no name of its own.
             let fallback = (node.kind() == "export_statement"
                 && node.child_by_field_name("value").is_some())
             .then_some("default");
-            declaration_with_line(inner, node, prefix, fallback, cx, scope, pending);
+            declaration_with_line(target, line_node, prefix, fallback, cx, scope, pending);
         }
         "expression_statement" => {
             let Some(inner) = node.named_child(0) else {
@@ -216,13 +233,13 @@ fn declaration<'t>(
             };
             match inner.kind() {
                 "internal_module" | "module" => {
-                    declaration_with_line(inner, node, prefix, None, cx, scope, pending)
+                    declaration_with_line(inner, line_node, prefix, None, cx, scope, pending)
                 }
                 "call_expression" => test_calls(inner, &[], cx, scope, pending),
                 _ => {}
             }
         }
-        _ => declaration_with_line(node, node, prefix, None, cx, scope, pending),
+        _ => declaration_with_line(node, line_node, prefix, None, cx, scope, pending),
     }
 }
 
@@ -239,7 +256,7 @@ fn declaration_with_line<'t>(
 ) {
     let name = |n: Node<'_>| {
         n.child_by_field_name("name")
-            .map(|n| unquote(cx.text(n)))
+            .map(|n| node_name(n, cx))
             .or_else(|| fallback.map(str::to_string))
     };
     let kind = match node.kind() {
@@ -255,15 +272,33 @@ fn declaration_with_line<'t>(
             return;
         }
         "internal_module" | "module" => {
-            // `namespace A.B {}` nests two scopes.
-            let Some(name) = name(node) else {
+            // `namespace A.B {}` nests two scopes; a string module name such as
+            // `declare module "./styles.css"` is one scope segment.
+            let Some(name_node) = node.child_by_field_name("name") else {
                 return;
             };
             let Some(body) = node.child_by_field_name("body") else {
                 return;
             };
             let depth = scope.len();
-            scope.extend(name.split('.').map(str::to_string));
+            if name_node.kind() == "string" {
+                let name = string_literal_value(name_node, |n| cx.text(n));
+                if name.is_empty() {
+                    return;
+                }
+                scope.push(name);
+            } else {
+                let parts: Vec<String> = cx
+                    .text(name_node)
+                    .split('.')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if parts.is_empty() {
+                    return;
+                }
+                scope.extend(parts);
+            }
             statements(body, cx, scope, pending);
             scope.truncate(depth);
             return;
@@ -403,7 +438,7 @@ fn members<'t>(
                 decorators.push(child);
                 continue;
             }
-            "comment" => continue,
+            "comment" | "html_comment" => continue,
             _ => {}
         }
         let attached = std::mem::take(&mut decorators);
@@ -441,7 +476,7 @@ fn members<'t>(
         add(
             pending,
             Pending {
-                segments: named(scope, unquote(cx.text(name_node))),
+                segments: named(scope, node_name(name_node, cx)),
                 kinds: vec![kind],
                 is_test: false,
                 node: line_node,
@@ -486,6 +521,8 @@ enum Role {
     Test,
 }
 
+type Callback<'t> = (Node<'t>, Node<'t>);
+
 /// Classifies a call such as `it("charges once", async () => {})`.
 ///
 /// Tests in TypeScript are calls, not declarations, so this is the hard case
@@ -495,16 +532,29 @@ enum Role {
 /// function argument. A parameterized call such as `it.each(table)("adds %i", fn)`
 /// is a test whose name is the pattern. A call that is not at the top level
 /// of a file, a namespace, or a group callback is not a test.
-fn test_call<'t>(call: Node<'t>, cx: &Collector<'_>) -> Option<(Role, String, Option<Node<'t>>)> {
+fn test_call<'t>(
+    call: Node<'t>,
+    cx: &Collector<'_>,
+) -> Option<(Role, String, Option<Callback<'t>>)> {
     let mut callee = call.child_by_field_name("function")?;
-    // `it.each(table)(...)` and `it.skipIf(cond)(...)`
-    if callee.kind() == "call_expression" {
-        callee = callee.child_by_field_name("function")?;
-    }
     let mut properties = Vec::new();
-    while callee.kind() == "member_expression" {
-        properties.push(cx.text(callee.child_by_field_name("property")?));
-        callee = callee.child_by_field_name("object")?;
+    // Walk chained modifiers and modifier calls such as `it.each(table)`,
+    // `it.skipIf(cond).only`, and `describe.runIf(cond).each(table)`.
+    loop {
+        match callee.kind() {
+            "member_expression" => {
+                properties.push(cx.text(callee.child_by_field_name("property")?));
+                callee = callee.child_by_field_name("object")?;
+            }
+            "call_expression" => {
+                let inner = callee.child_by_field_name("function")?;
+                if inner.kind() != "member_expression" {
+                    return None;
+                }
+                callee = inner;
+            }
+            _ => break,
+        }
     }
     if callee.kind() != "identifier" {
         return None;
@@ -529,15 +579,24 @@ fn test_call<'t>(call: Node<'t>, cx: &Collector<'_>) -> Option<(Role, String, Op
     let mut cursor = arguments.walk();
     let args: Vec<Node<'t>> = arguments
         .named_children(&mut cursor)
-        .filter(|a| a.kind() != "comment")
+        .filter(|a| !matches!(a.kind(), "comment" | "html_comment"))
         .collect();
     let first = args.first()?;
     let name = match first.kind() {
-        "string" | "template_string" => {
-            let text = cx.text(*first);
-            text.get(1..text.len().saturating_sub(1))
-                .unwrap_or("")
-                .to_string()
+        "string" => string_literal_value(*first, |n| cx.text(n)),
+        "template_string" => {
+            let mut c = first.walk();
+            let has_substitution = first
+                .named_children(&mut c)
+                .any(|n| n.kind() == "template_substitution");
+            if has_substitution {
+                cx.text(*first).to_string()
+            } else {
+                let text = cx.text(*first);
+                text.get(1..text.len().saturating_sub(1))
+                    .unwrap_or("")
+                    .to_string()
+            }
         }
         _ => cx.text(*first).to_string(),
     };
@@ -547,7 +606,23 @@ fn test_call<'t>(call: Node<'t>, cx: &Collector<'_>) -> Option<(Role, String, Op
     if name.is_empty() || name.contains("::") {
         return None;
     }
-    let callback = args[1..].iter().copied().find(|a| is_function(a.kind()));
+    let callback = args[1..]
+        .iter()
+        .copied()
+        .find_map(|arg| function_value(Some(arg)).map(|func| (arg, func)));
+
+    // Playwright's `test.skip(condition, "reason")` and `test.fixme(condition)`
+    // inside a group are runtime annotations, not test declarations.
+    if role == Role::Test && callback.is_none() {
+        let first_is_literal = matches!(first.kind(), "string" | "template_string");
+        let second_is_literal = args
+            .get(1)
+            .is_some_and(|a| matches!(a.kind(), "string" | "template_string"));
+        if !first_is_literal || second_is_literal {
+            return None;
+        }
+    }
+
     Some((role, name, callback))
 }
 
@@ -571,20 +646,20 @@ fn test_calls<'t>(
         Role::Test => {
             // The declaration is the call without the callback's body: the
             // callee with its modifiers and table, every other argument, such
-            // as the name and a timeout, and the callback's parameters.
+            // as the name and a timeout, and the callback's signature (including
+            // `async`, parameters, and return type).
             let mut declaration = groups.to_vec();
             declaration.push(callee);
             if let Some(arguments) = call.child_by_field_name("arguments") {
                 let mut cursor = arguments.walk();
                 for arg in arguments.named_children(&mut cursor) {
-                    if Some(arg.id()) == callback.map(|c| c.id()) {
-                        declaration
-                            .extend(callback.and_then(|c| c.child_by_field_name("parameters")));
-                        declaration
-                            .extend(callback.and_then(|c| c.child_by_field_name("parameter")));
-                    } else {
-                        declaration.push(arg);
+                    if let Some((cb_arg, cb_fn)) = callback {
+                        if arg.id() == cb_arg.id() {
+                            declaration.push(cb_fn);
+                            continue;
+                        }
                     }
+                    declaration.push(arg);
                 }
             }
             add(
@@ -596,28 +671,38 @@ fn test_calls<'t>(
                     node: call,
                     declaration,
                     body: callback
-                        .and_then(|f| f.child_by_field_name("body"))
+                        .and_then(|(_, f)| f.child_by_field_name("body"))
                         .into_iter()
                         .collect(),
                 },
             );
         }
         Role::Group => {
-            let Some(body) = callback.and_then(|f| f.child_by_field_name("body")) else {
+            let Some(mut body) = callback.and_then(|(_, f)| f.child_by_field_name("body")) else {
                 return;
             };
+            while body.kind() == "parenthesized_expression" {
+                let Some(inner) = body.named_child(0) else {
+                    return;
+                };
+                body = inner;
+            }
             let mut groups = groups.to_vec();
             groups.push(callee);
             scope.push(name);
-            let mut cursor = body.walk();
-            let children: Vec<Node<'t>> = body.named_children(&mut cursor).collect();
-            for statement in children {
-                if statement.kind() != "expression_statement" {
-                    continue;
-                }
-                if let Some(inner) = statement.named_child(0) {
-                    if inner.kind() == "call_expression" {
-                        test_calls(inner, &groups, cx, scope, pending);
+            if body.kind() == "call_expression" {
+                test_calls(body, &groups, cx, scope, pending);
+            } else {
+                let mut cursor = body.walk();
+                let children: Vec<Node<'t>> = body.named_children(&mut cursor).collect();
+                for statement in children {
+                    if statement.kind() != "expression_statement" {
+                        continue;
+                    }
+                    if let Some(inner) = statement.named_child(0) {
+                        if inner.kind() == "call_expression" {
+                            test_calls(inner, &groups, cx, scope, pending);
+                        }
                     }
                 }
             }
@@ -626,15 +711,14 @@ fn test_calls<'t>(
     }
 }
 
-/// Removes the quotes from a quoted name such as `'charge'` in `'charge'() {}`.
-fn unquote(text: &str) -> String {
-    let quoted = text.len() >= 2
-        && (text.starts_with('"') && text.ends_with('"')
-            || text.starts_with('\'') && text.ends_with('\''));
-    if quoted {
-        text[1..text.len() - 1].to_string()
+/// The name of a declaration or member, unquoting and unescaping a quoted string
+/// name such as `'charge'` or `'it\'s'` so quote-style changes do not change the
+/// symbol's name.
+fn node_name(node: Node<'_>, cx: &Collector<'_>) -> String {
+    if node.kind() == "string" {
+        string_literal_value(node, |n| cx.text(n))
     } else {
-        text.to_string()
+        cx.text(node).to_string()
     }
 }
 
@@ -643,7 +727,7 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
     match node.kind() {
         // `'a'` and `"a"`, and `'it\'s'` and `"it's"`, are the same string.
         "string" => {
-            let value = string_value(e, node);
+            let value = string_literal_value(node, |n| e.text(n));
             // `{ "a": 1 }` and `{ a: 1 }` are the same key.
             if matches!(field, Some("key" | "name" | "property")) && is_identifier(&value) {
                 if let Some(field) = field {
@@ -659,9 +743,9 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
             true
         }
         // A stray `;`, such as the leading `;` that prettier writes before `[`
-        // or `(` when semicolons are off. The shape markers keep `if (a);`
-        // distinct from `if (a) b();`: the field marker of the empty branch
-        // stays, and `b()` falls outside the `if`.
+        // or `(` when semicolons are off. The enclosing node's open/close shape
+        // markers still keep `if (a); b();` distinct from `if (a) b();` because
+        // `b()` falls outside the `if_statement`.
         "empty_statement" => true,
         // `1.50`, `1.5`, and `1.5e+0` differ only in spelling.
         "number" => {
@@ -672,7 +756,10 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
             true
         }
         // `x => x` is `(x) => x`.
-        "identifier" if field == Some("parameter") => {
+        "identifier"
+            if field == Some("parameter")
+                && node.parent().is_some_and(|p| p.kind() == "arrow_function") =>
+        {
             e.field("parameters");
             e.open("formal_parameters");
             e.push("(");
@@ -705,7 +792,7 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
             let mut cursor = node.walk();
             let children: Vec<Node<'_>> = node
                 .children(&mut cursor)
-                .filter(|c| c.kind() != "comment")
+                .filter(|c| !matches!(c.kind(), "comment" | "html_comment"))
                 .collect();
             match children.as_slice() {
                 [op, member] if matches!(op.kind(), "|" | "&") => {
@@ -721,13 +808,13 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
 
 /// The value of a string literal, with the escapes that prettier adds and
 /// removes (`\'` and `\"`) replaced by the quote itself.
-fn string_value(e: &Emitter<'_, '_>, node: Node<'_>) -> String {
+fn string_literal_value<'a>(node: Node<'_>, text: impl Fn(Node<'_>) -> &'a str) -> String {
     let mut value = String::new();
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         match child.kind() {
-            "string_fragment" => value.push_str(e.text(child)),
-            "escape_sequence" => match e.text(child) {
+            "string_fragment" => value.push_str(text(child)),
+            "escape_sequence" => match text(child) {
                 "\\'" => value.push('\''),
                 "\\\"" => value.push('"'),
                 other => value.push_str(other),
@@ -1121,5 +1208,184 @@ export const handler = async (e: Event) => e, other = 2;
         let (a, b) = (default("1"), default("2"));
         assert_eq!(a.0, b.0);
         assert_ne!(a.1, b.1);
+    }
+
+    /// `export declare ...` is standard in declaration files and ambient
+    /// exports; unwrapping the outer `export` must recurse into `declare`.
+    #[test]
+    fn typescript_export_declare_and_module_declarations_are_indexed() {
+        let src = r#"
+export declare function charge(amount: number): void;
+export declare class Ledger {
+  record(): void;
+}
+export declare const VERSION: string;
+export declare enum Currency { USD }
+export declare namespace V2 {
+  export function refund(): void;
+}
+declare module "./styles.css" {
+  export const classes: Record<string, string>;
+}
+namespace A . B {
+  export function nested() {}
+}
+export default (() => { return 1; });
+"#;
+        let idx = index(src);
+        let fqns: Vec<(&str, &str)> = idx
+            .symbols()
+            .iter()
+            .map(|s| (s.fqn.as_str(), s.kind.as_str()))
+            .collect();
+        assert_eq!(
+            fqns,
+            vec![
+                ("src::billing::charge", "fn"),
+                ("src::billing::Ledger", "class"),
+                ("src::billing::Ledger::record", "method"),
+                ("src::billing::VERSION", "const"),
+                ("src::billing::Currency", "enum"),
+                ("src::billing::V2::refund", "fn"),
+                ("src::billing::./styles.css::classes", "const"),
+                ("src::billing::A::B::nested", "fn"),
+                ("src::billing::default", "fn"),
+            ]
+        );
+        // Parenthesized default export hashes identically to an unparenthesized one.
+        assert_eq!(
+            hashes("export default (() => { return 1; });", "default"),
+            hashes("export default () => { return 1; };", "default")
+        );
+    }
+
+    /// Test callbacks must keep Prettier stability (`arrowParens: "avoid"` and
+    /// parenthesized callbacks) while catching signature changes like dropping
+    /// `async`.
+    #[test]
+    fn typescript_test_callbacks_preserve_async_and_arrow_parens_stability() {
+        assert_eq!(
+            hashes(r#"it("runs", (done) => { done(); });"#, "runs"),
+            hashes(r#"it("runs", done => { done(); });"#, "runs")
+        );
+        assert_eq!(
+            hashes(r#"it("runs", (() => { return 1; }));"#, "runs"),
+            hashes(r#"it("runs", () => { return 1; });"#, "runs")
+        );
+        let async_test = hashes(r#"it("runs", async () => { return check(); });"#, "runs");
+        let sync_test = hashes(r#"it("runs", () => { return check(); });"#, "runs");
+        assert_ne!(async_test.0, sync_test.0);
+        assert_eq!(async_test.1, sync_test.1);
+    }
+
+    /// Escaped quotes in test names and quoted members must unescape so that
+    /// switching quote styles does not rename the symbol and break anchors.
+    /// Templates with substitutions keep their source text per the spec.
+    #[test]
+    fn typescript_escaped_quotes_and_template_test_names() {
+        let double = index(r#"it("doesn't fail", () => {});"#);
+        let single = index(r#"it('doesn\'t fail', () => {});"#);
+        assert_eq!(
+            unique(&double, "doesn't fail").fqn,
+            unique(&single, "doesn't fail").fqn
+        );
+        let class_double = index(r#"export class A { "it's"() {} }"#);
+        let class_single = index(r#"export class A { 'it\'s'() {} }"#);
+        assert_eq!(
+            unique(&class_double, "A::it's").fqn,
+            unique(&class_single, "A::it's").fqn
+        );
+        let tpl = index(r#"it(`plain`, () => {}); it(`charges ${amount}`, () => {});"#);
+        assert!(matches!(tpl.resolve_test("plain"), Resolution::Unique(_)));
+        assert!(matches!(
+            tpl.resolve_test("`charges ${amount}`"),
+            Resolution::Unique(_)
+        ));
+    }
+
+    /// Chained test modifiers after call modifiers (`skipIf(c).only`),
+    /// expression-body `describe` callbacks, and Playwright runtime
+    /// `test.skip(condition, reason)` annotations are all handled cleanly.
+    #[test]
+    fn typescript_chained_test_modifiers_and_runtime_skip_annotations() {
+        let src = r#"
+it.skipIf(cond).only("chained", () => {});
+describe.runIf(cond).each([1])("grp", () => {
+  it("inner", () => {});
+});
+describe("expr", () => it("inline", () => {}));
+test.describe("checkout", () => {
+  test.skip(isMobile, "skip on mobile");
+  test.fixme(isLegacy);
+  it.todo("future behavior");
+  it("shared", sharedFn);
+  test("pays", () => {});
+});
+"#;
+        let idx = index(src);
+        let tests: Vec<&str> = idx
+            .symbols()
+            .iter()
+            .filter(|s| s.is_test)
+            .map(|s| s.fqn.as_str())
+            .collect();
+        assert_eq!(
+            tests,
+            vec![
+                "src::billing::chained",
+                "src::billing::grp::inner",
+                "src::billing::expr::inline",
+                "src::billing::checkout::future behavior",
+                "src::billing::checkout::shared",
+                "src::billing::checkout::pays",
+            ]
+        );
+    }
+
+    /// Object literal methods inside default parameters or decorators are part
+    /// of the signature, and sparse array elisions (`[,]`) differ from `[]`.
+    #[test]
+    fn typescript_object_methods_in_signatures_and_sparse_arrays() {
+        assert_ne!(
+            hashes(
+                "export function foo(opt = { handler() { return 1; } }) {}",
+                "foo"
+            )
+            .0,
+            hashes(
+                "export function foo(opt = { handler() { return 2; } }) {}",
+                "foo"
+            )
+            .0
+        );
+        assert_ne!(
+            hashes(
+                "export class A { @Dec({ handler() { return 1; } }) x = 0; }",
+                "A::x"
+            )
+            .0,
+            hashes(
+                "export class A { @Dec({ handler() { return 2; } }) x = 0; }",
+                "A::x"
+            )
+            .0
+        );
+        // Class method bodies are still excluded from the class signature.
+        assert_eq!(
+            hashes("export class A { m() { return 1; } }", "A").0,
+            hashes("export class A { m() { return 2; } }", "A").0
+        );
+        assert_ne!(
+            hashes("export const a = [,];", "a").0,
+            hashes("export const a = [];", "a").0
+        );
+        assert_ne!(
+            hashes("export const a = [,,];", "a").0,
+            hashes("export const a = [,];", "a").0
+        );
+        assert_eq!(
+            hashes("export const a = [1,];", "a").0,
+            hashes("export const a = [1];", "a").0
+        );
     }
 }
