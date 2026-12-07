@@ -32,7 +32,9 @@ use std::path::Path;
 
 use tree_sitter::Node;
 
-use super::{Collector, Emitter, Item, Language, Manifests, Normalization, Structure};
+use super::{
+    add, flush, named, Collector, Emitter, Language, Manifests, Normalization, Pending, Structure,
+};
 
 pub struct TypeScript;
 
@@ -105,61 +107,6 @@ impl Language for TypeScript {
         statements(root, cx, scope, &mut pending);
         flush(cx, pending);
     }
-}
-
-/// A symbol whose declarations are not all seen yet.
-struct Pending<'t> {
-    segments: Vec<String>,
-    kinds: Vec<&'static str>,
-    is_test: bool,
-    node: Node<'t>,
-    declaration: Vec<Node<'t>>,
-    body: Vec<Node<'t>>,
-}
-
-/// Adds a declaration. A declaration whose name is already in the scope joins
-/// that symbol, so overloads, accessor pairs, and merged declarations are one
-/// symbol. Tests never join: two tests with one name are ambiguous.
-fn add<'t>(pending: &mut Vec<Pending<'t>>, item: Pending<'t>) {
-    if !item.is_test {
-        if let Some(existing) = pending
-            .iter_mut()
-            .find(|p| !p.is_test && p.segments == item.segments)
-        {
-            for kind in item.kinds {
-                if !existing.kinds.contains(&kind) {
-                    existing.kinds.push(kind);
-                }
-            }
-            existing.declaration.extend(item.declaration);
-            existing.body.extend(item.body);
-            return;
-        }
-    }
-    pending.push(item);
-}
-
-fn flush(cx: &mut Collector<'_>, pending: Vec<Pending<'_>>) {
-    for p in pending {
-        let kind = match p.kinds.as_slice() {
-            [one] => *one,
-            _ => "merged",
-        };
-        cx.emit(Item {
-            segments: p.segments,
-            kind,
-            is_test: p.is_test,
-            node: p.node,
-            declaration: p.declaration,
-            body: p.body,
-        });
-    }
-}
-
-fn named(scope: &[String], name: String) -> Vec<String> {
-    let mut segments = scope.to_vec();
-    segments.push(name);
-    segments
 }
 
 /// Walks a list of statements: a file, or the body of a namespace.
