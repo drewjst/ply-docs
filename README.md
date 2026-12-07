@@ -27,7 +27,7 @@ Ply solves this by keeping **plain `.md` files in git** while binding specs, inv
 ply-docs/
 ├── crates/
 │   ├── ply-core/         # Epistemic Markdown parser, [[anchor]] extractor, lock ledger, verifier, context compiler
-│   ├── ply-ast/          # Tree-sitter symbol index (Rust, TypeScript) & dual sig_hash / body_hash drift fingerprints
+│   ├── ply-ast/          # Tree-sitter symbol index (Rust, TypeScript, Python, Go) & dual sig_hash / body_hash drift fingerprints
 │   ├── ply-federation/   # ply-manifest.json export, ply.lock pinning, --can-i-deploy
 │   ├── ply-mcp/          # Model Context Protocol server for AI coding agents
 │   ├── ply-lsp/          # Bidirectional IDE hover cards, goto-definition & drift diagnostics
@@ -70,7 +70,7 @@ cargo run -p ply-docs -- manifest
 
 - [x] **v0.1 Workspace & Core Engine** — Epistemic frontmatter parser, `[[anchor]]` extraction, dual `sig_hash`/`body_hash` drift lockfile (`.ply/anchors.lock`), token-budgeted `ply context`, and self-dogfooding CI
 - [x] **v0.2 Verified Foundation** — Tree-sitter symbol index for Rust, suffix-resolved anchors with ambiguity errors, lock v2 as a ledger of acknowledged docs and code, `[[test:...]]` anchors and evidence tiers, `ply diff`, and a verifier that reports everything it cannot check ([spec](./docs/specs/v0.2-verified-foundation.md))
-- [ ] **v0.2.x More Languages & Incremental Index** — Done: content hashes for `[[file:...]]` anchors in any language (lock v3), a language adapter interface, and TypeScript with prettier-stable hashes and `describe`/`it` tests ([spec](./docs/specs/v0.2.x-languages.md)). Next: Python, Go, JavaScript, Proto, and SQL, each with drift-detection tests, plus incremental recomputation
+- [ ] **v0.2.x More Languages & Incremental Index** — Done: content hashes for `[[file:...]]` anchors in any language (lock v3), a language adapter interface, TypeScript with prettier-stable hashes and `describe`/`it` tests, Python with formatter-stable, indentation-aware hashes and pytest tests, and Go with `gofmt -s`-stable hashes and `go test` tests and subtests ([spec](./docs/specs/v0.2.x-languages.md)). Next: JavaScript, Proto, and SQL, each with drift-detection tests, plus incremental recomputation
 - [ ] **v0.3 Live MCP & LSP Daemons** — Full stdio/HTTP MCP server (`ply mcp`) + `tower-lsp` editor server (`ply lsp`)
 - [ ] **v0.4 Embedded Local UI (`ply ui`)** — Interactive Knowledge Graph, Linear-style Spec Board, Drift Heatmap, and static portal export (`ply build`)
 - [ ] **v0.5 Federated Org Graph (deferred)** — OCI/S3 manifest publishing (`ply publish`), `ply.lock` sync, `ply check --can-i-deploy`, and org-wide multi-repo graph aggregation. Federation stays on the roadmap, and it starts after the single-repo layers are complete. It also needs a signing and trust design first, because it places text from an upstream repo into the context of agents that work in a downstream repo.

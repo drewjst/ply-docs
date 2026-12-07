@@ -1,0 +1,1201 @@
+//! The Python adapter, for `.py` and `.pyi` files.
+//!
+//! A symbol's name is the file's path without its extension, followed by any
+//! enclosing classes: `billing::service::BillingService::charge`. A file named
+//! `__init__` takes its package directory's name.
+//!
+//! The adapter indexes these statements, at the top level of a file and
+//! inside class bodies, with or without decorators:
+//!
+//! - Functions and methods, including `async def`.
+//! - Classes, nested classes included.
+//! - Assignments to a plain name, such as `LIMIT = 10` or `retries: int = 3`.
+//!   An assignment whose value is a `lambda` is a function.
+//! - `type` alias statements.
+//! - Tests, as pytest collects them: in a file named `test_*.py` or
+//!   `*_test.py`, a function whose name starts with `test`, a class whose name
+//!   starts with `Test` and that has no `__init__`, a subclass of
+//!   `unittest.TestCase`, and the `test` methods of such a class.
+//!
+//! Python lets one name be bound more than once in a scope, as with a
+//! `@property` and its setter, or `@overload` stubs. Each name in a scope is
+//! one symbol, whose hashes cover every binding of that name.
+//!
+//! # Indentation
+//!
+//! Indentation is syntax: moving a statement out of an `if` block changes what
+//! the code does. The grammar turns indentation into zero-width `INDENT` and
+//! `DEDENT` tokens, which leave no text in the token stream, so a token hash
+//! would read `if a:\n    b()\nc()` and `if a:\n    b()\n    c()` as the same
+//! code. The adapter hashes the tree's shape (see [`super::Structure`]): every
+//! `block` node opens and closes with a marker, so the hash records which block
+//! each statement belongs to. The amount of indentation is never hashed, so a
+//! formatter that re-indents a whole block from two spaces to four changes
+//! nothing.
+//!
+//! # Formatting
+//!
+//! Black and `ruff format` change tokens that carry no meaning: they swap
+//! quote styles and string prefix case, rewrite number literal case, add and
+//! remove parentheses, wrap a long tuple in parentheses, drop the empty
+//! parentheses of `class A():`, join implicitly concatenated strings, remove
+//! semicolons and backslash continuations, and rewrite docstrings. The
+//! normalization rewrites each of those to one form. Docstrings, like comments,
+//! never reach a hash.
+
+use std::borrow::Cow;
+use std::path::Path;
+
+use tree_sitter::Node;
+
+use super::{
+    add, flush, named, Collector, Emitter, Language, Manifests, Normalization, Pending, Structure,
+};
+
+pub struct Python;
+
+static NORMALIZATION: Normalization = Normalization {
+    comment_kinds: &["comment"],
+    // One-element tuples are rewritten in `rewrite`, so no comma rule is needed.
+    tuple_kinds: &[],
+    open_list_kinds: &[],
+    function_kinds: &["function_definition"],
+    function_value_kinds: &["lambda"],
+    binding_kinds: &["assignment"],
+    structure: Some(Structure {
+        transparent_kinds: &["parenthesized_expression"],
+        dropped_leaf_kinds: &[";", "line_continuation"],
+        separator_kinds: &[],
+        rewrite,
+    }),
+};
+
+impl Language for Python {
+    fn name(&self) -> &'static str {
+        "Python"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &["py", "pyi"]
+    }
+
+    fn grammar(&self, _ext: &str) -> tree_sitter::Language {
+        tree_sitter_python::LANGUAGE.into()
+    }
+
+    fn normalization(&self) -> &'static Normalization {
+        &NORMALIZATION
+    }
+
+    /// The file's path without its extension, so `billing/service.py` is
+    /// `billing::service`. A file named `__init__` is its package directory.
+    fn module_scope(&self, rel: &Path, _manifests: Option<&mut Manifests<'_>>) -> Vec<String> {
+        let mut parts: Vec<String> = rel
+            .with_extension("")
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        if parts.last().map(String::as_str) == Some("__init__") {
+            parts.pop();
+        }
+        parts
+    }
+
+    fn collect(&self, root: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
+        let context = Context {
+            test_file: is_test_file(cx.file()),
+            class: None,
+        };
+        let mut pending = Vec::new();
+        statements(root, cx, scope, &context, &mut pending);
+        flush(cx, pending);
+    }
+}
+
+/// Where a statement is.
+struct Context {
+    /// True in a file that pytest collects tests from.
+    test_file: bool,
+    /// In a class body: whether pytest collects the class as a test class.
+    class: Option<bool>,
+}
+
+/// True for a file name that pytest collects tests from by default.
+fn is_test_file(rel: &Path) -> bool {
+    let stem = rel.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    rel.extension().is_some_and(|e| e == "py")
+        && (stem.starts_with("test_") || stem.ends_with("_test"))
+}
+
+/// Walks a file or a class body.
+fn statements<'t>(
+    body: Node<'t>,
+    cx: &mut Collector<'_>,
+    scope: &mut Vec<String>,
+    context: &Context,
+    pending: &mut Vec<Pending<'t>>,
+) {
+    let mut cursor = body.walk();
+    let children: Vec<Node<'t>> = body.named_children(&mut cursor).collect();
+    for child in children {
+        // Decorators belong to the declaration of the definition they wrap.
+        let (decorators, definition) = if child.kind() == "decorated_definition" {
+            let Some(definition) = child.child_by_field_name("definition") else {
+                continue;
+            };
+            let mut cursor = child.walk();
+            let decorators: Vec<Node<'t>> = child
+                .named_children(&mut cursor)
+                .filter(|c| c.kind() == "decorator")
+                .collect();
+            (decorators, definition)
+        } else {
+            (Vec::new(), child)
+        };
+        match definition.kind() {
+            "function_definition" => {
+                function(child, decorators, definition, cx, scope, context, pending)
+            }
+            "class_definition" => class(child, decorators, definition, cx, scope, context, pending),
+            "expression_statement" => assignment(definition, cx, scope, context, pending),
+            "type_alias_statement" => {
+                let Some(name) = type_alias_name(definition) else {
+                    continue;
+                };
+                add(
+                    pending,
+                    Pending {
+                        segments: named(scope, cx.text(name).to_string()),
+                        kinds: vec!["type"],
+                        is_test: false,
+                        node: definition,
+                        declaration: vec![definition],
+                        body: vec![definition],
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn function<'t>(
+    line_node: Node<'t>,
+    decorators: Vec<Node<'t>>,
+    node: Node<'t>,
+    cx: &mut Collector<'_>,
+    scope: &[String],
+    context: &Context,
+    pending: &mut Vec<Pending<'t>>,
+) {
+    let Some(name) = node.child_by_field_name("name").map(|n| cx.text(n)) else {
+        return;
+    };
+    // pytest collects a module-level `test` function, and a `test` method of a
+    // test class.
+    let is_test = context.test_file && name.starts_with("test") && context.class != Some(false);
+    let mut declaration = decorators;
+    declaration.push(node);
+    add(
+        pending,
+        Pending {
+            segments: named(scope, name.to_string()),
+            kinds: vec![if context.class.is_some() {
+                "method"
+            } else {
+                "fn"
+            }],
+            is_test,
+            node: line_node,
+            declaration,
+            body: node.child_by_field_name("body").into_iter().collect(),
+        },
+    );
+}
+
+fn class<'t>(
+    line_node: Node<'t>,
+    decorators: Vec<Node<'t>>,
+    node: Node<'t>,
+    cx: &mut Collector<'_>,
+    scope: &mut Vec<String>,
+    context: &Context,
+    pending: &mut Vec<Pending<'t>>,
+) {
+    let Some(name) = node.child_by_field_name("name").map(|n| cx.text(n)) else {
+        return;
+    };
+    let body = node.child_by_field_name("body");
+    // pytest skips a `Test` class that has an `__init__`, and collects a
+    // nested class only inside a test class.
+    let is_test = context.test_file
+        && context.class != Some(false)
+        && (name.starts_with("Test") && !body.is_some_and(|b| defines_init(b, cx))
+            || subclasses_test_case(node, cx));
+    let mut declaration = decorators;
+    declaration.push(node);
+    add(
+        pending,
+        Pending {
+            segments: named(scope, name.to_string()),
+            kinds: vec!["class"],
+            is_test,
+            node: line_node,
+            declaration,
+            body: body.into_iter().collect(),
+        },
+    );
+    if let Some(body) = body {
+        scope.push(name.to_string());
+        let inner = Context {
+            test_file: context.test_file,
+            class: Some(is_test),
+        };
+        statements(body, cx, scope, &inner, pending);
+        scope.pop();
+    }
+}
+
+/// True when a class body defines `__init__`.
+fn defines_init(body: Node<'_>, cx: &Collector<'_>) -> bool {
+    let mut cursor = body.walk();
+    let found = body.named_children(&mut cursor).any(|c| {
+        let def = if c.kind() == "decorated_definition" {
+            c.child_by_field_name("definition")
+        } else {
+            Some(c)
+        };
+        def.filter(|d| d.kind() == "function_definition")
+            .and_then(|d| d.child_by_field_name("name"))
+            .is_some_and(|n| cx.text(n) == "__init__")
+    });
+    found
+}
+
+/// True when a class lists a base class named `TestCase`, such as
+/// `unittest.TestCase` or `IsolatedAsyncioTestCase`.
+fn subclasses_test_case(node: Node<'_>, cx: &Collector<'_>) -> bool {
+    let Some(bases) = node.child_by_field_name("superclasses") else {
+        return false;
+    };
+    let mut cursor = bases.walk();
+    let found = bases.named_children(&mut cursor).any(|base| {
+        let name = match base.kind() {
+            "attribute" => base.child_by_field_name("attribute"),
+            "identifier" => Some(base),
+            _ => None,
+        };
+        name.is_some_and(|n| cx.text(n).ends_with("TestCase"))
+    });
+    found
+}
+
+/// Handles an assignment to a plain name. Destructuring, attribute, and
+/// subscript targets are not symbols.
+fn assignment<'t>(
+    statement: Node<'t>,
+    cx: &mut Collector<'_>,
+    scope: &[String],
+    context: &Context,
+    pending: &mut Vec<Pending<'t>>,
+) {
+    let Some(node) = statement
+        .named_child(0)
+        .filter(|n| n.kind() == "assignment")
+    else {
+        return;
+    };
+    let Some(name) = node
+        .child_by_field_name("left")
+        .filter(|n| n.kind() == "identifier")
+    else {
+        return;
+    };
+    let lambda = function_value(node.child_by_field_name("right"));
+    let kind = match (context.class.is_some(), lambda.is_some()) {
+        (true, true) => "method",
+        (true, false) => "field",
+        (false, true) => "fn",
+        (false, false) => "var",
+    };
+    // A function's body is its body. A value has no body apart from its
+    // declaration.
+    let body = match lambda {
+        Some(f) => f.child_by_field_name("body").into_iter().collect(),
+        None => vec![statement],
+    };
+    add(
+        pending,
+        Pending {
+            segments: named(scope, cx.text(name).to_string()),
+            kinds: vec![kind],
+            is_test: false,
+            node: statement,
+            declaration: vec![statement],
+            body,
+        },
+    );
+}
+
+/// The `lambda` that `value` is, looking through parentheses.
+fn function_value(value: Option<Node<'_>>) -> Option<Node<'_>> {
+    let mut value = value?;
+    while value.kind() == "parenthesized_expression" {
+        value = value.named_child(0)?;
+    }
+    (value.kind() == "lambda").then_some(value)
+}
+
+/// The name in `type Name[T] = ...`.
+fn type_alias_name(node: Node<'_>) -> Option<Node<'_>> {
+    let mut left = node.child_by_field_name("left")?;
+    loop {
+        match left.kind() {
+            "identifier" => return Some(left),
+            "type" | "generic_type" => left = left.named_child(0)?,
+            _ => return None,
+        }
+    }
+}
+
+/// Rewrites the tokens that black and `ruff format` change without changing
+/// the code.
+fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool {
+    match node.kind() {
+        // Formatters rewrite a docstring's indentation, trailing whitespace,
+        // and quotes. A docstring documents the code, as a comment does.
+        "expression_statement" if is_docstring(node) => true,
+        // `f(x),` is the tuple statement `(f(x),)`. The grammar puts the
+        // comma in the statement, without a tuple node.
+        "expression_statement" if has_child(node, ",") => {
+            mark_field(e, field);
+            e.open("expression_statement");
+            e.open("tuple");
+            unparenthesized(e, node);
+            e.close();
+            e.close();
+            true
+        }
+        // `case a, b:` is `case (a, b):`, and `match a, b:` is
+        // `match (a, b):`. The grammar puts the commas of the open form in
+        // the clause, without a tuple node.
+        "case_clause" if has_child(node, ",") => {
+            grouped(
+                e,
+                node,
+                field,
+                |c, _| c.kind() == "case_pattern",
+                None,
+                Some("case_pattern"),
+            );
+            true
+        }
+        "match_statement" if has_child(node, ",") => {
+            grouped(
+                e,
+                node,
+                field,
+                |_, f| f == Some("subject"),
+                Some("subject"),
+                None,
+            );
+            true
+        }
+        // `del a,` and `del (a)` delete the same target as `del a`.
+        "delete_statement" => {
+            mark_field(e, field);
+            e.open("delete_statement");
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                match lone_element(child) {
+                    Some(target) => e.node_in_field(target, None),
+                    None => e.node_in_field(child, None),
+                }
+            }
+            e.close();
+            true
+        }
+        "string" | "concatenated_string" => {
+            mark_field(e, field);
+            string(e, node);
+            true
+        }
+        "integer" | "float" => {
+            mark_field(e, field);
+            e.push(number(e.text(node)));
+            true
+        }
+        // In a `case` clause, `(p)` groups the pattern `p`, and `(p,)` is a
+        // sequence. `ruff format` removes the parentheses of a group.
+        "tuple_pattern" if is_group(node) => {
+            let Some(inner) = node
+                .named_children(&mut node.walk())
+                .find(|c| c.kind() != "comment")
+            else {
+                return false;
+            };
+            if inner.kind() == "case_pattern" {
+                e.children(inner, false);
+            } else {
+                e.node_in_field(inner, field);
+            }
+            true
+        }
+        // `a, b` and `(a, b)` are the same tuple, and a formatter adds the
+        // parentheses when it wraps a long one. The shape marker records that
+        // the node is a tuple, so `(a,)` stays distinct from `(a)`, and the
+        // parentheses and commas can be dropped.
+        "tuple" | "expression_list" | "tuple_pattern" | "pattern_list" => {
+            mark_field(e, field);
+            e.open("tuple");
+            unparenthesized(e, node);
+            e.close();
+            true
+        }
+        // `t[a, b]` is `t[(a, b)]`: the subscript is a tuple.
+        "subscript" if has_child(node, ",") => {
+            mark_field(e, field);
+            e.open("subscript");
+            if let Some(value) = node.child_by_field_name("value") {
+                e.node_in_field(value, Some("value"));
+            }
+            e.push("[");
+            e.field("subscript");
+            e.open("tuple");
+            let mut cursor = node.walk();
+            for (idx, child) in node.children(&mut cursor).enumerate() {
+                let is_index = u32::try_from(idx)
+                    .ok()
+                    .and_then(|i| node.field_name_for_child(i))
+                    == Some("subscript");
+                if is_index {
+                    e.node_in_field(child, None);
+                }
+            }
+            e.close();
+            e.push("]");
+            e.close();
+            true
+        }
+        // `class A():` is `class A:`.
+        "argument_list" if field == Some("superclasses") && node.named_child_count() == 0 => true,
+        // `from a import (b, c)` is `from a import b, c`, and
+        // `with (a as b, c as d):` is `with a as b, c as d:`.
+        "import_from_statement" | "with_clause" => {
+            mark_field(e, field);
+            e.open(node.kind());
+            unparenthesized(e, node);
+            e.close();
+            true
+        }
+        // The literal text of a format specifier, such as `>10` in `{x:>10}`,
+        // is not a child node.
+        "format_specifier" => {
+            mark_field(e, field);
+            e.open("format_specifier");
+            let mut text = String::new();
+            gaps(e, node, &mut text, |e, child, text| {
+                flush_text(e, text);
+                e.node_in_field(child, None);
+            });
+            flush_text(e, &mut text);
+            e.close();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Spells a number literal the way `ruff format` does. `0XAB` and `0xab`,
+/// `1E5` and `1e5`, `1J` and `1j`, and `6.`, `6.0`, and `.5` and `0.5` are the
+/// same number, and so are `1e+5` and `1e5`.
+fn number(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if ["0x", "0b", "0o"].iter().any(|p| lower.starts_with(p)) {
+        return lower;
+    }
+    let (mantissa, rest) = match lower.find(['e', 'j']) {
+        Some(at) => lower.split_at(at),
+        None => (lower.as_str(), ""),
+    };
+    let mut out = String::new();
+    if mantissa.starts_with('.') {
+        out.push('0');
+    }
+    out.push_str(mantissa);
+    if mantissa.ends_with('.') {
+        out.push('0');
+    }
+    // `1e+5` is `1e5`.
+    out.push_str(&rest.replacen("e+", "e", 1));
+    out
+}
+
+/// Emits `node` with its members, the children for which `member` is true,
+/// as one tuple at the place of the first member, as if they were written in
+/// parentheses. The tuple fills `group_field` and is wrapped in a node of
+/// `group_kind`, when set.
+fn grouped(
+    e: &mut Emitter<'_, '_>,
+    node: Node<'_>,
+    field: Option<&str>,
+    member: fn(Node<'_>, Option<&str>) -> bool,
+    group_field: Option<&str>,
+    group_kind: Option<&str>,
+) {
+    mark_field(e, field);
+    e.open(node.kind());
+    // 0: before the members, 1: in them, 2: after them.
+    let mut state = 0;
+    let mut cursor = node.walk();
+    for (idx, child) in node.children(&mut cursor).enumerate() {
+        let child_field = u32::try_from(idx)
+            .ok()
+            .and_then(|i| node.field_name_for_child(i));
+        if child.kind() == "," && state == 1 {
+            continue;
+        }
+        if member(child, child_field) {
+            if state == 0 {
+                if let Some(f) = group_field {
+                    e.field(f);
+                }
+                if let Some(k) = group_kind {
+                    e.open(k);
+                }
+                e.open("tuple");
+                state = 1;
+            }
+            e.node_in_field(child, None);
+            continue;
+        }
+        if state == 1 && child.kind() != "comment" {
+            e.close();
+            if group_kind.is_some() {
+                e.close();
+            }
+            state = 2;
+        }
+        e.node_in_field(child, child_field);
+    }
+    if state == 1 {
+        e.close();
+        if group_kind.is_some() {
+            e.close();
+        }
+    }
+    e.close();
+}
+
+/// The element of a one-element tuple or target list.
+fn lone_element(node: Node<'_>) -> Option<Node<'_>> {
+    if !matches!(node.kind(), "tuple" | "expression_list") {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let elements: Vec<Node<'_>> = node
+        .named_children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .collect();
+    match elements.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+/// True for a `case` pattern in parentheses without a comma: a group, not a
+/// sequence.
+fn is_group(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    let children: Vec<Node<'_>> = node
+        .children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .collect();
+    matches!(children.as_slice(), [open, _, close] if open.kind() == "(" && close.kind() == ")")
+}
+
+fn mark_field(e: &mut Emitter<'_, '_>, field: Option<&str>) {
+    if let Some(field) = field {
+        e.field(field);
+    }
+}
+
+fn has_child(node: Node<'_>, kind: &str) -> bool {
+    let mut cursor = node.walk();
+    let found = node.children(&mut cursor).any(|c| c.kind() == kind);
+    found
+}
+
+/// Emits `node`'s children without its parentheses and commas. A shape
+/// marker around the children must keep them apart.
+fn unparenthesized(e: &mut Emitter<'_, '_>, node: Node<'_>) {
+    let mut cursor = node.walk();
+    for (idx, child) in node.children(&mut cursor).enumerate() {
+        if matches!(child.kind(), "(" | ")" | ",") {
+            continue;
+        }
+        let field = u32::try_from(idx)
+            .ok()
+            .and_then(|i| node.field_name_for_child(i));
+        e.node_in_field(child, field);
+    }
+}
+
+/// True for a string statement that is the first statement of a file, a
+/// class, or a function.
+fn is_docstring(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    let children: Vec<Node<'_>> = node
+        .named_children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .collect();
+    if !matches!(children.as_slice(), [s] if matches!(s.kind(), "string" | "concatenated_string")) {
+        return false;
+    }
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let mut cursor = parent.walk();
+    let first = parent
+        .named_children(&mut cursor)
+        .find(|c| c.kind() != "comment");
+    if first.map(|f| f.id()) != Some(node.id()) {
+        return false;
+    }
+    match parent.kind() {
+        "module" => true,
+        "block" => parent
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), "function_definition" | "class_definition")),
+        _ => false,
+    }
+}
+
+/// Marks string content, so that a string's text never equals a code token.
+const CONTENT: char = '\u{4}';
+/// Marks the start of raw string content in a concatenated string.
+const RAW: &str = "\u{5}r";
+/// Marks the start of non-raw string content after raw content.
+const COOKED: &str = "\u{5}";
+
+/// Emits a string or an implicitly concatenated string as one string.
+///
+/// `'a'` and `"a"`, `'it\'s'` and `"it's"`, `U'a'` and `'a'`, and `"a" "b"`
+/// and `"ab"` are the same string. The prefix is lowercased and `u` dropped.
+/// `f` is dropped too: an f-string's interpolations are child nodes, and
+/// `{{` in an f-string is the text `{`, so `f"a"` hashes as `"a"`. The
+/// content of consecutive parts is joined, because `ruff format` joins
+/// implicitly concatenated strings that fit on one line. A raw part is marked
+/// where rawness changes, so `r"\n"` stays distinct from `"\n"`.
+fn string(e: &mut Emitter<'_, '_>, node: Node<'_>) {
+    let parts: Vec<Node<'_>> = if node.kind() == "concatenated_string" {
+        let mut cursor = node.walk();
+        let parts = node
+            .named_children(&mut cursor)
+            .filter(|c| c.kind() == "string")
+            .collect();
+        parts
+    } else {
+        vec![node]
+    };
+    e.open("string");
+    if parts.iter().any(|p| prefix(e, *p).contains('b')) {
+        e.push("b");
+    }
+    let mut text = String::new();
+    let mut raw = false;
+    for part in parts {
+        let prefix = prefix(e, part);
+        let part_raw = prefix.contains('r');
+        let formatted = prefix.contains('f') || prefix.contains('t');
+        if part_raw != raw {
+            flush_text(e, &mut text);
+            e.push(if part_raw { RAW } else { COOKED });
+            raw = part_raw;
+        }
+        let mut cursor = part.walk();
+        for child in part.children(&mut cursor) {
+            match child.kind() {
+                "string_content" => {
+                    gaps(e, child, &mut text, |e, escape, text| {
+                        text.push_str(&escape_value(e.text(escape), raw, formatted));
+                    });
+                }
+                "interpolation" => {
+                    flush_text(e, &mut text);
+                    e.node_in_field(child, None);
+                }
+                // The grammar ends a raw string such as `r"\""` with the
+                // token `\""`, so content can precede the closing quotes.
+                "string_end" => {
+                    let end = e.text(child);
+                    let quotes = delimiter(e, part).len();
+                    text.push_str(end.get(..end.len().saturating_sub(quotes)).unwrap_or(""));
+                }
+                _ => {}
+            }
+        }
+    }
+    flush_text(e, &mut text);
+    e.close();
+}
+
+/// The quotes that open and close one string part: `'`, `"`, `'''`, or `"""`.
+fn delimiter<'s>(e: &Emitter<'s, '_>, part: Node<'_>) -> &'s str {
+    let start = part
+        .child(0)
+        .filter(|c| c.kind() == "string_start")
+        .map(|c| e.text(c))
+        .unwrap_or("");
+    let prefix = start.trim_end_matches(['\'', '"']).len();
+    &start[prefix..]
+}
+
+/// The lowercased prefix of one string part, without `u`.
+fn prefix(e: &Emitter<'_, '_>, part: Node<'_>) -> String {
+    let start = part
+        .child(0)
+        .filter(|c| c.kind() == "string_start")
+        .map(|c| e.text(c))
+        .unwrap_or("");
+    start
+        .trim_end_matches(['\'', '"'])
+        .to_ascii_lowercase()
+        .replace('u', "")
+}
+
+/// The text that an escape node stands for, where a formatter can write it
+/// either way.
+///
+/// `ruff format` writes the hex digits of `\x`, `\u`, and `\U` escapes in
+/// lowercase and the names of `\N{...}` escapes in uppercase.
+fn escape_value(escape: &str, raw: bool, formatted: bool) -> Cow<'_, str> {
+    match escape {
+        "\\'" if !raw => Cow::Borrowed("'"),
+        "\\\"" if !raw => Cow::Borrowed("\""),
+        "{{" if formatted => Cow::Borrowed("{"),
+        "}}" if formatted => Cow::Borrowed("}"),
+        _ if !raw && ["\\x", "\\u", "\\U"].iter().any(|p| escape.starts_with(p)) => {
+            let (kind, digits) = escape.split_at(2);
+            Cow::Owned(format!("{kind}{}", digits.to_ascii_lowercase()))
+        }
+        _ if !raw && escape.starts_with("\\N{") => Cow::Owned(escape.to_ascii_uppercase()),
+        other => Cow::Borrowed(other),
+    }
+}
+
+/// Appends `node`'s text to `text`, passing each child node to `child`
+/// instead of appending its text.
+fn gaps<'s, 'o>(
+    e: &mut Emitter<'s, 'o>,
+    node: Node<'_>,
+    text: &mut String,
+    mut child: impl FnMut(&mut Emitter<'s, 'o>, Node<'_>, &mut String),
+) {
+    let all = e.text(node);
+    let base = node.start_byte();
+    let mut at = base;
+    let mut cursor = node.walk();
+    for c in node.children(&mut cursor) {
+        text.push_str(all.get(at - base..c.start_byte() - base).unwrap_or(""));
+        child(e, c, text);
+        at = c.end_byte();
+    }
+    text.push_str(all.get(at - base..).unwrap_or(""));
+}
+
+fn flush_text(e: &mut Emitter<'_, '_>, text: &mut String) {
+    if !text.is_empty() {
+        e.push(format!("{CONTENT}{}", std::mem::take(text)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Resolution, SymbolIndex, SymbolRecord};
+
+    fn index(src: &str) -> SymbolIndex {
+        SymbolIndex::from_sources(&[("billing/service.py", src)]).unwrap()
+    }
+
+    fn unique<'a>(idx: &'a SymbolIndex, target: &str) -> &'a SymbolRecord {
+        match idx.resolve(target) {
+            Resolution::Unique(s) => s,
+            other => panic!("expected `{target}` to resolve uniquely, got {other:?}"),
+        }
+    }
+
+    fn hashes(src: &str, target: &str) -> (String, String) {
+        let idx = index(src);
+        let sym = unique(&idx, target);
+        (sym.sig_hash.clone(), sym.body_hash.clone())
+    }
+
+    const BASE: &str = r#"
+@dataclass
+class BillingService(Base):
+    """Charges cards."""
+
+    retries: int = 3
+
+    def charge(self, amount, *, key=None) -> Receipt:
+        """Charge once."""
+        total = (amount + fee) * rate
+        kind = "card"
+        pair = a, b
+        self.audit("charged " "once", f"{total!r:>10}", 0xAB, 1e5)
+        return self.repo.save({"total": total, "kind": kind}, pair)
+
+
+class Plain:
+    pass
+
+
+LIMIT = 10
+"#;
+
+    /// What black and `ruff format` change, written the other way: two-space
+    /// indentation, single quotes, a `U` prefix, an escaped quote, number
+    /// case, redundant parentheses, a parenthesized tuple, trailing commas,
+    /// split strings, semicolons, a backslash continuation, `class A():`,
+    /// docstring text, and comments. If any of these registered as drift,
+    /// every formatter run would demand a re-ack and the signal would be
+    /// ignored.
+    const REFORMATTED: &str = r#"
+# The billing entry point.
+@dataclass
+class BillingService(Base):
+  '''Charges cards, reformatted.   '''
+  retries: int = (3)
+  def charge(
+      self,
+      amount,
+      *,
+      key=None,
+  ) -> Receipt:
+    total = ((amount + fee)) * rate  # weighted
+    kind = U'card';
+    pair = (a, b,)
+    self.audit('charged once', f'{total!r:>10}', 0Xab, 1E5)
+    return self.repo.save(
+        {'total': total, 'kind': kind,},
+        pair,
+    )
+class Plain():
+    pass
+LIMIT = \
+    10
+"#;
+
+    #[test]
+    fn python_formatting_and_comments_do_not_change_hashes() {
+        for target in [
+            "BillingService",
+            "BillingService::charge",
+            "BillingService::retries",
+            "Plain",
+            "LIMIT",
+        ] {
+            assert_eq!(
+                hashes(BASE, target),
+                hashes(REFORMATTED, target),
+                "{target}"
+            );
+        }
+    }
+
+    /// Indentation is syntax. Moving a statement into or out of a block
+    /// changes what the code does, and leaves the token stream as it was.
+    /// Changing the amount of indentation of a whole block does not.
+    #[test]
+    fn python_reindenting_a_block_is_detected_and_resizing_indentation_is_not() {
+        let body = |b: &str| hashes(&format!("def f(a):\n{b}\n"), "f").1;
+        let inside = body("    if a:\n        log()\n        return 1\n    return 2");
+        let outside = body("    if a:\n        log()\n    return 1\n    return 2");
+        let two_spaces = body("  if a:\n    log()\n    return 1\n  return 2");
+        assert_ne!(inside, outside);
+        assert_eq!(inside, two_spaces);
+        // A loop body that moves out of the loop runs once instead of every time.
+        assert_ne!(
+            body("    for x in a:\n        x.save()\n        count()"),
+            body("    for x in a:\n        x.save()\n    count()")
+        );
+    }
+
+    /// Dropping parentheses, commas, and semicolons is safe only because the
+    /// tree's shape is hashed.
+    #[test]
+    fn python_precedence_and_tuples_are_not_formatting() {
+        let body = |b: &str| hashes(&format!("def f(a, b, c):\n    {b}\n"), "f").1;
+        assert_ne!(body("return (a + b) * c"), body("return a + b * c"));
+        assert_ne!(body("return (a,)"), body("return (a)"));
+        assert_ne!(body("return t[a,]"), body("return t[a]"));
+        assert_ne!(body("g((a, b))"), body("g(a, b)"));
+        assert_eq!(body("return a, b"), body("return (a, b)"));
+        assert_eq!(body("return t[a, b]"), body("return t[(a, b)]"));
+    }
+
+    /// A `lambda` in a default value or a decorator argument is part of the
+    /// declaration. Only a `lambda` bound to a name, as in `f = lambda: 1`,
+    /// has its body outside the declaration.
+    #[test]
+    fn python_lambdas_in_a_signature_are_part_of_it() {
+        let sig = |src: &str| hashes(src, "f").0;
+        assert_ne!(
+            sig("def f(key=lambda r: r.a):\n    pass\n"),
+            sig("def f(key=lambda r: r.b):\n    pass\n")
+        );
+        assert_ne!(
+            sig("@route(table[lambda r: r.a, 0])\ndef f():\n    pass\n"),
+            sig("@route(table[lambda r: r.b, 0])\ndef f():\n    pass\n")
+        );
+        let bound = |b: &str| hashes(&format!("f = lambda r: {b}\n"), "f");
+        let (a, b) = (bound("r.a"), bound("r.b"));
+        assert_eq!(a.0, b.0);
+        assert_ne!(a.1, b.1);
+    }
+
+    /// The line-based extractor stopped reading a body after 200 lines.
+    #[test]
+    fn python_body_change_late_in_a_long_function_is_detected() {
+        let make = |tail: &str| {
+            let mut s = String::from("def long_fn() -> int:\n");
+            for i in 0..400 {
+                s.push_str(&format!("    a{i} = {i}\n"));
+            }
+            s.push_str(tail);
+            s.push('\n');
+            s
+        };
+        let (a, b) = (
+            hashes(&make("    return 1"), "long_fn"),
+            hashes(&make("    return 2"), "long_fn"),
+        );
+        assert_eq!(a.0, b.0);
+        assert_ne!(a.1, b.1);
+    }
+
+    /// Quote style, prefix case, and string joining are formatting, so the
+    /// string's value must still reach the hash.
+    #[test]
+    fn python_change_inside_a_string_is_detected() {
+        let body = |s: &str| hashes(&format!("def url():\n    return {s}\n"), "url").1;
+        assert_ne!(
+            body(r#""http://example.com/a""#),
+            body(r#""http://example.com/b""#)
+        );
+        assert_eq!(body(r#"'it\'s'"#), body(r#""it's""#));
+        assert_ne!(body(r#""it's""#), body(r#""its""#));
+        assert_eq!(body(r#""a" "b""#), body(r#""ab""#));
+        assert_ne!(body(r#""a" "b""#), body(r#""ac""#));
+        assert_ne!(body(r#"f"a{x}b""#), body(r#"f"a{x}c""#));
+        assert_ne!(body(r#"f"{x:>10}""#), body(r#"f"{x:>12}""#));
+        // Raw and bytes strings are different values.
+        assert_ne!(body(r#"r"\n""#), body(r#""\n""#));
+        assert_ne!(body(r#"r"a" "\n""#), body(r#"r"a\n""#));
+        assert_ne!(body(r#"b"a""#), body(r#""a""#));
+        // The grammar ends `r"\""` with the token `\""`.
+        assert_ne!(body(r#"r"\"""#), body(r#"r"""#));
+        assert_eq!(body(r#"r"\"""#), body(r#"r'\"'"#));
+        assert_ne!(body(r#"r"\"""#), body(r#"r"\'""#));
+        // `{{` is `{` only in an f-string.
+        assert_eq!(body(r#"f"{{a}}""#), body(r#""{a}""#));
+        assert_ne!(body(r#""{{a}}""#), body(r#""{a}""#));
+    }
+
+    /// A docstring documents the code, as a comment does. A string anywhere
+    /// else is code.
+    #[test]
+    fn python_docstrings_are_documentation_and_other_strings_are_code() {
+        let body = |doc: &str, s: &str| {
+            hashes(
+                &format!("def f():\n    {doc}\n    x = {s}\n    return x\n"),
+                "f",
+            )
+            .1
+        };
+        assert_eq!(body(r#""""Old.""""#, "1"), body(r#""""New.""""#, "1"));
+        assert_ne!(body("pass", r#""old""#), body("pass", r#""new""#));
+    }
+
+    /// Two classes with one name in two files must not resolve to the first
+    /// one found. The anchor is reported and can be qualified.
+    #[test]
+    fn python_ambiguous_names_are_reported_and_resolved_by_qualifying() {
+        let idx = SymbolIndex::from_sources(&[
+            (
+                "app/a/config.py",
+                "class Config:\n    def load(self): pass\n",
+            ),
+            (
+                "app/b/__init__.py",
+                "class Config:\n    def load(self): pass\n",
+            ),
+        ])
+        .unwrap();
+        assert!(matches!(idx.resolve("Config::load"), Resolution::Ambiguous(v) if v.len() == 2));
+        assert_eq!(
+            unique(&idx, "config::Config::load").fqn,
+            "app::a::config::Config::load"
+        );
+        // `__init__.py` takes its package's name.
+        assert_eq!(unique(&idx, "b::Config::load").fqn, "app::b::Config::load");
+        assert_eq!(
+            unique(&idx, "app/b/__init__.py::Config::load").fqn,
+            "app::b::Config::load"
+        );
+    }
+
+    const TESTS: &str = r#"
+import pytest
+
+def helper():
+    pass
+
+def test_rejects_duplicate_key():
+    assert charge(1) is None
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_charges_once(n):
+    assert n
+
+class TestRefunds:
+    def setup_method(self):
+        pass
+
+    def test_are_idempotent(self):
+        assert refund() == refund()
+
+class TestWithInit:
+    def __init__(self):
+        pass
+
+    def test_never_collected(self):
+        pass
+
+class LegacyRefunds(unittest.TestCase):
+    def test_legacy(self):
+        self.assertTrue(True)
+
+class Helpers:
+    def test_not_in_a_test_class(self):
+        pass
+"#;
+
+    /// A `[[test:...]]` anchor must resolve to a test that pytest collects,
+    /// and never to a helper, a fixture method, or a function in a file that
+    /// pytest does not read.
+    #[test]
+    fn python_test_anchors_resolve_only_to_tests() {
+        let idx = SymbolIndex::from_sources(&[
+            ("tests/test_billing.py", TESTS),
+            ("billing/service.py", "def test_connection():\n    pass\n"),
+        ])
+        .unwrap();
+        let found = |t: &str| matches!(idx.resolve_test(t), Resolution::Unique(s) if s.is_test);
+        assert!(found("test_rejects_duplicate_key"));
+        assert!(found("test_charges_once"));
+        assert!(found("TestRefunds"));
+        assert!(found("TestRefunds::test_are_idempotent"));
+        assert!(found("LegacyRefunds::test_legacy"));
+        for missing in [
+            "helper",
+            "TestRefunds::setup_method",
+            "TestWithInit",
+            "TestWithInit::test_never_collected",
+            "Helpers::test_not_in_a_test_class",
+            "test_connection",
+        ] {
+            assert_eq!(idx.resolve_test(missing), Resolution::Missing, "{missing}");
+        }
+        assert_eq!(
+            unique(&idx, "TestRefunds::test_are_idempotent").fqn,
+            "tests::test_billing::TestRefunds::test_are_idempotent"
+        );
+    }
+
+    /// Skipping a test switches off the evidence that it gives, so it is a
+    /// signature change. An edit to the test's code is a body change.
+    #[test]
+    fn python_skipping_a_test_is_a_signature_change() {
+        let test = |src: &str| {
+            let idx = SymbolIndex::from_sources(&[("tests/test_billing.py", src)]).unwrap();
+            let sym = unique(&idx, "test_rejects_duplicate_key");
+            (sym.sig_hash.clone(), sym.body_hash.clone())
+        };
+        let base = test(TESTS);
+        let skipped = test(&TESTS.replace(
+            "def test_rejects_duplicate_key",
+            "@pytest.mark.skip\ndef test_rejects_duplicate_key",
+        ));
+        let gutted = test(&TESTS.replace("is None", "is not None"));
+        assert_ne!(base.0, skipped.0);
+        assert_eq!(base.1, skipped.1);
+        assert_eq!(base.0, gutted.0);
+        assert_ne!(base.1, gutted.1);
+    }
+
+    /// A property and its setter bind one name twice. The name is one
+    /// symbol, and an edit to either binding is drift on it.
+    #[test]
+    fn python_rebinding_a_name_is_one_symbol() {
+        let src = r#"
+class Cart:
+    @property
+    def total(self):
+        return self._t
+
+    @total.setter
+    def total(self, v):
+        self._t = v
+"#;
+        let idx = index(src);
+        assert_eq!(unique(&idx, "Cart::total").kind, "method");
+        let changed = src.replace("self._t = v", "self._t = -v");
+        assert_ne!(
+            hashes(src, "Cart::total").1,
+            hashes(&changed, "Cart::total").1
+        );
+    }
+
+    #[test]
+    fn python_declarations_are_named_by_file_and_class() {
+        let idx = index(
+            r#"
+# def commented_out(): pass
+LIMIT: int = 10
+handler = lambda e: e
+type Pair[T] = tuple[T, T]
+
+async def fetch(url):
+    def local_helper():
+        pass
+    return "def in_a_string(): pass"
+
+class Outer:
+    x = 1
+    class Inner:
+        def method(self):
+            pass
+"#,
+        );
+        let fqns: Vec<(&str, &str)> = idx
+            .symbols()
+            .iter()
+            .map(|s| (s.fqn.as_str(), s.kind.as_str()))
+            .collect();
+        assert_eq!(
+            fqns,
+            vec![
+                ("billing::service::LIMIT", "var"),
+                ("billing::service::handler", "fn"),
+                ("billing::service::Pair", "type"),
+                ("billing::service::fetch", "fn"),
+                ("billing::service::Outer", "class"),
+                ("billing::service::Outer::x", "field"),
+                ("billing::service::Outer::Inner", "class"),
+                ("billing::service::Outer::Inner::method", "method"),
+            ]
+        );
+    }
+}
