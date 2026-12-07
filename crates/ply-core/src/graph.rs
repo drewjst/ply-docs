@@ -198,8 +198,11 @@ impl KnowledgeGraph {
     /// A binding doc that anchors code in the target files is always included,
     /// even when it exceeds the budget. Every other relevant doc that does not
     /// fit is listed in `omitted` instead of being dropped silently.
+    /// `repo_root` is where `[[file:...]]` anchors resolve when each slice's
+    /// evidence is graded.
     pub fn compile_context(
         &self,
+        repo_root: &Path,
         target_paths: &[String],
         syms: &SymbolIndex,
         cfg: &PlyConfig,
@@ -332,7 +335,7 @@ impl KnowledgeGraph {
                 kind: doc.kind,
                 authority: doc.authority,
                 editable_by_agent,
-                evidence: resolved_evidence(doc, syms),
+                evidence: resolved_evidence(repo_root, doc, syms),
                 reason: candidate.reason,
                 approx_tokens: doc.approx_tokens,
                 body: doc.body.clone(),
@@ -374,6 +377,7 @@ mod tests {
     fn compile(docs: &[(&str, &str)], budget: usize) -> CompiledContext {
         let syms = SymbolIndex::from_sources(&[("src/billing.rs", CODE)]).unwrap();
         graph(docs).compile_context(
+            Path::new("/nonexistent"),
             &["src/billing.rs".to_string()],
             &syms,
             &PlyConfig::default(),
@@ -459,7 +463,7 @@ mod tests {
     }
 
     /// The evidence label tells an agent how far to trust a doc. A citation of
-    /// a test that no longer exists is not evidence.
+    /// a test or a file that no longer exists is not evidence.
     #[test]
     fn slice_evidence_counts_only_anchors_that_resolve() {
         let cites_missing_test = doc(
@@ -469,16 +473,19 @@ mod tests {
             "[[sym:Billing::charge]] enforced by [[test:no_such_test]]",
         );
         let cites_nothing_real = doc("inv/b", "invariant", "", "[[test:no_such_test]]");
+        let cites_missing_file = doc("inv/c", "invariant", "", "[[file:schema.sql]]");
         let ctx = compile(
             &[
                 ("docs/a.md", &cites_missing_test),
                 ("docs/b.md", &cites_nothing_real),
+                ("docs/c.md", &cites_missing_file),
             ],
             6000,
         );
         let evidence = |id: &str| ctx.slices.iter().find(|s| s.doc_id == id).unwrap().evidence;
         assert_eq!(evidence("inv/a"), Evidence::Anchored);
         assert_eq!(evidence("inv/b"), Evidence::Prose);
+        assert_eq!(evidence("inv/c"), Evidence::Prose);
     }
 
     /// When a relevant doc does not fit, the agent is told that it exists.
@@ -518,6 +525,7 @@ mod tests {
         .unwrap();
         let spec = doc("spec/other", "spec", "", "[[sym:unrelated]]");
         let ctx = graph(&[("docs/s.md", &spec)]).compile_context(
+            Path::new("/nonexistent"),
             &["src/billing.rs".to_string()],
             &syms,
             &PlyConfig::default(),
