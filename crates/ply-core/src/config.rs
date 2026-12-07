@@ -45,6 +45,9 @@ pub struct DriftConfig {
     pub signature_drift: String,
     #[serde(default = "default_warn")]
     pub body_drift: String,
+    /// Severity of a content change in a file that a `[[file:...]]` anchor names.
+    #[serde(default = "default_warn")]
+    pub file_drift: String,
 }
 
 impl Default for DriftConfig {
@@ -53,6 +56,7 @@ impl Default for DriftConfig {
             broken_anchor: default_error(),
             signature_drift: default_error(),
             body_drift: default_warn(),
+            file_drift: default_warn(),
         }
     }
 }

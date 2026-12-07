@@ -1,10 +1,13 @@
 //! The anchor lock: a committed ledger of what was agreed.
 //!
-//! The lock holds two kinds of record:
+//! The lock holds three kinds of record:
 //!
 //! - A `doc` record for every binding doc, with a hash of the doc's text.
 //! - A `bind` record for every `[[sym:...]]` and `[[test:...]]` anchor, with
 //!   the hashes of the symbol that the anchor resolved to.
+//! - A `bind` record with a `content` hash for every `[[file:...]]` anchor
+//!   that names a file. This gives every language, and every file that is not
+//!   code, coarse drift detection.
 //!
 //! Together they say which text was reviewed against which code. `ply ack` is
 //! the only command that writes the lock, so the lock's git diff is the list of
@@ -15,7 +18,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::ops::RangeInclusive;
+use std::path::{Component, Path};
 
 use anyhow::{bail, Context, Result};
 use ply_ast::{Resolution, SymbolIndex};
@@ -26,7 +30,12 @@ use crate::graph::KnowledgeGraph;
 use crate::model::{Anchor, AnchorKind, Document, Evidence};
 
 pub const LOCK_PATH: &str = ".ply/anchors.lock";
-pub const LOCK_VERSION: u32 = 2;
+/// The version that `ply ack` writes. Version 3 added file records.
+pub const LOCK_VERSION: u32 = 3;
+/// The versions that `parse_lock` reads. A version 2 lock has no file records,
+/// and every record it has means the same thing in version 3, so it loads
+/// without loss.
+const READABLE_VERSIONS: RangeInclusive<u32> = 2..=LOCK_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindRecord {
@@ -41,12 +50,26 @@ pub struct BindRecord {
     pub body: String,
 }
 
+/// The acknowledged content of the file that a `[[file:...]]` anchor names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRecord {
+    /// ID of the doc that holds the anchor.
+    #[serde(rename = "bind")]
+    pub doc: String,
+    /// The anchor as written, for example `file:migrations/001_init.sql`.
+    pub anchor: String,
+    /// The hash from [`file_content_hash`].
+    pub content: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lock {
     /// Text hash of every binding doc, by doc ID.
     pub docs: BTreeMap<String, String>,
     /// Bind records by `(doc ID, anchor)`.
     pub binds: BTreeMap<(String, String), BindRecord>,
+    /// File records by `(doc ID, anchor)`.
+    pub files: BTreeMap<(String, String), FileRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +87,10 @@ pub enum LockState {
 enum Line {
     Header { ply_lock: u32 },
     Doc { doc: String, text: String },
+    // Order matters for an untagged enum: a file record has no `symbol`, so it
+    // never parses as a bind record, and falls through to `File`.
     Bind(BindRecord),
+    File(FileRecord),
 }
 
 impl Lock {
@@ -94,6 +120,9 @@ impl Lock {
         for record in self.binds.values() {
             push(&Line::Bind(record.clone()))?;
         }
+        for record in self.files.values() {
+            push(&Line::File(record.clone()))?;
+        }
         Ok(out)
     }
 }
@@ -115,8 +144,12 @@ pub fn parse_lock(raw: &str) -> Result<LockState> {
             .with_context(|| format!("invalid lock record on line {}", idx + 1))?;
         match record {
             Line::Header { ply_lock } => {
-                if ply_lock != LOCK_VERSION {
-                    bail!("unsupported lock version {ply_lock}; this build reads version {LOCK_VERSION}");
+                if !READABLE_VERSIONS.contains(&ply_lock) {
+                    bail!(
+                        "unsupported lock version {ply_lock}; this build reads versions {} to {}",
+                        READABLE_VERSIONS.start(),
+                        READABLE_VERSIONS.end()
+                    );
                 }
                 saw_header = true;
             }
@@ -126,6 +159,10 @@ pub fn parse_lock(raw: &str) -> Result<LockState> {
             }
             Line::Bind(record) => {
                 lock.binds
+                    .insert((record.doc.clone(), record.anchor.clone()), record);
+            }
+            Line::File(record) => {
+                lock.files
                     .insert((record.doc.clone(), record.anchor.clone()), record);
             }
         }
@@ -151,8 +188,69 @@ pub fn anchor_key(anchor: &Anchor) -> Option<String> {
     match anchor.kind {
         AnchorKind::Sym => Some(format!("sym:{}", anchor.target)),
         AnchorKind::Test => Some(format!("test:{}", anchor.target)),
+        AnchorKind::File => Some(format!("file:{}", anchor.target)),
         _ => None,
     }
+}
+
+/// What the path in a `[[file:...]]` anchor names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileTarget {
+    /// The path is absolute or contains `..`. A file anchor is a claim about
+    /// this repository, and such a path resolves differently on every machine.
+    Outside,
+    Missing,
+    /// A directory. Its contents are not hashed: untracked and generated files
+    /// would make the hash differ from one checkout to the next.
+    Directory,
+    /// A file that exists but could not be read, with the reason.
+    Unreadable(String),
+    /// A file, with the hash from [`file_content_hash`].
+    File(String),
+}
+
+/// Resolves the path in a `[[file:...]]` anchor and hashes the file it names.
+pub fn file_target(repo_root: &Path, target: &str) -> FileTarget {
+    let rel = Path::new(target);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return FileTarget::Outside;
+    }
+    let path = repo_root.join(rel);
+    if path.is_dir() {
+        return FileTarget::Directory;
+    }
+    if !path.exists() {
+        return FileTarget::Missing;
+    }
+    match fs::read(&path) {
+        Ok(bytes) => FileTarget::File(file_content_hash(&bytes)),
+        Err(err) => FileTarget::Unreadable(err.to_string()),
+    }
+}
+
+/// Hashes a file's bytes for a `[[file:...]]` anchor. A CRLF line ending is
+/// read as LF, because git rewrites line endings on checkout when
+/// `core.autocrlf` is set, and the same commit must hash the same on every
+/// machine. No other byte is normalized: a file anchor may name a file that has
+/// no grammar, and in Python, YAML, and Makefiles whitespace is syntax.
+pub fn file_content_hash(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    let mut start = 0;
+    for (idx, pair) in bytes.windows(2).enumerate() {
+        if pair == b"\r\n" {
+            hasher.update(&bytes[start..idx]);
+            start = idx + 1;
+        }
+    }
+    hasher.update(&bytes[start..]);
+    hex::encode(hasher.finalize())[..16].to_string()
 }
 
 /// Resolves a `sym` or `test` anchor. Test anchors match test functions only.
@@ -203,8 +301,9 @@ pub fn doc_text_hash(doc: &Document) -> String {
 }
 
 /// Builds the lock that acknowledges the current docs and code. Anchors that do
-/// not resolve to exactly one symbol get no record; `verify` reports those.
-pub fn build_lock(kg: &KnowledgeGraph, syms: &SymbolIndex) -> Lock {
+/// not resolve to exactly one symbol, and file anchors that do not name a
+/// readable file, get no record; `verify` reports those.
+pub fn build_lock(repo_root: &Path, kg: &KnowledgeGraph, syms: &SymbolIndex) -> Lock {
     let mut lock = Lock::default();
     for doc in kg.sorted_docs() {
         if doc.is_binding() {
@@ -214,6 +313,19 @@ pub fn build_lock(kg: &KnowledgeGraph, syms: &SymbolIndex) -> Lock {
             let Some(key) = anchor_key(anchor) else {
                 continue;
             };
+            if anchor.kind == AnchorKind::File {
+                if let FileTarget::File(content) = file_target(repo_root, &anchor.target) {
+                    lock.files.insert(
+                        (doc.id.clone(), key.clone()),
+                        FileRecord {
+                            doc: doc.id.clone(),
+                            anchor: key,
+                            content,
+                        },
+                    );
+                }
+                continue;
+            }
             if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
                 lock.binds.insert(
                     (doc.id.clone(), key.clone()),
@@ -243,6 +355,8 @@ pub struct LockDiff {
     pub binding_removed: Vec<String>,
     /// Anchors whose symbol hashes changed and were acknowledged.
     pub reacked: Vec<Reack>,
+    /// File anchors, as `(doc ID, anchor)`, whose content changed and was acknowledged.
+    pub files_reacked: Vec<(String, String)>,
     pub anchors_added: Vec<(String, String)>,
     pub anchors_removed: Vec<(String, String)>,
 }
@@ -298,6 +412,19 @@ pub fn diff_locks(old: &Lock, new: &Lock) -> LockDiff {
         }
     }
 
+    for (key, record) in &new.files {
+        match old.files.get(key) {
+            None => diff.anchors_added.push(key.clone()),
+            Some(prev) if prev != record => diff.files_reacked.push(key.clone()),
+            Some(_) => {}
+        }
+    }
+    for key in old.files.keys() {
+        if !new.files.contains_key(key) {
+            diff.anchors_removed.push(key.clone());
+        }
+    }
+
     diff
 }
 
@@ -325,7 +452,21 @@ mod tests {
                 .iter()
                 .map(|b| ((b.doc.clone(), b.anchor.clone()), b.clone()))
                 .collect(),
+            files: BTreeMap::new(),
         }
+    }
+
+    fn with_file(mut lock: Lock, doc: &str, path: &str, content: &str) -> Lock {
+        let anchor = format!("file:{path}");
+        lock.files.insert(
+            (doc.to_string(), anchor.clone()),
+            FileRecord {
+                doc: doc.into(),
+                anchor,
+                content: content.into(),
+            },
+        );
+        lock
     }
 
     #[test]
@@ -356,12 +497,82 @@ mod tests {
         .unwrap();
         let lines: Vec<&str> = rendered.lines().collect();
         assert_eq!(lines.len(), 5);
-        assert_eq!(lines[0], r#"{"ply_lock":2}"#);
+        assert_eq!(lines[0], r#"{"ply_lock":3}"#);
         assert!(lines[1].contains(r#""doc":"inv/a""#));
         assert!(lines[2].contains(r#""doc":"inv/b""#));
         assert!(lines[3].contains(r#""bind":"inv/a""#));
         assert!(lines[4].contains(r#""bind":"spec/z""#));
         assert!(rendered.ends_with('\n'));
+    }
+
+    /// File records are new in version 3. A version 2 lock holds no file
+    /// records and every record in it means the same thing, so upgrading Ply
+    /// must not make an existing lock unreadable or report drift on it.
+    #[test]
+    fn file_records_round_trip_and_a_version_2_lock_still_loads() {
+        let original = with_file(
+            lock(&[("inv/a", "t1")], &[bind("inv/a", "sym:charge", "s", "b")]),
+            "inv/a",
+            "migrations/001.sql",
+            "c1",
+        );
+        let rendered = original.render().unwrap();
+        assert!(rendered
+            .lines()
+            .last()
+            .unwrap()
+            .contains(r#""content":"c1""#));
+        assert_eq!(parse_lock(&rendered).unwrap(), LockState::Loaded(original));
+
+        let v2 = "{\"ply_lock\":2}\n{\"doc\":\"inv/a\",\"text\":\"t1\"}\n{\"bind\":\"inv/a\",\"anchor\":\"sym:charge\",\"symbol\":\"billing::charge\",\"sig\":\"s\",\"body\":\"b\"}\n";
+        let expected = lock(&[("inv/a", "t1")], &[bind("inv/a", "sym:charge", "s", "b")]);
+        assert_eq!(parse_lock(v2).unwrap(), LockState::Loaded(expected));
+    }
+
+    /// Git rewrites line endings on checkout when `core.autocrlf` is set, so
+    /// the same commit must hash the same on Windows and Linux. Every other
+    /// byte counts: in Python and YAML, indentation is syntax.
+    #[test]
+    fn file_hash_reads_crlf_as_lf_and_nothing_else() {
+        let h = |s: &str| file_content_hash(s.as_bytes());
+        assert_eq!(h("a\r\nb\r\n"), h("a\nb\n"));
+        assert_ne!(h("a\rb"), h("a\nb"));
+        assert_ne!(h("if x:\n    y()\nz()\n"), h("if x:\n    y()\n    z()\n"));
+        assert_ne!(h("key: 1\n"), h("key: 1\n\n"));
+        assert_ne!(h("a"), h("b"));
+    }
+
+    /// An acknowledged change to a file's content must appear in the lock diff,
+    /// like any other acknowledged drift.
+    #[test]
+    fn diff_reports_acknowledged_file_changes() {
+        let base = lock(&[], &[]);
+        let old = with_file(
+            with_file(base.clone(), "adr/1", "Cargo.toml", "c1"),
+            "adr/1",
+            "gone.md",
+            "c",
+        );
+        let new = with_file(
+            with_file(base, "adr/1", "Cargo.toml", "c2"),
+            "adr/1",
+            "new.md",
+            "c",
+        );
+        let diff = diff_locks(&old, &new);
+        assert_eq!(
+            diff.files_reacked,
+            vec![("adr/1".to_string(), "file:Cargo.toml".to_string())]
+        );
+        assert_eq!(
+            diff.anchors_added,
+            vec![("adr/1".to_string(), "file:new.md".to_string())]
+        );
+        assert_eq!(
+            diff.anchors_removed,
+            vec![("adr/1".to_string(), "file:gone.md".to_string())]
+        );
+        assert!(diff_locks(&new, &new).is_empty());
     }
 
     /// Version 1 hashes came from a different extractor. Comparing against them

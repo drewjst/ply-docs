@@ -2,7 +2,7 @@
 //! difference. Nothing that `verify` cannot check is counted as verified.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Component, Path};
+use std::path::Path;
 
 use ply_ast::{Resolution, SymbolIndex};
 use serde::Serialize;
@@ -10,7 +10,8 @@ use serde::Serialize;
 use crate::config::PlyConfig;
 use crate::graph::KnowledgeGraph;
 use crate::lock::{
-    anchor_key, doc_text_hash, resolve_anchor, resolved_evidence, Lock, LockState, LOCK_PATH,
+    anchor_key, doc_text_hash, file_target, resolve_anchor, resolved_evidence, FileTarget, Lock,
+    LockState, LOCK_PATH,
 };
 use crate::model::{AnchorKind, Evidence};
 
@@ -90,6 +91,7 @@ pub fn verify(
     let broken = configured(&cfg.drift.broken_anchor);
     let sig_drift = configured(&cfg.drift.signature_drift);
     let body_drift = configured(&cfg.drift.body_drift);
+    let file_drift = configured(&cfg.drift.file_drift);
 
     // Every (doc, anchor) pair that a doc still declares, resolved or not.
     let mut declared: BTreeSet<(String, String)> = BTreeSet::new();
@@ -259,31 +261,89 @@ pub fn verify(
                     }
                 }
                 AnchorKind::File => {
-                    // A file anchor is a claim about this repository. A target
-                    // outside it resolves differently on every machine.
-                    let target = Path::new(&anchor.target);
-                    let outside = target.is_absolute()
-                        || target.components().any(|c| c == Component::ParentDir);
-                    if outside {
-                        emit(
+                    let Some(key) = anchor_key(anchor) else {
+                        continue;
+                    };
+                    let lock_key = (doc.id.clone(), key);
+                    declared.insert(lock_key.clone());
+                    match file_target(repo_root, &anchor.target) {
+                        FileTarget::Outside => emit(
                             &mut report,
                             broken,
                             "E_BROKEN_ANCHOR",
                             anchor.line,
                             format!("file `{}` is outside the repository", anchor.target),
                             Some("use a path relative to the repository root".to_string()),
-                        );
-                    } else if repo_root.join(target).exists() {
-                        report.verified_anchors += 1;
-                    } else {
-                        emit(
+                        ),
+                        FileTarget::Missing => emit(
                             &mut report,
                             broken,
                             "E_BROKEN_ANCHOR",
                             anchor.line,
                             format!("file `{}` does not exist", anchor.target),
                             None,
-                        );
+                        ),
+                        FileTarget::Unreadable(reason) => emit(
+                            &mut report,
+                            broken,
+                            "E_BROKEN_ANCHOR",
+                            anchor.line,
+                            format!("file `{}` could not be read: {reason}", anchor.target),
+                            None,
+                        ),
+                        FileTarget::Directory => {
+                            report.verified_anchors += 1;
+                            emit(
+                                &mut report,
+                                Some(Severity::Note),
+                                "N_DIRECTORY_NOT_HASHED",
+                                anchor.line,
+                                format!(
+                                    "`{}` names a directory: it is checked for existence, and changes inside it are not tracked",
+                                    anchor.raw
+                                ),
+                                Some("anchor the files or symbols that the doc depends on".to_string()),
+                            );
+                        }
+                        FileTarget::File(content) => {
+                            report.verified_anchors += 1;
+                            lockable += 1;
+                            if !have_lock {
+                                continue;
+                            }
+                            match locked.files.get(&lock_key) {
+                                None => emit(
+                                    &mut report,
+                                    Some(Severity::Warning),
+                                    "W_UNLOCKED_ANCHOR",
+                                    anchor.line,
+                                    format!(
+                                        "`{}` has no lock record, so drift on it is not tracked",
+                                        anchor.raw
+                                    ),
+                                    Some("run `ply ack` to record it".to_string()),
+                                ),
+                                Some(prev) if prev.content != content => {
+                                    code_drifted = true;
+                                    emit(
+                                        &mut report,
+                                        file_drift,
+                                        "W_FILE_DRIFT",
+                                        anchor.line,
+                                        format!(
+                                            "content of `{}` changed since it was acknowledged",
+                                            anchor.target
+                                        ),
+                                        Some(format!(
+                                            "review section {} of `{}`, then run `ply ack`",
+                                            anchor.section.as_deref().unwrap_or("(top)"),
+                                            doc.id
+                                        )),
+                                    );
+                                }
+                                Some(_) => {}
+                            }
+                        }
                     }
                 }
                 AnchorKind::Doc => {
@@ -371,7 +431,7 @@ pub fn verify(
 
     // Lock records that no doc declares any more. Removing an anchor or a
     // binding doc is a change to what the repo promises, so it is reported.
-    for (doc, anchor) in locked.binds.keys() {
+    for (doc, anchor) in locked.binds.keys().chain(locked.files.keys()) {
         if !declared.contains(&(doc.clone(), anchor.clone())) {
             report.diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
@@ -454,7 +514,11 @@ mod tests {
     }
 
     fn acked(docs: &[(&str, &str)], src: &str) -> LockState {
-        LockState::Loaded(build_lock(&graph(docs), &index(src)))
+        LockState::Loaded(build_lock(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &index(src),
+        ))
     }
 
     fn run(docs: &[(&str, &str)], src: &str, lock: &LockState) -> Report {
@@ -523,7 +587,7 @@ mod tests {
         let lock = match acked(DOCS, CODE) {
             LockState::Loaded(mut l) => {
                 // Keep the doc record current so that only the anchor is unlocked.
-                l.docs = build_lock(&graph(docs), &index(CODE)).docs;
+                l.docs = build_lock(Path::new("/nonexistent"), &graph(docs), &index(CODE)).docs;
                 LockState::Loaded(l)
             }
             other => other,
@@ -684,6 +748,60 @@ mod tests {
             .filter(|d| d.code == "E_BROKEN_ANCHOR" && d.message.contains("outside"))
             .count();
         assert_eq!(outside, 3);
+    }
+
+    /// A file anchor is the only drift signal for a language without a
+    /// grammar, so an edit to the file must be reported, and acknowledging it
+    /// must clear the report. Before v0.2.x, a file anchor checked only that the
+    /// file existed, and any edit to it passed.
+    #[test]
+    fn file_content_change_is_drift_until_acknowledged() {
+        let root = std::env::temp_dir().join(format!("ply-file-drift-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("migrations")).unwrap();
+        let sql = root.join("migrations/001_init.sql");
+        std::fs::write(&sql, "CREATE TABLE charges (key TEXT UNIQUE);\n").unwrap();
+        let doc = "---\nid: inv/m\nkind: invariant\n---\n# M\n\nKeys are unique: [[file:migrations/001_init.sql]].\n\nSchema lives in [[file:migrations]].\n";
+        let docs: &[(&str, &str)] = &[("docs/invariants/m.md", doc)];
+        let check = |lock: &LockState| {
+            verify(
+                &root,
+                &graph(docs),
+                &index(CODE),
+                lock,
+                &PlyConfig::default(),
+            )
+        };
+
+        let unlocked = check(&LockState::Loaded(Lock::default()));
+        let acked = LockState::Loaded(build_lock(&root, &graph(docs), &index(CODE)));
+        let clean = check(&acked);
+        std::fs::write(&sql, "CREATE TABLE charges (key TEXT);\n").unwrap();
+        let drifted = check(&acked);
+        let reacked_lock = LockState::Loaded(build_lock(&root, &graph(docs), &index(CODE)));
+        let reacked = check(&reacked_lock);
+        // The same content checked out with CRLF line endings is not drift.
+        std::fs::write(&sql, "CREATE TABLE charges (key TEXT);\r\n").unwrap();
+        let crlf = check(&reacked_lock);
+        std::fs::remove_file(&sql).unwrap();
+        let deleted = check(&acked);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(
+            unlocked.has("W_UNLOCKED_ANCHOR"),
+            "{:?}",
+            unlocked.diagnostics
+        );
+        // The directory anchor is verified but untracked, and says so.
+        assert!(clean.has("N_DIRECTORY_NOT_HASHED"));
+        assert!(clean.passes(true), "{:?}", clean.diagnostics);
+        assert_eq!(clean.verified_anchors, 2);
+        assert!(drifted.has("W_FILE_DRIFT"));
+        assert!(!drifted.passes(true));
+        assert!(crlf.passes(true), "{:?}", crlf.diagnostics);
+        assert!(reacked.passes(true), "{:?}", reacked.diagnostics);
+        assert!(deleted.has("E_BROKEN_ANCHOR"));
+        // The lock record of a deleted file is not stale: the doc still declares it.
+        assert!(!deleted.has("W_STALE_LOCK_ENTRY"));
     }
 
     /// A citation that matches two tests names neither, so it backs nothing.
