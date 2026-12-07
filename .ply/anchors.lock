@@ -73,5 +73,13 @@
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_precedence_and_statement_boundaries_are_not_formatting","symbol":"ply_ast::lang::typescript::tests::typescript_precedence_and_statement_boundaries_are_not_formatting","sig":"995b369323918faf","body":"993693492d0a3867"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_skipping_a_test_is_a_signature_change","symbol":"ply_ast::lang::typescript::tests::typescript_skipping_a_test_is_a_signature_change","sig":"d17b18e291fb5a81","body":"263691c22a8604e7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_test_anchors_resolve_only_to_tests","symbol":"ply_ast::lang::typescript::tests::typescript_test_anchors_resolve_only_to_tests","sig":"6688d284d5a179a3","body":"a97d1ce325e89827"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:KnowledgeGraph::compile_context","symbol":"ply_core::graph::KnowledgeGraph::compile_context","sig":"3cab63a8bfd72944","body":"51fe4dc72952563c"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:SymbolIndex::resolve","symbol":"ply_ast::SymbolIndex::resolve","sig":"a6e23fba205784e9","body":"87ec9c46544fc993"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:advertised_tools","symbol":"ply_mcp::advertised_tools","sig":"c7826972120c829d","body":"922c293bb9bf893d"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"e9082a4c78db0bba"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:strip_inline_code_spans","symbol":"ply_core::parser::strip_inline_code_spans","sig":"803a98a8a13cffb3","body":"c1f849967db03c6c"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"10900cb775e6ea28"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:binding_authority_is_declared_never_inferred","symbol":"ply_core::parser::tests::binding_authority_is_declared_never_inferred","sig":"7debac91a88f7c6f","body":"1132fb8c3c5fb05f"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"f15819725c8458bf"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
