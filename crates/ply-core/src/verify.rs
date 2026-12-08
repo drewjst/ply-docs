@@ -289,7 +289,10 @@ pub fn verify(
                             anchor.line,
                             Some(key.clone()),
                             format!("file `{}` is outside the repository", anchor.target),
-                            Some("use a path relative to the repository root".to_string()),
+                            Some(
+                                "use a path relative to the repository root, with no `..` and no symbolic link that leads out of the repository"
+                                    .to_string(),
+                            ),
                         ),
                         FileTarget::Missing => emit(
                             &mut report,
@@ -405,7 +408,7 @@ pub fn verify(
         }
         report
             .binding_docs
-            .insert(doc.id.clone(), resolved_evidence(doc, syms));
+            .insert(doc.id.clone(), resolved_evidence(repo_root, doc, syms));
         lockable += 1;
         if !have_lock {
             continue;
@@ -779,6 +782,93 @@ mod tests {
             .filter(|d| d.code == "E_BROKEN_ANCHOR" && d.message.contains("outside"))
             .count();
         assert_eq!(outside, 3);
+    }
+
+    /// The evidence tier tells a reviewer and an agent how far to trust a
+    /// binding doc. A doc whose only citation is a file that was deleted, or a
+    /// path outside the repository, is backed by its prose alone, and labeling
+    /// it `anchored` would claim a check that no longer happens.
+    #[test]
+    fn file_anchors_count_as_evidence_only_when_the_file_exists() {
+        let root = std::env::temp_dir().join(format!("ply-file-evidence-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("migrations")).unwrap();
+        std::fs::write(
+            root.join("migrations/001_init.sql"),
+            "CREATE TABLE t (k TEXT);\n",
+        )
+        .unwrap();
+        let cites = |id: &str, target: &str| {
+            format!("---\nid: {id}\nkind: invariant\n---\n# {id}\n\nSee [[file:{target}]].\n")
+        };
+        let file = cites("inv/file", "migrations/001_init.sql");
+        let dir = cites("inv/dir", "migrations");
+        let deleted = cites("inv/deleted", "migrations/002_gone.sql");
+        let outside = cites("inv/outside", "../ply-file-evidence-elsewhere.sql");
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/file.md", &file),
+            ("docs/invariants/dir.md", &dir),
+            ("docs/invariants/deleted.md", &deleted),
+            ("docs/invariants/outside.md", &outside),
+        ];
+        let report = verify(
+            &root,
+            &graph(docs),
+            &index(CODE),
+            &LockState::Missing,
+            &PlyConfig::default(),
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.binding_docs["inv/file"], Evidence::Anchored);
+        assert_eq!(report.binding_docs["inv/dir"], Evidence::Anchored);
+        assert_eq!(report.binding_docs["inv/deleted"], Evidence::Prose);
+        assert_eq!(report.binding_docs["inv/outside"], Evidence::Prose);
+    }
+
+    /// A symbolic link inside the repository that points out of it would make
+    /// the anchor verify against, and `ply ack` commit a hash of, a file that
+    /// the commit does not contain. That file differs from machine to machine,
+    /// and no reviewer of the commit can see it. A link that stays inside the
+    /// repository resolves to content in the same commit, so it still verifies,
+    /// even when the repository root itself sits under a link, as the
+    /// temporary directory does on macOS.
+    #[cfg(unix)]
+    #[test]
+    fn file_anchors_through_symlinks_must_stay_in_the_repository() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("ply-symlink-{}", std::process::id()));
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "not in the commit\n").unwrap();
+        std::fs::write(repo.join("real.txt"), "in the commit\n").unwrap();
+        symlink("../outside/secret.txt", repo.join("escape.txt")).unwrap();
+        symlink(&outside, repo.join("vendor")).unwrap();
+        symlink("real.txt", repo.join("alias.txt")).unwrap();
+        let doc = "---\nid: inv/l\nkind: invariant\n---\n# L\n\n[[file:escape.txt]] [[file:vendor/secret.txt]] [[file:alias.txt]]\n";
+        let docs: &[(&str, &str)] = &[("docs/invariants/l.md", doc)];
+        let report = verify(
+            &repo,
+            &graph(docs),
+            &index(CODE),
+            &LockState::Missing,
+            &PlyConfig::default(),
+        );
+        let lock = build_lock(&repo, &graph(docs), &index(CODE));
+        std::fs::remove_dir_all(&base).unwrap();
+
+        let outside_errors: Vec<&str> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E_BROKEN_ANCHOR" && d.message.contains("outside the repository"))
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(outside_errors.len(), 2, "{:?}", report.diagnostics);
+        assert_eq!(report.verified_anchors, 1, "{:?}", report.diagnostics);
+        let locked: Vec<&str> = lock.files.keys().map(|(_, a)| a.as_str()).collect();
+        assert_eq!(locked, vec!["file:alias.txt"]);
     }
 
     /// A file anchor is the only drift signal for a language without a
