@@ -1,7 +1,7 @@
 # Ply (`ply-docs`)
 
-> **Stop AI agents and refactors from breaking rules buried in stale docs.**  
-> Plain Markdown in git, linked to real symbols, files, and tests in your codebase. Agents load only the rules for the files they edit—and CI catches stale docs and posts PR drift reports before bad code merges.
+> **When a pull request changes code that your docs describe, Ply shows the reviewer which docs.**  
+> Plain Markdown in git, linked to real symbols, files, and tests in your codebase. A GitHub Action posts the report on each pull request, and `ply diff --json` pairs each doc section with the code diff. Agents that `AGENTS.md` tells to run `ply context` get the docs for the files they edit.
 
 **Interactive Walkthrough:** https://drewjst.github.io/ply-docs/
 
@@ -14,11 +14,11 @@ When humans and AI coding agents move fast, two things break quietly:
 1. **Agents miss critical rules (or choke on doc bloat):** Dumping 30 Markdown files into an agent prompt wastes tokens and feeds it obsolete RFCs. Skipping docs means the agent silently violates an invariant buried in `docs/`.
 2. **Docs silently lie after refactors:** Rename a function, drop a parameter, or alter retry logic—tests pass on mocks, the PR merges, and the doc explaining how the system works is now wrong.
 
-**Ply** fixes both without forcing a wiki migration, a proprietary file format, or any runtime library in your app:
+**Ply** addresses both without forcing a wiki migration, a proprietary file format, or any runtime library in your app:
 
 - **Link rules in plain `.md`:** Reference functions (`[[sym:BillingService::charge]]`), files (`[[file:...]]`), and tests (`[[test:...]]`) right inside normal Markdown.
-- **Give agents surgical context:** `ply context --for crates/ply-core/src/config.rs` compiles *only* active invariants, specs, and ADRs touching that file—automatically pruning superseded docs and scratchpads (**360 tokens vs. 22,188** on this repo).
-- **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, Python, Go) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` posts a crisp drift summary on pull requests.
+- **Give agents surgical context:** `ply context --for crates/ply-core/src/config.rs` compiles the active specs and ADRs anchored to that file, plus every active invariant and contract—automatically pruning superseded docs and scratchpads.
+- **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, Python, Go) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` prints a crisp drift summary that [`ply-report.yml`](./.github/workflows/ply-report.yml) posts on pull requests.
 
 ---
 
@@ -29,9 +29,9 @@ ply-docs/
 ├── crates/
 │   ├── ply-core/         # Epistemic Markdown parser, [[anchor]] extractor, lock ledger, verifier, context compiler
 │   ├── ply-ast/          # Tree-sitter symbol index (Rust, TypeScript, Python, Go) & dual sig_hash / body_hash drift fingerprints
-│   ├── ply-federation/   # ply-manifest.json export, ply.lock pinning, --can-i-deploy
-│   ├── ply-mcp/          # Model Context Protocol server for AI coding agents
-│   ├── ply-lsp/          # Bidirectional IDE hover cards, goto-definition & drift diagnostics
+│   ├── ply-federation/   # ply-manifest.json export (ply.lock pinning and --can-i-deploy are v0.5)
+│   ├── ply-mcp/          # MCP tool manifest that `ply mcp` prints (the stdio server is not built)
+│   ├── ply-lsp/          # Hover-card data for a symbol, used by `ply hover` (the editor server is v0.4)
 │   └── ply-cli/          # `ply-docs` package shipping the `ply` binary (init, check, ack, diff, context, graph, manifest, hover, mcp)
 ├── docs/                 # Dogfooded invariants, ADRs, specs & full ARCHITECTURE.md
 ├── web/landing/          # Interactive HTML concept showcase (deployed to GitHub Pages)
@@ -39,7 +39,7 @@ ply-docs/
 └── AGENTS.md             # Dogfooded instructions pointing agents at Ply
 ```
 
-Read the full technical design in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), or open [web/landing/index.html](./web/landing/index.html) in a browser for an interactive walkthrough (live Code ↔ Doc drift simulator, multi-audience lenses, and distributed contract blast-radius visualizer).
+Read the full technical design in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), or open [web/landing/index.html](./web/landing/index.html) in a browser for an interactive walkthrough (scripted Code ↔ Doc drift walkthrough, multi-audience lenses, and a concept preview of cross-repo blast radius).
 
 ---
 
@@ -58,7 +58,7 @@ cargo run -p ply-docs -- diff main --format markdown
 # 4. Inspect the repository knowledge graph
 cargo run -p ply-docs -- graph
 
-# 5. Preview bidirectional LSP hover docs for any symbol
+# 5. List the docs bound to a symbol (hover-card data for the future editor server)
 cargo run -p ply-docs -- hover KnowledgeGraph::compile_context
 
 # 6. Emit exported cross-repo contracts (ply-manifest.json)
