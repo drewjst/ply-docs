@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ply (ply-docs) — Keep Docs Accurate &amp; Give AI Agents the Exact Rules</title>
-  <meta name="description" content="Link plain Markdown docs to real functions in your codebase. AI agents load only the rules for the files they edit, and CI catches stale docs in 20ms.">
+  <title>Ply (ply-docs) — Show Reviewers the Docs a Pull Request Touches</title>
+  <meta name="description" content="Link plain Markdown docs to real functions in your codebase. When a pull request changes code that your docs describe, Ply shows the reviewer which docs.">
   <meta name="color-scheme" content="light dark">
   <script>
     try {
@@ -1206,14 +1206,14 @@
               <span class="sec-kicker-num">PLAIN MARKDOWN IN GIT</span>
               <span>SINGLE RUST BINARY · ZERO LOCK-IN</span>
             </div>
-            <h1>Stop AI agents and refactors from breaking rules <span class="grad-text">buried in stale docs.</span></h1>
+            <h1>When code changes, show reviewers <span class="grad-text">the docs that describe it.</span></h1>
             <p class="lead">
               <strong>Ply</strong> links your existing Markdown docs to real functions, files, and tests in your codebase.
-              Coding agents automatically load <em>only</em> the active rules for the files they edit—and CI catches stale docs and posts PR drift reports before bad code merges.
+              When a pull request changes code that your docs describe, Ply shows the reviewer which docs and where, and <code>ply diff --json</code> pairs each doc section with the code diff. Agents that your <code>AGENTS.md</code> tells to run <code>ply context</code> get the docs for the files they edit.
             </p>
             <div class="hero-actions">
               <a href="#setup" class="btn-primary">Add to a Repo in 2 Minutes →</a>
-              <a href="#demo" class="btn-secondary">Watch It Catch a Bug</a>
+              <a href="#demo" class="btn-secondary">Walk Through a PR</a>
               <a href="https://github.com/drewjst/ply-docs" class="btn-secondary" target="_blank" rel="noopener">View Source</a>
             </div>
           </div>
@@ -1229,8 +1229,8 @@
                 <div class="proof-lbl">Anchors verified across 468 symbols (~230ms)</div>
               </div>
               <div class="proof-cell">
-                <div class="proof-val" style="color: var(--violet);">−98.4%</div>
-                <div class="proof-lbl">Agent tokens (360 vs. 22,188)</div>
+                <div class="proof-val" style="color: var(--violet);">2 / 2</div>
+                <div class="proof-lbl">Binding docs backed by a <code>[[test:...]]</code> anchor</div>
               </div>
               <div class="proof-cell">
                 <div class="proof-val" style="color: var(--signal);">0 deps</div>
@@ -1251,15 +1251,15 @@
 
           <div class="step-card">
             <div class="step-num">STEP 02 · FEED YOUR AGENT</div>
-            <h3>Surgical context, zero bloat</h3>
-            <p>Before editing a file, your agent runs one command and receives <em>only</em> the active invariants &amp; ADRs tied to that file—with dead RFCs stripped out.</p>
+            <h3>Surgical context, dead docs pruned</h3>
+            <p>When <code>AGENTS.md</code> tells it to, your agent runs one command before editing a file and receives the docs anchored to that file, plus every active invariant and contract—with superseded docs pruned.</p>
             <div class="step-snippet">$ ply context --for src/billing/charge.rs</div>
           </div>
 
           <div class="step-card">
             <div class="step-num">STEP 03 · CATCH DRIFT IN CI</div>
             <h3>Unit tests for your engineering docs</h3>
-            <p>When a PR renames a function, changes its signature, or alters its logic, Ply flags the exact doc section before merge—so docs never quietly rot.</p>
+            <p>When a PR renames an anchored function, changes its signature, or alters its logic, Ply names the doc section that cites it—so a reviewer checks the prose before merge.</p>
             <div class="step-snippet">$ ply check --strict</div>
           </div>
         </div>
@@ -1290,7 +1290,7 @@
               <button type="button" class="sim-btn" data-sim="without" aria-pressed="true">01 Without Ply</button>
               <button type="button" class="sim-btn" data-sim="context" aria-pressed="false">02 Agent Asks Ply</button>
               <button type="button" class="sim-btn" data-sim="body" aria-pressed="false">03 Logic Edit (Warn)</button>
-              <button type="button" class="sim-btn" data-sim="sig" aria-pressed="false">04 Param Dropped (Block)</button>
+              <button type="button" class="sim-btn" data-sim="sig" aria-pressed="false">04 Param Dropped (Error)</button>
               <button type="button" class="sim-btn" data-sim="rename" aria-pressed="false">05 Function Renamed</button>
             </div>
           </div>
@@ -1352,33 +1352,35 @@
                 <div class="split-grid">
                   <div>
                     <span class="status-pill status-ok" style="margin-bottom: 12px;">Works Today</span>
-                    <h3>Stop pasting 10 docs into prompts—or fixing avoidable agent bugs.</h3>
+                    <h3>Stop pasting 10 docs into prompts.</h3>
                     <p style="color: var(--text-muted); margin-top: 6px;">
-                      Coding agents fail when critical rules sit buried next to old RFCs and scratch notes. Add 4 lines to <code>AGENTS.md</code> and your agent pulls the exact rules for whichever file it's about to touch.
+                      Critical rules sit buried next to old RFCs and scratch notes. Add 3 lines to <code>AGENTS.md</code> and your agent runs <code>ply context</code> for whichever file it's about to touch.
                     </p>
                     <ul class="benefit-list">
                       <li><span class="check-dot">✓</span><span><strong>Works with any agent today:</strong> Claude Code, Cursor, Codex, or Antigravity can call <code>ply context --for &lt;file&gt;</code> right from the shell.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Auto-prunes dead decisions:</strong> Docs marked <code>status: superseded</code> or <code>deprecated</code> are stripped out automatically so agents never follow old ADRs.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Explicit guardrails &amp; evidence tiers:</strong> Invariants emit <code>editable_by_agent: false</code> and report whether each rule is backed by a real <code>[[test:...]]</code>.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Auto-prunes dead decisions:</strong> Docs marked <code>status: superseded</code> or <code>deprecated</code> are stripped out automatically, so they never reach the bundle.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Authority labels &amp; evidence tiers:</strong> Invariant slices are marked <code>editable_by_agent: false</code> and report whether each rule is backed by a real <code>[[test:...]]</code>. Ply doesn't enforce the label: it records every edit to a binding doc and every acknowledgment in <code>.ply/anchors.lock</code>, so branch protection or code owners can gate them.</span></li>
                     </ul>
                     <div class="contrast-strip">
-                      <div class="contrast-box"><strong>Before</strong>22,000+ tokens of mixed docs in context—or agent misses the rule completely.</div>
-                      <div class="contrast-box after"><strong>With Ply</strong>360 tokens of exact, test-backed rules for the file being edited.</div>
+                      <div class="contrast-box"><strong>Before</strong>Paste every doc into context—or hope the agent finds the rule.</div>
+                      <div class="contrast-box after"><strong>With Ply</strong>The docs anchored to the file being edited, plus every binding rule, each labeled with its authority and evidence.</div>
                     </div>
                   </div>
                   <div class="visual-frame">
                     <div class="mono" style="font-size: 11px; color: var(--text-muted);">REAL OUTPUT FROM THIS REPO · ply context</div>
                     <pre class="code-box code-rounded" style="font-size: 11.6px; padding: 14px;"><span class="t-dim">$</span> <span class="t-sig">ply</span> context --for crates/ply-core/src/config.rs
 
-<span class="tok-f"># Ply Context Bundle (360 / 6000 tok · naive: 22188 tok)</span>
+<span class="tok-f"># Ply Context Bundle (360 / 6000 tokens · pruned: 0)</span>
 
-<span class="tok-o">## [INVARIANT] Zero Ceremony &amp; Plain-Markdown</span>
+<span class="tok-o">## [INVARIANT] Zero Ceremony &amp; Plain-Markdown …</span>
 <span class="tok-c">- Authority: Binding | Agent Editable: false | Evidence: Tested</span>
 <span class="tok-c">- Why: anchors `PlyConfig::load_or_default`,</span>
-<span class="tok-c">       `loads_defaults_when_ply_toml_is_absent`</span>
+<span class="tok-c">       anchors `loads_defaults_when_ply_toml_is_absent`</span>
 
-1. [[sym:PlyConfig::load_or_default]] succeeds without ply.toml.
-2. Plain .md files without frontmatter parse without error.</pre>
+1. [[sym:PlyConfig::load_or_default]] must succeed with
+   sensible defaults even when `ply.toml` does not exist.
+2. [[sym:parse_document]] must parse standard CommonMark/GFM
+   files that have no YAML frontmatter …</pre>
                   </div>
                 </div>
               </div>
@@ -1390,18 +1392,18 @@
                 <div class="split-grid">
                   <div>
                     <span class="status-pill status-ok" style="margin-bottom: 12px;">Works Today</span>
-                    <h3>Catch stale docs inside the PR that broke them—not during an outage.</h3>
+                    <h3>Review affected docs inside the PR that changed their code—not during an outage.</h3>
                     <p style="color: var(--text-muted); margin-top: 6px;">
-                      Nobody remembers to check <code>docs/</code> during a fast refactor. Ply tracks each anchored symbol's signature and formatter-stable AST body hash in <code>.ply/anchors.lock</code>—and posts a Markdown PR drift report via <code>ply diff</code>.
+                      Nobody remembers to check <code>docs/</code> during a fast refactor. Ply tracks each anchored symbol's signature hash and normalized body hash in <code>.ply/anchors.lock</code>—and posts a Markdown PR drift report via <code>ply diff</code>.
                     </p>
                     <ul class="benefit-list">
-                      <li><span class="check-dot">✓</span><span><strong>Formatter-stable Tree-sitter AST:</strong> Prettier, <code>rustfmt</code>, <code>gofmt -s</code>, comments, and line shifts never trigger false drift alarms.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Formatter-aware Tree-sitter hashes:</strong> Whitespace, comments, trailing commas, and line shifts don't change a hash. A formatter change that adds or removes other tokens, such as the braces of a Rust match arm, does.</span></li>
                       <li><span class="check-dot">✓</span><span><strong>PR Review Reports out of the box:</strong> <code>ply diff main --format markdown</code> summarizes unacknowledged drift and binding doc changes directly on pull requests.</span></li>
                       <li><span class="check-dot">✓</span><span><strong>Polyglot adapters + universal file hashes:</strong> Tree-sitter symbol &amp; test anchors for Rust, TypeScript, Python, and Go, plus <code>[[file:...]]</code> content hashes in any language.</span></li>
                     </ul>
                     <div class="contrast-strip">
                       <div class="contrast-box"><strong>Before</strong>Docs silently rot after every refactor; new hires stop trusting <code>docs/</code>.</div>
-                      <div class="contrast-box after"><strong>With Ply</strong>Fast CI gate + PR diff report flag exact stale sections while context is fresh.</div>
+                      <div class="contrast-box after"><strong>With Ply</strong>Fast CI gate + PR diff report name the doc sections whose code changed, while context is fresh.</div>
                     </div>
                   </div>
                   <div class="visual-frame">
@@ -1409,11 +1411,14 @@
                     <pre class="code-box code-rounded" style="font-size: 11.6px; padding: 14px;"><span class="t-dim">$</span> <span class="t-sig">ply</span> check
 <span class="t-ok">ply check:</span> 10 docs, 18 source files (468 symbols),
 130 anchors verified, 0 not checkable, in <strong>234ms</strong>
-binding docs: 2 (2 backed by a test, 0 prose only)
+[0 errors, 0 warnings]
+binding docs: 2 (2 backed by a test,
+0 anchored to code only, 0 prose only)
 
-<span class="t-dim">$</span> <span class="t-sig">ply</span> diff main --format markdown
-Ply (`main`): <strong>0 unacknowledged</strong>, 35 acknowledgments,
-0 binding added, 0 binding removed.</pre>
+<span class="t-dim">$</span> <span class="t-sig">ply</span> diff ab476fe --format markdown
+Ply (`ab476fe`): <strong>0 unacknowledged</strong>,
+35 acknowledgments (9 drift), 0 binding added,
+0 binding removed.</pre>
                   </div>
                 </div>
               </div>
@@ -1427,7 +1432,7 @@ Ply (`main`): <strong>0 unacknowledged</strong>, 35 acknowledgments,
                     <span class="status-pill status-violet" style="margin-bottom: 12px;">Manifest in v0.1 · Full Federation v0.5</span>
                     <h3>Contract-test cross-service assumptions without a monorepo.</h3>
                     <p style="color: var(--text-muted); margin-top: 6px;">
-                      Hardcoded GitHub URLs between microservices break silently. Ply already exports signed contract manifests via <code>ply manifest</code>; upcoming <code>ply.lock</code> pinning and <code>--can-i-deploy</code> will surface downstream blast radius before breaking another team.
+                      Hardcoded GitHub URLs between microservices break silently. Ply already exports contract manifests with content hashes via <code>ply manifest</code>; upcoming <code>ply.lock</code> pinning and <code>--can-i-deploy</code> will surface downstream blast radius before breaking another team.
                     </p>
                     <ul class="benefit-list">
                       <li><span class="check-dot">✓</span><span><strong>Available today:</strong> Mark docs <code>export: true</code> and emit <code>ply-manifest.json</code> with content hashes &amp; anchors.</span></li>
@@ -1494,7 +1499,7 @@ Ply (`main`): <strong>0 unacknowledged</strong>, 35 acknowledgments,
           </div>
           <h2>Drop Ply into one repository today.</h2>
           <p class="lead">
-            Don't rewrite your docs. Anchor your top 2 or 3 "never break this" rules, add 4 lines to <code>AGENTS.md</code>, and let CI protect them from drift.
+            Don't rewrite your docs. Anchor your top 2 or 3 "never break this" rules, add 3 lines to <code>AGENTS.md</code>, and let CI report on every pull request that changes their code.
           </p>
         </div>
 
@@ -1548,10 +1553,10 @@ authority: binding
           <div class="setup-card">
             <div class="setup-card-head">
               <span class="step-num">03 // WIRE AGENTS &amp; CI</span>
-              <span class="status-pill status-signal">6 Lines</span>
+              <span class="status-pill status-signal">AGENTS.md + CI</span>
             </div>
-            <h3>Protect every future PR</h3>
-            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Paste 4 lines into <code>AGENTS.md</code> and run <code>ply check --strict</code> in GitHub Actions.</p>
+            <h3>Report on every future PR</h3>
+            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Paste 3 lines into <code>AGENTS.md</code>. In GitHub Actions, add a pull request workflow like this repo's <a href="https://github.com/drewjst/ply-docs/blob/main/.github/workflows/ply-report.yml" target="_blank" rel="noopener"><code>ply-report.yml</code></a>, and run <code>ply check --strict</code>.</p>
             <div class="code-wrap">
               <pre class="code-box code-rounded" style="font-size: 11.4px; padding: 14px;"><span class="tok-c"># AGENTS.md</span>
 - Before editing code, run:
@@ -1559,7 +1564,12 @@ authority: binding
 - Do not weaken `kind: invariant`
   docs without human approval.
 - Before finishing, run:
-  `ply check --strict`</pre>
+  `ply check --strict`
+
+<span class="tok-c"># .github/workflows/ply-report.yml</span>
+<span class="tok-c"># on: pull_request; posts one PR comment</span>
+ply diff "origin/$BASE_REF" \
+  --format markdown</pre>
               <button type="button" class="copy-mini" data-copy="- Before editing code, run `ply context --for <files>`
 - Do not weaken `kind: invariant` docs without human approval.
 - Before finishing, run `ply check --strict`">Copy</button>
@@ -1572,7 +1582,7 @@ authority: binding
           <details>
             <summary>What happens if my team decides to stop using Ply?</summary>
             <div class="faq-body">
-              <p>Delete <code>ply.toml</code> and <code>.ply/</code>. That's it. Every doc stays standard GitHub-flavored Markdown in git, and Ply is never imported as a library in your application code.</p>
+              <p>Delete <code>ply.toml</code>, <code>.ply/</code>, and the Ply lines in <code>AGENTS.md</code> and CI. That's it. Every doc stays standard GitHub-flavored Markdown in git, and Ply is never imported as a library in your application code.</p>
             </div>
           </details>
 
@@ -1586,14 +1596,14 @@ authority: binding
           <details>
             <summary>How does Ply avoid noisy false alarms when I reformat code or add comments?</summary>
             <div class="faq-body">
-              <p>For each anchored symbol, <code>.ply/anchors.lock</code> tracks two separate SHA-256 digests: a <strong>signature hash</strong> (<code>sig_hash</code>) for public types/parameters and a normalized <strong>body hash</strong> (<code>body_hash</code>) that ignores whitespace and comments. Signature changes or missing symbols fail CI; logic edits emit a gentle warning until you verify the prose and run <code>ply ack</code>.</p>
+              <p>For each anchored symbol, <code>.ply/anchors.lock</code> tracks two separate SHA-256 digests: a <strong>signature hash</strong> (<code>sig_hash</code>) for the declaration and a normalized <strong>body hash</strong> (<code>body_hash</code>) that ignores whitespace, comments, and trailing commas. A formatter change that adds or removes other tokens, such as the braces of a Rust match arm, changes a hash. Signature changes or missing symbols fail CI; logic edits emit a warning until you verify the prose and run <code>ply ack</code>. Under <code>--strict</code>, which the setup above uses, warnings fail the check too.</p>
             </div>
           </details>
 
           <details>
             <summary>What document kinds and agent authority rules does Ply support?</summary>
             <div class="faq-body">
-              <p>Optional <code>kind</code> frontmatter tells Ply how to rank, prune, and guard docs when compiling agent context:</p>
+              <p>Optional <code>kind</code> frontmatter tells Ply how to rank, prune, and label docs when compiling agent context:</p>
               <div class="table-wrap">
                 <table>
                   <thead>
@@ -1609,7 +1619,7 @@ authority: binding
                       <td class="mono"><strong>invariant</strong></td>
                       <td><span class="status-pill status-err">Binding</span></td>
                       <td><code>editable_by_agent: false</code></td>
-                      <td>Always included for touched symbols</td>
+                      <td>Always included</td>
                     </tr>
                     <tr>
                       <td class="mono"><strong>contract</strong></td>
@@ -1671,7 +1681,7 @@ authority: binding
             <div class="road-item">
               <div>
                 <strong class="mono">ply diff main --format markdown</strong>
-                <span>Pull-request review reports &amp; GitHub Action summarizing unacknowledged drift, acknowledged changes, and paired prose/code evidence.</span>
+                <span>Pull-request review reports &amp; GitHub Action summarizing unacknowledged drift and acknowledged changes, plus paired prose/code evidence in <code>--json</code>.</span>
               </div>
             </div>
             <div class="road-item">
@@ -1690,7 +1700,7 @@ authority: binding
             <div class="road-item">
               <div>
                 <strong>v0.3 · Scoped <code>ply ack</code> &amp; Stdio <code>ply mcp</code> Server</strong>
-                <span>Scoped <code>ply ack &lt;doc-id&gt;</code>, drift severity by authority, and native stdio MCP server for coding agents backed by context-eval benchmarks.</span>
+                <span>Scoped <code>ply ack &lt;doc-id&gt;</code>, an ADR on drift severity by authority, and a stdio MCP server for coding agents. The server waits for the agent context eval pilot, which hasn't run.</span>
               </div>
             </div>
             <div class="road-item">
@@ -1865,12 +1875,12 @@ dispatching to Stripe.
         },
         context: {
           pillClass: 'status-ok',
-          pillText: 'Prevented Upfront · 266 Tokens',
-          story: '<strong>With Ply (Before Coding):</strong> Per <code>AGENTS.md</code>, the agent runs <code>ply context --for src/billing/charge.rs</code> first. It gets only the binding invariant (266 tokens vs. 6,024 naive repo doc tokens) and preserves the idempotency key.',
+          pillText: 'Context Before Coding · 34 Tokens',
+          story: '<strong>With Ply (Before Coding):</strong> Per <code>AGENTS.md</code>, the agent runs <code>ply context --for src/billing/charge.rs</code> first. It receives the binding invariant anchored to <code>charge()</code>, marked <code>editable_by_agent: false</code>. Ply doesn\'t check what the agent does next; the next steps show what Ply reports if the code changes anyway.',
           docMeta: 'kind: invariant · authority: binding',
           hash: 'sig:77ae10 · body:9b41c2',
           cmd: '<span class="t-dim">$</span> <span class="t-sig">ply</span> context --for src/billing/charge.rs --budget 4000',
-          outcome: '95.6% fewer tokens · 6 dead ADRs pruned',
+          outcome: '1 binding invariant · editable_by_agent: false',
           doc: `<span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
 <span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>
@@ -1890,20 +1900,20 @@ Calls to <span class="tok-a">[[sym:BillingService::charge]]</span> MUST persist 
     self.store.reserve(&amp;idempotency_key, Duration::hours(24)).<span class="tok-k">await</span>?;
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
-          term: `<span class="t-vio"># Ply Context Bundle (266 / 4000 tokens · naive repo docs: 6024 · pruned: 6)</span>
-<span class="t-sig">## [INVARIANT] Idempotent Billing Mutations</span> (editable_by_agent: false)
-   Why: anchors symbol \`BillingService::charge\`
-   Rule: MUST persist \`Idempotency-Key\` for 24h before calling Stripe.
-<span class="t-ok">✓</span> Agent has exact constraints before writing a single line of code.`
+          term: `<span class="t-vio"># Ply Context Bundle (34 / 4000 tokens · pruned: 0)</span>
+<span class="t-sig">## [INVARIANT] Idempotent Billing Mutations</span> (\`docs/invariants/idempotent-writes.md\`)
+- Authority: Binding | Agent Editable: false | Evidence: Anchored | Why: anchors \`BillingService::charge\`
+Calls to [[sym:BillingService::charge]] MUST persist an
+\`Idempotency-Key\` for 24h before calling Stripe.`
         },
         body: {
           pillClass: 'status-warn',
           pillText: 'Soft Drift · Verify Prose',
-          story: '<strong>Logic Edit Caught:</strong> Suppose someone lowers the TTL from <code>24h</code> to <code>1h</code> without changing the function signature. Ply sees the normalized <code>body_hash</code> changed and warns the PR author to verify the doc.',
+          story: '<strong>Logic Edit Reported:</strong> Suppose someone lowers the TTL from <code>24h</code> to <code>1h</code> without changing the function signature. Ply sees the normalized <code>body_hash</code> changed and names the doc section to review. Under <code>--strict</code>, the warning fails the check.',
           docMeta: 'kind: invariant · 1 section flagged',
           hash: 'sig:77ae10 · body:f318e9 (Δ)',
           cmd: '<span class="t-dim">$</span> <span class="t-sig">ply</span> check',
-          outcome: '1 warning · 21ms',
+          outcome: '1 warning · exit 0 (exit 1 with --strict)',
           doc: `<span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
 <span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>
@@ -1921,19 +1931,18 @@ MUST persist an <code>Idempotency-Key</code> for <strong>24h</strong> before cal
 <span class="diff-add">+   self.store.reserve(&amp;idempotency_key, Duration::hours(1)).await?;</span>
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
-          term: `<span class="t-warn">warning[W_BODY_DRIFT]</span>: implementation of \`BillingService::charge\` changed
+          term: `<span class="t-warn">warning[W_BODY_DRIFT]</span>: implementation of \`BillingService::charge\` changed since it was acknowledged
   <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:7
-  <span class="t-dim">  |</span> body_hash 9b41c2 -&gt; f318e9 (sig_hash unchanged)
-  <span class="t-ok">help</span>: Verify the 24h rule still holds, update the doc if needed, then run \`ply ack\`.`
+  <span class="t-ok">help</span>: review section # Idempotent Billing Mutations of \`inv/idempotent-writes\`, then run \`ply ack\``
         },
         sig: {
           pillClass: 'status-err',
-          pillText: 'CI Blocked · Signature Drift',
-          story: '<strong>Breaking Change Blocked:</strong> If the agent still drops <code>idempotency_key</code> from <code>charge()</code>, <code>ply check</code> fails CI in 19ms—stopping the regression before human review even starts.',
+          pillText: 'CI Fails · Signature Drift',
+          story: '<strong>Signature Change Fails the Check:</strong> If the agent drops <code>idempotency_key</code> from <code>charge()</code>, the signature changed, so <code>ply check</code> exits 1 and CI fails. To pass, someone confirms the doc or updates it and runs <code>ply ack</code>, and the PR report lists that acknowledgment for the reviewer.',
           docMeta: 'kind: invariant · CI gate failed',
           hash: 'sig:e901aa (Δ!) · body:c400b1',
           cmd: '<span class="t-dim">$</span> <span class="t-sig">ply</span> check --strict',
-          outcome: 'exit 1 · blocked in 19ms',
+          outcome: '1 error · exit 1',
           doc: `<span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
 <span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>
@@ -1950,15 +1959,14 @@ MUST persist an <code>Idempotency-Key</code> for <strong>24h</strong> before cal
 <span class="diff-del">-   self.store.reserve(&amp;idempotency_key, Duration::hours(24)).await?;</span>
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
-          term: `<span class="t-err">error[E_SIGNATURE_DRIFT]</span>: public signature changed on anchored symbol \`BillingService::charge\`
-  <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:7 (bound to src/billing/charge.rs:1)
-  <span class="t-dim">  |</span> sig_hash 77ae10 -&gt; e901aa
-  <span class="t-err">exit 1</span> — PR blocked until invariant is restored or human approves update.`
+          term: `<span class="t-err">error[E_SIGNATURE_DRIFT]</span>: signature of \`BillingService::charge\` changed since it was acknowledged
+  <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:7
+  <span class="t-ok">help</span>: confirm \`inv/idempotent-writes\` still holds, then run \`ply ack\``
         },
         rename: {
           pillClass: 'status-err',
-          pillText: 'Broken Anchor · Rename Detected',
-          story: '<strong>Refactor-Safe Renames:</strong> Rename <code>charge</code> to <code>execute_charge</code>? Ply catches the broken anchor immediately and matches the identical <code>body_hash</code> to tell you the exact new symbol name.',
+          pillText: 'Broken Anchor · Rename Hint',
+          story: '<strong>Renames:</strong> Rename <code>charge</code> to <code>execute_charge</code>? Ply reports the broken anchor, and because the acknowledged <code>body_hash</code> matches, it names the likely new symbol.',
           docMeta: 'kind: invariant · missing symbol',
           hash: 'body_hash match -> execute_charge',
           cmd: '<span class="t-dim">$</span> <span class="t-sig">ply</span> check',
@@ -1980,10 +1988,9 @@ MUST persist an <code>Idempotency-Key</code> for <strong>24h</strong> before cal
     self.store.reserve(&amp;idempotency_key, Duration::hours(24)).<span class="tok-k">await</span>?;
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
-          term: `<span class="t-err">error[E_BROKEN_ANCHOR]</span>: symbol \`BillingService::charge\` no longer exists
+          term: `<span class="t-err">error[E_BROKEN_ANCHOR]</span>: symbol \`BillingService::charge\` not found
   <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:7
-  <span class="t-ok">help</span>: body_hash matches \`BillingService::execute_charge\` in src/billing/charge.rs:1.
-  <span class="t-dim">  Update the anchor to \`[[sym:BillingService::execute_charge]]\` and run \`ply ack\`.</span>`
+  <span class="t-ok">help</span>: the acknowledged body matches \`billing::charge::BillingService::execute_charge\` (src/billing/charge.rs:7); the symbol might have been renamed`
         }
       };
 
