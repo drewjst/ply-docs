@@ -51,8 +51,8 @@ cargo run -p ply-docs -- check
 # 2. Compile an authority-ranked, token-budgeted context bundle for an agent
 cargo run -p ply-docs -- context --for crates/ply-core/src/graph.rs
 
-# 3. Show what a branch acknowledged: edited binding docs, accepted drift, added and removed anchors
-cargo run -p ply-docs -- diff main
+# 3. Generate a PR review report (unacknowledged drift + acknowledgments since `main`)
+cargo run -p ply-docs -- diff main --format markdown
 
 # 4. Inspect the repository knowledge graph
 cargo run -p ply-docs -- graph
@@ -71,7 +71,7 @@ cargo run -p ply-docs -- manifest
 - [x] **v0.1 Workspace & Core Engine** — Epistemic frontmatter parser, `[[anchor]]` extraction, dual `sig_hash`/`body_hash` drift lockfile (`.ply/anchors.lock`), token-budgeted `ply context`, and self-dogfooding CI
 - [x] **v0.2 Verified Foundation** — Tree-sitter symbol index for Rust, suffix-resolved anchors with ambiguity errors, lock v2 as a ledger of acknowledged docs and code, `[[test:...]]` anchors and evidence tiers, `ply diff`, and a verifier that reports everything it cannot check ([spec](./docs/specs/v0.2-verified-foundation.md))
 - [ ] **v0.2.x More Languages & Incremental Index** — Done: content hashes for `[[file:...]]` anchors in any language (lock v3), a language adapter interface, and TypeScript with prettier-stable hashes and `describe`/`it` tests ([spec](./docs/specs/v0.2.x-languages.md)). Next: Python, Go, JavaScript, Proto, and SQL, each with drift-detection tests, plus incremental recomputation
-- [ ] **v0.3 First-Run Value & Review Loop** — In order: a measured stale-reference scan of plain Markdown (`ply scan`), a pull request report as a GitHub Action, scoped `ply ack <doc-id>`, an ADR on drift severity by authority, and a stdio MCP server (`ply mcp`) after the agent context eval pilot reports ([spec](./docs/specs/v0.3-first-run-and-review-loop.md))
+- [ ] **v0.3 Review Loop & Agent Integration** — Done: Step 0 scan precision measurement (0% non-changelog precision across 3 outside repos, so `ply scan` without history was dropped) and Step 2 pull request report (`ply diff --format markdown`, paired prose + symbol-diff evidence in `--json`, and the `pull_request` GitHub Action). Next: scoped `ply ack <doc-id>`, an ADR on drift severity by authority, and a stdio MCP server (`ply mcp`) after the agent context eval pilot reports ([spec](./docs/specs/v0.3-first-run-and-review-loop.md))
 - [ ] **v0.4 Editor Server & Embedded Local UI** — `tower-lsp` editor server (`ply lsp`), an HTTP transport for `ply mcp`, and `ply ui`: Interactive Knowledge Graph, Linear-style Spec Board, Drift Heatmap, and static portal export (`ply build`)
 - [ ] **v0.5 Federated Org Graph (deferred)** — OCI/S3 manifest publishing (`ply publish`), `ply.lock` sync, `ply check --can-i-deploy`, and org-wide multi-repo graph aggregation. Federation stays on the roadmap, and it starts after the single-repo layers are complete. It also needs a signing and trust design first, because it places text from an upstream repo into the context of agents that work in a downstream repo.
 

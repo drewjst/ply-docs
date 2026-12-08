@@ -7,7 +7,7 @@
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:doc_text_hash","symbol":"ply_core::lock::doc_text_hash","sig":"e4e55d7f0ce07ac9","body":"9ba707f0362bab83"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:parse_document","symbol":"ply_core::parser::parse_document","sig":"6ba423039695d8ed","body":"5a33426ede62ed95"}
-{"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"10900cb775e6ea28"}
+{"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"4a395b04b6bf927f"}
 {"bind":"inv/agent-authority-boundaries","anchor":"sym:KnowledgeGraph::compile_context","symbol":"ply_core::graph::KnowledgeGraph::compile_context","sig":"3cab63a8bfd72944","body":"51fe4dc72952563c"}
 {"bind":"inv/agent-authority-boundaries","anchor":"test:invariant_and_contract_slices_are_never_agent_editable","symbol":"ply_core::graph::tests::invariant_and_contract_slices_are_never_agent_editable","sig":"5c80808680237463","body":"7673d15437fc7119"}
 {"bind":"inv/agent-authority-boundaries","anchor":"test:scratch_docs_are_excluded_by_default","symbol":"ply_core::graph::tests::scratch_docs_are_excluded_by_default","sig":"eb48702621b96afc","body":"ec8534fd8c00c968"}
@@ -25,7 +25,7 @@
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"e9082a4c78db0bba"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"03e567a5ff4303c3"}
-{"bind":"spec/v0.2-verified-foundation","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"10900cb775e6ea28"}
+{"bind":"spec/v0.2-verified-foundation","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"4a395b04b6bf927f"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:ambiguous_targets_are_reported_and_resolved_by_qualifying","symbol":"ply_ast::tests::ambiguous_targets_are_reported_and_resolved_by_qualifying","sig":"eca2e909c9f850e7","body":"de93284ffa1a2d3b"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:anchor_kinds_without_a_resolver_are_reported_not_counted_as_verified","symbol":"ply_core::verify::tests::anchor_kinds_without_a_resolver_are_reported_not_counted_as_verified","sig":"503eaed45029ff6e","body":"b0f9cd7099da5b36"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:anchor_without_a_lock_record_is_reported","symbol":"ply_core::verify::tests::anchor_without_a_lock_record_is_reported","sig":"2f3a9c608c73c4d4","body":"9d44bf34608ce39a"}
@@ -43,7 +43,7 @@
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:removing_an_anchor_leaves_a_stale_lock_entry_that_is_reported","symbol":"ply_core::verify::tests::removing_an_anchor_leaves_a_stale_lock_entry_that_is_reported","sig":"0529ad8f241f34f0","body":"5db326118bbf1318"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:test_anchors_resolve_only_to_test_functions","symbol":"ply_ast::tests::test_anchors_resolve_only_to_test_functions","sig":"1012bfc676ac1ec5","body":"45a48cde44a09a43"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:version_1_lock_is_reported_as_legacy_not_parsed","symbol":"ply_core::lock::tests::version_1_lock_is_reported_as_legacy_not_parsed","sig":"b04062cf226ce73a","body":"483ad0c0da31b529"}
-{"bind":"spec/v0.2.x-languages","anchor":"sym:Collector::emit","symbol":"ply_ast::lang::Collector::emit","sig":"cd67a8efc14e44a1","body":"0f8bf20cbd6fcf68"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:Collector::emit","symbol":"ply_ast::lang::Collector::emit","sig":"cd67a8efc14e44a1","body":"a5ac7810e3db0045"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Language","symbol":"ply_ast::lang::Language","sig":"494ee73966613dd5","body":"112cf9c78aa466a0"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Manifests::nearest","symbol":"ply_ast::lang::Manifests::nearest","sig":"da8ed9fb99ab63c2","body":"840be1ce9938b251"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Normalization","symbol":"ply_ast::lang::Normalization","sig":"a26fac214b488d54","body":"66603cdf74997951"}
@@ -56,7 +56,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_content_hash","symbol":"ply_core::lock::file_content_hash","sig":"94c86f54bbd89774","body":"d2c27f59d2efaece"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_target","symbol":"ply_core::lock::file_target","sig":"2ddb12a38356ec4b","body":"3dfbafc6a52e90bf"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"03e567a5ff4303c3"}
-{"bind":"spec/v0.2.x-languages","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"10900cb775e6ea28"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"4a395b04b6bf927f"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:diff_reports_acknowledged_file_changes","symbol":"ply_core::lock::tests::diff_reports_acknowledged_file_changes","sig":"05719592c8dd7b0c","body":"f7c6a7ccff2c7a4a"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:file_content_change_is_drift_until_acknowledged","symbol":"ply_core::verify::tests::file_content_change_is_drift_until_acknowledged","sig":"a3af6d464b2b920c","body":"9b2b215e06772ca9"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:file_hash_reads_crlf_as_lf_and_nothing_else","symbol":"ply_core::lock::tests::file_hash_reads_crlf_as_lf_and_nothing_else","sig":"25c2501d11f3cf22","body":"08915934902bf101"}
@@ -77,9 +77,16 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:SymbolIndex::resolve","symbol":"ply_ast::SymbolIndex::resolve","sig":"a6e23fba205784e9","body":"87ec9c46544fc993"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:advertised_tools","symbol":"ply_mcp::advertised_tools","sig":"c7826972120c829d","body":"922c293bb9bf893d"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"e9082a4c78db0bba"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_pr_report","symbol":"ply_core::report::build_pr_report","sig":"dd8cdfddc1824171","body":"31aeaa133cbc0c55"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:extract_doc_section","symbol":"ply_core::report::extract_doc_section","sig":"7c42581dc72a1938","body":"fd7c9e960d08dc79"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:render_pr_markdown","symbol":"ply_core::report::render_pr_markdown","sig":"583e13baf6149851","body":"cb7dab2698be2783"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:strip_inline_code_spans","symbol":"ply_core::parser::strip_inline_code_spans","sig":"803a98a8a13cffb3","body":"c1f849967db03c6c"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"10900cb775e6ea28"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:unified_diff","symbol":"ply_core::report::unified_diff","sig":"04c908d118458531","body":"7cf655cdec6ae2ad"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"4a395b04b6bf927f"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:binding_authority_is_declared_never_inferred","symbol":"ply_core::parser::tests::binding_authority_is_declared_never_inferred","sig":"7debac91a88f7c6f","body":"1132fb8c3c5fb05f"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:pr_report_clean_branch_is_one_line","symbol":"ply_docs::tests::pr_report_clean_branch_is_one_line","sig":"0ccad1ce02ac0a26","body":"75b98444ddb0b4a7"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence","symbol":"ply_docs::tests::pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence","sig":"571a1fa4b93f7511","body":"ea5ea83e807251e1"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"f15819725c8458bf"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"8f2945347cdc4890"}

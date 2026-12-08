@@ -32,6 +32,12 @@ pub struct Diagnostic {
     pub path: String,
     pub line: usize,
     pub help: Option<String>,
+    /// ID of the doc this diagnostic belongs to, when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    /// Canonical anchor key (for example `sym:Foo::bar` or `file:a.rs`), when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -105,6 +111,7 @@ pub fn verify(
                     severity: Option<Severity>,
                     code: &'static str,
                     line: usize,
+                    anchor: Option<String>,
                     message: String,
                     help: Option<String>| {
             if let Some(severity) = severity {
@@ -115,6 +122,8 @@ pub fn verify(
                     path: path.clone(),
                     line,
                     help,
+                    doc: Some(doc.id.clone()),
+                    anchor,
                 });
             }
         };
@@ -167,6 +176,7 @@ pub fn verify(
                                 broken,
                                 "E_BROKEN_ANCHOR",
                                 anchor.line,
+                                Some(key.clone()),
                                 format!("{noun} `{}` not found", anchor.target),
                                 help,
                             );
@@ -181,6 +191,7 @@ pub fn verify(
                                 broken,
                                 "E_AMBIGUOUS_ANCHOR",
                                 anchor.line,
+                                Some(key.clone()),
                                 format!("`{}` matches {} {noun}s", anchor.target, candidates.len()),
                                 Some(format!(
                                     "add leading path segments to pick one of: {}",
@@ -199,6 +210,7 @@ pub fn verify(
                                     Some(Severity::Warning),
                                     "W_UNLOCKED_ANCHOR",
                                     anchor.line,
+                                    Some(key.clone()),
                                     format!(
                                         "`{}` has no lock record, so drift on it is not tracked",
                                         anchor.raw
@@ -216,6 +228,7 @@ pub fn verify(
                                     sig_drift,
                                     "E_SIGNATURE_DRIFT",
                                     anchor.line,
+                                    Some(key.clone()),
                                     format!(
                                         "signature of `{}` changed since it was acknowledged{}",
                                         anchor.target,
@@ -233,6 +246,7 @@ pub fn verify(
                                     body_drift,
                                     "W_BODY_DRIFT",
                                     anchor.line,
+                                    Some(key.clone()),
                                     format!(
                                         "implementation of `{}` changed since it was acknowledged{}",
                                         anchor.target,
@@ -250,6 +264,7 @@ pub fn verify(
                                     Some(Severity::Warning),
                                     "W_ANCHOR_RETARGETED",
                                     anchor.line,
+                                    Some(key.clone()),
                                     format!(
                                         "`{}` resolves to a different {noun} with identical code{note}",
                                         anchor.target
@@ -264,7 +279,7 @@ pub fn verify(
                     let Some(key) = anchor_key(anchor) else {
                         continue;
                     };
-                    let lock_key = (doc.id.clone(), key);
+                    let lock_key = (doc.id.clone(), key.clone());
                     declared.insert(lock_key.clone());
                     match file_target(repo_root, &anchor.target) {
                         FileTarget::Outside => emit(
@@ -272,6 +287,7 @@ pub fn verify(
                             broken,
                             "E_BROKEN_ANCHOR",
                             anchor.line,
+                            Some(key.clone()),
                             format!("file `{}` is outside the repository", anchor.target),
                             Some("use a path relative to the repository root".to_string()),
                         ),
@@ -280,6 +296,7 @@ pub fn verify(
                             broken,
                             "E_BROKEN_ANCHOR",
                             anchor.line,
+                            Some(key.clone()),
                             format!("file `{}` does not exist", anchor.target),
                             None,
                         ),
@@ -288,6 +305,7 @@ pub fn verify(
                             broken,
                             "E_BROKEN_ANCHOR",
                             anchor.line,
+                            Some(key.clone()),
                             format!("file `{}` could not be read: {reason}", anchor.target),
                             None,
                         ),
@@ -298,6 +316,7 @@ pub fn verify(
                                 Some(Severity::Note),
                                 "N_DIRECTORY_NOT_HASHED",
                                 anchor.line,
+                                Some(key.clone()),
                                 format!(
                                     "`{}` names a directory: it is checked for existence, and changes inside it are not tracked",
                                     anchor.raw
@@ -317,6 +336,7 @@ pub fn verify(
                                     Some(Severity::Warning),
                                     "W_UNLOCKED_ANCHOR",
                                     anchor.line,
+                                    Some(key.clone()),
                                     format!(
                                         "`{}` has no lock record, so drift on it is not tracked",
                                         anchor.raw
@@ -330,6 +350,7 @@ pub fn verify(
                                         file_drift,
                                         "W_FILE_DRIFT",
                                         anchor.line,
+                                        Some(key.clone()),
                                         format!(
                                             "content of `{}` changed since it was acknowledged",
                                             anchor.target
@@ -355,6 +376,7 @@ pub fn verify(
                             broken,
                             "E_BROKEN_DOC_LINK",
                             anchor.line,
+                            Some(anchor.raw.clone()),
                             format!("referenced doc `{}` not found", anchor.target),
                             None,
                         );
@@ -367,6 +389,7 @@ pub fn verify(
                         Some(Severity::Note),
                         "N_UNVERIFIED_ANCHOR",
                         anchor.line,
+                        Some(anchor.raw.clone()),
                         format!(
                             "`{}` is not checked: this build has no resolver for that anchor kind",
                             anchor.raw
@@ -393,6 +416,7 @@ pub fn verify(
                 Some(Severity::Warning),
                 "W_UNLOCKED_DOC",
                 1,
+                None,
                 format!(
                     "binding doc `{}` has no lock record, so edits to it are not tracked",
                     doc.id
@@ -421,6 +445,7 @@ pub fn verify(
                     Some(Severity::Warning),
                     "W_INTENT_CHANGED",
                     1,
+                    None,
                     message,
                     Some(help.to_string()),
                 );
@@ -442,6 +467,8 @@ pub fn verify(
                 path: LOCK_PATH.to_string(),
                 line: 0,
                 help: Some("if removing the anchor was intended, run `ply ack`".to_string()),
+                doc: Some(doc.clone()),
+                anchor: Some(anchor.clone()),
             });
         }
     }
@@ -459,6 +486,8 @@ pub fn verify(
                     "removing or downgrading a binding doc needs human approval; after approval, run `ply ack`"
                         .to_string(),
                 ),
+                doc: Some(doc.clone()),
+                anchor: None,
             });
         }
     }
@@ -485,6 +514,8 @@ pub fn verify(
                 help: Some(
                     "review the anchored docs against the code, then run `ply ack`".to_string(),
                 ),
+                doc: None,
+                anchor: None,
             });
         }
     }
