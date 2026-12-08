@@ -1,6 +1,6 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     Review and merge the Step 0b PR (branch `claude/step0b-implicit-anchors-b9ce9b`, results in the v0.3 spec). Then run Step 3 (scoped `ply ack <doc-id>...`) and build the eval pilot harness under `eval/` (12 tasks, 4 arms, 3 seeds) in parallel.
+Next:     Review and merge the Step 0b PR (https://github.com/drewjst/ply-docs/pull/11, branch `claude/step0b-implicit-anchors-b9ce9b`, results in the v0.3 spec). Then run Step 3 (scoped `ply ack <doc-id>...`) and build the eval pilot harness under `eval/` (12 tasks, 4 arms, 3 seeds) in parallel.
 Blockers: none
 Decisions this session:
 - Step 0b measured (500 first-parent commits per repo): replay precision axum 0/50, jj 0/20, typescript-sdk 12/61 (11/11 on removal/path breaks, 1/50 on signature changes); first-run blame variant found 1 missing-reference finding in three repos (false) and 0/150 sampled signature findings true — gate fails in 0 of 3 — signature hash covers whole type declarations and single-word spans match by accident. Recommendation: stop the first-run variant; retry the PR-time check only as removal/path breaks on qualified spans, measured on fresh repos (12/12 true here, but 12 events in 5,740 commits and chosen after seeing the data).
