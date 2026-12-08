@@ -131,7 +131,7 @@ fn function<'t>(
             body: body.into_iter().collect(),
         },
     );
-    if let (Some(t), Some(body)) = (tester, body) {
+    if let (Some(Some(t)), Some(body)) = (tester, body) {
         subtests(body, t, &segments, cx, pending);
     }
 }
@@ -144,9 +144,10 @@ fn is_test_name(name: &str) -> bool {
         .is_some_and(|rest| !rest.chars().next().is_some_and(char::is_lowercase))
 }
 
-/// The name of a function's parameter when it has exactly one, of type
-/// `*testing.T`.
-fn testing_t_parameter<'a>(node: Node<'_>, cx: &Collector<'a>) -> Option<&'a str> {
+/// Checks whether a function has a single non-variadic `*testing.T` parameter.
+/// Returns `Some(Some(name))` when named, `Some(None)` when unnamed (still a
+/// valid `go test` function, just without `t.Run` subtests), and `None` otherwise.
+fn testing_t_parameter<'a>(node: Node<'_>, cx: &Collector<'a>) -> Option<Option<&'a str>> {
     if node.child_by_field_name("type_parameters").is_some() {
         return None;
     }
@@ -159,6 +160,9 @@ fn testing_t_parameter<'a>(node: Node<'_>, cx: &Collector<'a>) -> Option<&'a str
     let [decl] = decls.as_slice() else {
         return None;
     };
+    if decl.kind() != "parameter_declaration" {
+        return None;
+    }
     let ty = decl.child_by_field_name("type")?;
     let ty: String = cx.text(ty).split_whitespace().collect();
     if ty != "*testing.T" {
@@ -167,7 +171,8 @@ fn testing_t_parameter<'a>(node: Node<'_>, cx: &Collector<'a>) -> Option<&'a str
     let mut cursor = decl.walk();
     let names: Vec<Node<'_>> = decl.children_by_field_name("name", &mut cursor).collect();
     match names.as_slice() {
-        [name] => Some(cx.text(*name)),
+        [] => Some(None),
+        [name] => Some(Some(cx.text(*name))),
         _ => None,
     }
 }
@@ -183,15 +188,22 @@ fn subtests<'t>(
     cx: &mut Collector<'_>,
     pending: &mut Vec<Pending<'t>>,
 ) {
-    let Some(list) = body.named_child(0).filter(|l| l.kind() == "statement_list") else {
+    let Some(list) = body
+        .named_children(&mut body.walk())
+        .find(|l| l.kind() == "statement_list")
+    else {
         return;
     };
     let mut cursor = list.walk();
     let statements: Vec<Node<'t>> = list.named_children(&mut cursor).collect();
     for statement in statements {
-        let Some(call) = statement.named_child(0).filter(|c| {
-            statement.kind() == "expression_statement" && c.kind() == "call_expression"
-        }) else {
+        if statement.kind() != "expression_statement" {
+            continue;
+        }
+        let Some(call) = statement
+            .named_children(&mut statement.walk())
+            .find(|c| c.kind() == "call_expression")
+        else {
             continue;
         };
         let Some(callee) = call.child_by_field_name("function") else {
@@ -224,7 +236,7 @@ fn subtests<'t>(
         if func.kind() != "func_literal" || name.is_empty() || name.contains("::") {
             continue;
         }
-        let inner_t = testing_t_parameter(*func, cx);
+        let inner_t = testing_t_parameter(*func, cx).flatten();
         let segments = named(scope, name);
         let func_body = func.child_by_field_name("body");
         add(
@@ -407,12 +419,16 @@ fn values<'t>(
                 _ => None,
             }
         });
+        let is_const = node.kind() == "const_declaration";
         let body: Vec<Node<'t>> = match (function, value) {
             (Some(f), _) => f.child_by_field_name("body").into_iter().collect(),
-            (None, Some(_)) => vec![spec],
-            // `B` in `const ( A = iota; B )` repeats the expression before it,
-            // so its value depends on the whole group.
-            (None, None) => vec![node],
+            // In a `const` block, an omitted expression repeats the previous
+            // spec, and any expression referencing `iota` depends on the spec's
+            // position in the block — so both depend on the whole group.
+            // Uninitialized `var` specs have no implicit value dependence.
+            (None, None) if is_const => vec![node],
+            (None, Some(v)) if is_const && contains_iota(v, cx) => vec![node],
+            (None, _) => vec![spec],
         };
         let mut cursor = spec.walk();
         let names: Vec<Node<'t>> = spec.children_by_field_name("name", &mut cursor).collect();
@@ -451,6 +467,21 @@ fn collect_specs<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
             _ => {}
         }
     }
+}
+
+/// True when `node` references Go's predeclared `iota` identifier.
+/// `tree-sitter-go` parses `iota` as its own node kind (`"iota"`), not `"identifier"`.
+fn contains_iota(node: Node<'_>, cx: &Collector<'_>) -> bool {
+    if node.kind() == "iota" || (node.kind() == "identifier" && cx.text(node) == "iota") {
+        return true;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if contains_iota(child, cx) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Rewrites the tokens that `gofmt` and `gofmt -s` change without changing
@@ -1002,6 +1033,72 @@ func init() {}
         assert_ne!(
             hashes(src, "B").1,
             hashes(&src.replace("iota", "iota * 2"), "B").1
+        );
+    }
+
+    #[test]
+    fn go_leading_comment_in_test_keeps_subtests_indexed() {
+        let src = r#"
+package billing
+
+import "testing"
+
+func TestCharge(t *testing.T) {
+	// Regression test for duplicate charges.
+	t.Run("same amount", func(t *testing.T) {
+		// Nested comment before inner subtest.
+		t.Run("retry", func(t *testing.T) {
+			_ = 1
+		})
+	})
+}
+"#;
+        let idx = SymbolIndex::from_sources(&[("billing_test.go", src)]).unwrap();
+        assert!(matches!(
+            idx.resolve_test("TestCharge::same amount"),
+            Resolution::Unique(_)
+        ));
+        assert!(matches!(
+            idx.resolve_test("TestCharge::same amount::retry"),
+            Resolution::Unique(_)
+        ));
+    }
+
+    #[test]
+    fn go_test_parameter_rejects_variadic_and_accepts_unnamed() {
+        let src = r#"
+package billing
+
+import "testing"
+
+func TestBad(t ...*testing.T) {}
+func TestUnnamed(*testing.T) {}
+"#;
+        let idx = SymbolIndex::from_sources(&[("billing_test.go", src)]).unwrap();
+        assert!(matches!(idx.resolve_test("TestBad"), Resolution::Missing));
+        assert!(matches!(
+            idx.resolve_test("TestUnnamed"),
+            Resolution::Unique(_)
+        ));
+    }
+
+    #[test]
+    fn go_explicit_iota_const_tracks_position_and_uninitialized_var_does_not_leak() {
+        let before_const =
+            "package p\n\nconst (\n\tFlagRead = 1 << iota\n\tFlagWrite = 1 << iota\n)\n";
+        let after_const = "package p\n\nconst (\n\tFlagExtra = 1 << iota\n\tFlagRead = 1 << iota\n\tFlagWrite = 1 << iota\n)\n";
+        assert_ne!(
+            hashes(before_const, "FlagWrite").1,
+            hashes(after_const, "FlagWrite").1,
+            "inserting before an explicit `iota` const changes its value and must drift"
+        );
+
+        let before_var = "package p\n\nvar (\n\tmu int\n\tcount int\n)\n";
+        let after_var = "package p\n\nvar (\n\tmu int\n\tcount int\n\textra string\n)\n";
+        assert_eq!(
+            hashes(before_var, "mu"),
+            hashes(after_var, "mu"),
+            "adding an unrelated sibling to a `var (...)` block must not drift `mu`"
         );
     }
 }

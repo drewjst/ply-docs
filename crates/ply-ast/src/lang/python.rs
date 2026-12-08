@@ -341,7 +341,9 @@ fn assignment<'t>(
 fn function_value(value: Option<Node<'_>>) -> Option<Node<'_>> {
     let mut value = value?;
     while value.kind() == "parenthesized_expression" {
-        value = value.named_child(0)?;
+        value = value
+            .named_children(&mut value.walk())
+            .find(|c| c.kind() != "comment")?;
     }
     (value.kind() == "lambda").then_some(value)
 }
@@ -352,7 +354,11 @@ fn type_alias_name(node: Node<'_>) -> Option<Node<'_>> {
     loop {
         match left.kind() {
             "identifier" => return Some(left),
-            "type" | "generic_type" => left = left.named_child(0)?,
+            "type" | "generic_type" => {
+                left = left
+                    .named_children(&mut left.walk())
+                    .find(|c| c.kind() != "comment")?;
+            }
             _ => return None,
         }
     }
@@ -364,7 +370,7 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
     match node.kind() {
         // Formatters rewrite a docstring's indentation, trailing whitespace,
         // and quotes. A docstring documents the code, as a comment does.
-        "expression_statement" if is_docstring(node) => true,
+        "expression_statement" if is_docstring(e, node) => true,
         // `f(x),` is the tuple statement `(f(x),)`. The grammar puts the
         // comma in the statement, without a tuple node.
         "expression_statement" if has_child(node, ",") => {
@@ -435,6 +441,7 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
                 return false;
             };
             if inner.kind() == "case_pattern" {
+                mark_field(e, field);
                 e.children(inner, false);
             } else {
                 e.node_in_field(inner, field);
@@ -641,15 +648,31 @@ fn unparenthesized(e: &mut Emitter<'_, '_>, node: Node<'_>) {
     }
 }
 
-/// True for a string statement that is the first statement of a file, a
-/// class, or a function.
-fn is_docstring(node: Node<'_>) -> bool {
+/// True for a plain string literal statement (not a 1-tuple, bytes literal,
+/// f-string, or t-string) that is the first statement of a file, class, or
+/// function.
+fn is_docstring(e: &Emitter<'_, '_>, node: Node<'_>) -> bool {
+    if has_child(node, ",") {
+        return false;
+    }
     let mut cursor = node.walk();
     let children: Vec<Node<'_>> = node
         .named_children(&mut cursor)
         .filter(|c| c.kind() != "comment")
         .collect();
-    if !matches!(children.as_slice(), [s] if matches!(s.kind(), "string" | "concatenated_string")) {
+    let [mut expr] = children.as_slice() else {
+        return false;
+    };
+    while expr.kind() == "parenthesized_expression" {
+        let Some(inner) = expr
+            .named_children(&mut expr.walk())
+            .find(|c| c.kind() != "comment")
+        else {
+            return false;
+        };
+        expr = inner;
+    }
+    if !is_plain_docstring_expr(e, expr) {
         return false;
     }
     let Some(parent) = node.parent() else {
@@ -669,6 +692,35 @@ fn is_docstring(node: Node<'_>) -> bool {
             .is_some_and(|p| matches!(p.kind(), "function_definition" | "class_definition")),
         _ => false,
     }
+}
+
+fn is_plain_docstring_expr(e: &Emitter<'_, '_>, expr: Node<'_>) -> bool {
+    let parts: Vec<Node<'_>> = match expr.kind() {
+        "string" => vec![expr],
+        "concatenated_string" => {
+            let mut cursor = expr.walk();
+            let parts: Vec<Node<'_>> = expr
+                .named_children(&mut cursor)
+                .filter(|c| c.kind() == "string")
+                .collect();
+            if parts.is_empty() {
+                return false;
+            }
+            parts
+        }
+        _ => return false,
+    };
+    parts.into_iter().all(|part| {
+        let p = prefix(e, part);
+        if p.contains('b') || p.contains('f') || p.contains('t') {
+            return false;
+        }
+        let mut cursor = part.walk();
+        let has_interp = part
+            .children(&mut cursor)
+            .any(|c| c.kind() == "interpolation");
+        !has_interp
+    })
 }
 
 /// Marks string content, so that a string's text never equals a code token.
@@ -701,6 +753,9 @@ fn string(e: &mut Emitter<'_, '_>, node: Node<'_>) {
     e.open("string");
     if parts.iter().any(|p| prefix(e, *p).contains('b')) {
         e.push("b");
+    }
+    if parts.iter().any(|p| prefix(e, *p).contains('t')) {
+        e.push("t");
     }
     let mut text = String::new();
     let mut raw = false;
@@ -1197,5 +1252,75 @@ class Outer:
                 ("billing::service::Outer::Inner::method", "method"),
             ]
         );
+    }
+
+    #[test]
+    fn python_executable_strings_and_one_tuples_are_not_docstrings() {
+        let fstr_a = "def f():\n    f\"{audit()}\"\n    return 1\n";
+        let fstr_b = "def f():\n    f\"{delete_all()}\"\n    return 1\n";
+        assert_ne!(
+            hashes(fstr_a, "f").1,
+            hashes(fstr_b, "f").1,
+            "an f-string as the first statement is executable code, not a docstring"
+        );
+
+        let bytes_a = "def f():\n    b\"one\"\n    return 1\n";
+        let bytes_b = "def f():\n    b\"two\"\n    return 1\n";
+        assert_ne!(
+            hashes(bytes_a, "f").1,
+            hashes(bytes_b, "f").1,
+            "a bytes literal is not a docstring"
+        );
+
+        let tuple_a = "def f():\n    \"x\",\n    return 1\n";
+        let tuple_b = "def f():\n    \"y\",\n    return 1\n";
+        assert_ne!(
+            hashes(tuple_a, "f").1,
+            hashes(tuple_b, "f").1,
+            "a trailing-comma 1-tuple is not a docstring"
+        );
+
+        let paren_doc = "def f():\n    (\"doc\")\n    return 1\n";
+        let plain_doc = "def f():\n    \"doc\"\n    return 1\n";
+        assert_eq!(
+            hashes(paren_doc, "f"),
+            hashes(plain_doc, "f"),
+            "parenthesized plain string docstrings match unwrapped docstrings"
+        );
+    }
+
+    #[test]
+    fn python_template_strings_stay_distinct_from_fstrings_and_plain_strings() {
+        let t_interp = "def q(x):\n    return t\"SELECT * FROM t WHERE id = {x}\"\n";
+        let f_interp = "def q(x):\n    return f\"SELECT * FROM t WHERE id = {x}\"\n";
+        assert_ne!(
+            hashes(t_interp, "q").1,
+            hashes(f_interp, "q").1,
+            "PEP 750 t-strings must not hash identically to f-strings"
+        );
+
+        let t_plain = "def q():\n    return t\"a\"\n";
+        let s_plain = "def q():\n    return \"a\"\n";
+        assert_ne!(
+            hashes(t_plain, "q").1,
+            hashes(s_plain, "q").1,
+            "PEP 750 t-strings must not hash identically to plain strings"
+        );
+    }
+
+    #[test]
+    fn python_comment_inside_parenthesized_lambda_keeps_kind_and_hash() {
+        let plain = "handler = (lambda e: e)\n";
+        let commented = "handler = (\n    # fallback handler\n    lambda e: e\n)\n";
+        let idx = index(commented);
+        assert_eq!(unique(&idx, "handler").kind, "fn");
+        assert_eq!(hashes(plain, "handler"), hashes(commented, "handler"));
+    }
+
+    #[test]
+    fn python_dict_pattern_key_group_preserves_field_marker() {
+        let grouped = "def f(x):\n    match x:\n        case {(\"a\"): v}:\n            return v\n";
+        let plain = "def f(x):\n    match x:\n        case {\"a\": v}:\n            return v\n";
+        assert_eq!(hashes(grouped, "f"), hashes(plain, "f"));
     }
 }
