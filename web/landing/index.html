@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ply (ply-docs) — Code-Bound Engineering Knowledge Engine</title>
-  <meta name="description" content="Plain Markdown in git at rest. Incremental AST knowledge graph, drift compiler, agent context engine, and cross-repo contract verifier in Rust.">
+  <title>Ply (ply-docs) — Keep Docs Accurate &amp; Give AI Agents the Exact Rules</title>
+  <meta name="description" content="Link plain Markdown docs to real functions in your codebase. AI agents load only the rules for the files they edit, and CI catches stale docs in 20ms.">
   <meta name="color-scheme" content="light dark">
   <script>
     try {
@@ -25,25 +25,25 @@
         color-scheme: light;
       }
 
-      /* Surface & Ink Palette: Google clarity x Sourcegraph obsidian x Industrial slate */
-      --bg: light-dark(#f5f7fb, #07090e);
+      /* Surface & Ink Palette */
+      --bg: light-dark(#f6f8fc, #07090e);
       --bg-surface: light-dark(#ffffff, #0d111a);
-      --bg-panel: light-dark(#eef1f7, #121824);
-      --bg-inset: light-dark(#e6eaf3, #090c13);
+      --bg-panel: light-dark(#eef2f8, #121824);
+      --bg-inset: light-dark(#e7ecf5, #090c13);
       --bg-code: #080b12;
       --bg-code-bar: #0e131f;
 
       --text: light-dark(#0f172a, #f1f5f9);
       --text-secondary: light-dark(#334155, #cbd5e1);
-      --text-muted: light-dark(#5b687c, #8a97ad);
-      --text-faint: light-dark(#7c899e, #59657a);
+      --text-muted: light-dark(#526075, #8f9db3);
+      --text-faint: light-dark(#768399, #5f6c82);
 
       --border: light-dark(#d8dfe9, #1d2637);
       --border-strong: light-dark(#bcc7d8, #2d3950);
-      --grid-line: light-dark(rgba(15, 23, 42, 0.045), rgba(148, 163, 184, 0.05));
+      --grid-line: light-dark(rgba(15, 23, 42, 0.04), rgba(148, 163, 184, 0.045));
       --crosshair: light-dark(#94a3b8, #475569);
 
-      /* Tri-Accent System: GitLab Vermilion x Sourcegraph Violet x Google Cobalt */
+      /* Accent System */
       --signal: light-dark(#e8590c, #fc6d26);
       --signal-soft: light-dark(rgba(232, 89, 12, 0.10), rgba(252, 109, 38, 0.14));
       --signal-border: light-dark(rgba(232, 89, 12, 0.30), rgba(252, 109, 38, 0.38));
@@ -70,13 +70,12 @@
       --r-xs: 4px;
       --r-sm: 6px;
       --r-md: 10px;
-      --r-lg: 14px;
 
       --shadow-frame: light-dark(
         0 1px 2px rgba(15, 23, 42, 0.05), 0 18px 42px -18px rgba(15, 23, 42, 0.14),
         0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 24px 56px -18px rgba(0, 0, 0, 0.78)
       );
-      --max-w: 1220px;
+      --max-w: 1180px;
     }
 
     *, *::before, *::after { box-sizing: border-box; }
@@ -84,6 +83,10 @@
     html {
       scroll-behavior: smooth;
       -webkit-font-smoothing: antialiased;
+    }
+
+    :target {
+      scroll-margin-top: 4.5rem;
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -100,14 +103,14 @@
       font-family: var(--font-sans);
       background-color: var(--bg);
       background-image:
-        radial-gradient(ellipse 75% 480px at 50% -110px, light-dark(rgba(59, 130, 246, 0.11), rgba(124, 58, 237, 0.18)), transparent 70%),
-        radial-gradient(ellipse 45% 320px at 82% -40px, light-dark(rgba(232, 89, 12, 0.08), rgba(252, 109, 38, 0.12)), transparent 65%),
+        radial-gradient(ellipse 75% 440px at 50% -110px, light-dark(rgba(59, 130, 246, 0.10), rgba(124, 58, 237, 0.16)), transparent 70%),
+        radial-gradient(ellipse 45% 300px at 84% -40px, light-dark(rgba(232, 89, 12, 0.07), rgba(252, 109, 38, 0.11)), transparent 65%),
         linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
         linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
       background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
       background-repeat: no-repeat, no-repeat, repeat, repeat;
       color: var(--text);
-      line-height: 1.58;
+      line-height: 1.6;
       font-size: 15px;
     }
 
@@ -125,6 +128,18 @@
       &:focus { inset-block-start: 12px; }
     }
 
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
     .container {
       max-width: var(--max-w);
       margin-inline: auto;
@@ -138,57 +153,15 @@
 
     code {
       font-family: var(--font-mono);
-      font-size: 0.9em;
+      font-size: 0.88em;
     }
 
-    /* Industrial Telemetry Strip */
-    .telemetry-bar {
-      background: var(--bg-inset);
-      border-block-end: 1px solid var(--border);
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-muted);
-      letter-spacing: 0.03em;
-    }
-
-    .telemetry-inner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      min-height: 30px;
-      padding-block: 4px;
-      overflow-x: auto;
-      white-space: nowrap;
-      scrollbar-width: none;
-      &::-webkit-scrollbar { display: none; }
-    }
-
-    .telemetry-group {
-      display: inline-flex;
-      align-items: center;
-      gap: 14px;
-    }
-
-    .led {
-      display: inline-block;
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--ok);
-      box-shadow: 0 0 8px var(--ok);
-      margin-inline-end: 5px;
-      vertical-align: middle;
-    }
-
-    .t-sep { color: var(--border-strong); }
-
-    /* Sticky Glass Header */
+    /* Compact Single-Row Sticky Header */
     .site-header {
       position: sticky;
       top: 0;
       z-index: 60;
-      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
       backdrop-filter: blur(14px);
       border-block-end: 1px solid var(--border);
     }
@@ -198,7 +171,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      height: 60px;
+      height: 58px;
     }
 
     .brand {
@@ -214,8 +187,8 @@
     }
 
     .brand-svg {
-      width: 28px;
-      height: 28px;
+      width: 26px;
+      height: 26px;
       flex: none;
     }
 
@@ -228,13 +201,12 @@
       background: var(--signal-soft);
       color: var(--signal);
       border: 1px solid var(--signal-border);
-      letter-spacing: 0.01em;
     }
 
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 22px;
+      gap: 24px;
       list-style: none;
       margin: 0;
       padding: 0;
@@ -243,22 +215,13 @@
     .nav-links a {
       text-decoration: none;
       color: var(--text-muted);
-      font-size: 13px;
+      font-size: 13.5px;
       font-weight: 500;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
       transition: color 0.15s ease;
       &:hover { color: var(--text); }
     }
 
-    .nav-idx {
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      color: var(--text-faint);
-    }
-
-    @media (max-width: 960px) {
+    @media (max-width: 860px) {
       .nav-links { display: none; }
     }
 
@@ -281,11 +244,12 @@
       font-family: var(--font-mono);
       font-size: 11.5px;
       cursor: pointer;
-      transition: border-color 0.15s ease, background-color 0.15s ease;
+      transition: border-color 0.15s ease;
       &:hover { border-color: var(--border-strong); }
       &:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
     }
 
+    /* Two-state color-scheme toggle visibility purely via CSS */
     .theme-opt-dark { display: inline-flex; align-items: center; gap: 5px; }
     .theme-opt-light { display: none; align-items: center; gap: 5px; }
 
@@ -300,17 +264,17 @@
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      height: 38px;
-      padding: 0 16px;
+      height: 40px;
+      padding: 0 18px;
       border-radius: var(--r-xs);
       border: 1px solid color-mix(in srgb, var(--signal) 70%, #fff 15%);
       background: linear-gradient(180deg, color-mix(in srgb, var(--signal) 92%, #fff 8%), var(--signal));
       color: #fff;
       font-weight: 600;
-      font-size: 13.5px;
+      font-size: 14px;
       text-decoration: none;
       cursor: pointer;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
       transition: filter 0.15s ease;
       &:hover { filter: brightness(1.07); }
       &:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
@@ -320,14 +284,14 @@
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      height: 38px;
-      padding: 0 15px;
+      height: 40px;
+      padding: 0 16px;
       border-radius: var(--r-xs);
       border: 1px solid var(--border-strong);
       background: var(--bg-surface);
       color: var(--text);
       font-weight: 500;
-      font-size: 13.5px;
+      font-size: 14px;
       text-decoration: none;
       cursor: pointer;
       transition: border-color 0.15s ease, background-color 0.15s ease;
@@ -360,20 +324,20 @@
     .ind-frame::before { top: -7px; left: -5px; }
     .ind-frame::after { bottom: -7px; right: -5px; }
 
-    /* Section Architecture */
+    /* Sections & Typography */
     section {
-      padding-block: clamp(56px, 6.5vw, 92px);
+      padding-block: clamp(52px, 6vw, 84px);
       border-block-end: 1px solid var(--border);
     }
 
     .sec-kicker {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
       font-family: var(--font-mono);
       font-size: 11.5px;
       font-weight: 600;
-      letter-spacing: 0.08em;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
       color: var(--text-muted);
       margin-block-end: 14px;
@@ -390,15 +354,15 @@
     h1 {
       font-family: var(--font-display);
       font-weight: 700;
-      font-size: clamp(38px, 5.4vw, 66px);
-      line-height: 1.03;
-      letter-spacing: -0.038em;
+      font-size: clamp(34px, 4.9vw, 58px);
+      line-height: 1.05;
+      letter-spacing: -0.036em;
       margin: 0 0 18px;
-      max-width: 19ch;
+      max-width: 20ch;
     }
 
     .grad-text {
-      background: linear-gradient(95deg, var(--signal) 0%, var(--violet) 52%, var(--cobalt) 100%);
+      background: linear-gradient(95deg, var(--signal) 0%, var(--violet) 55%, var(--cobalt) 100%);
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
@@ -407,9 +371,9 @@
     h2 {
       font-family: var(--font-display);
       font-weight: 700;
-      font-size: clamp(28px, 3.6vw, 42px);
-      line-height: 1.1;
-      letter-spacing: -0.03em;
+      font-size: clamp(26px, 3.3vw, 38px);
+      line-height: 1.12;
+      letter-spacing: -0.028em;
       margin: 0 0 12px;
     }
 
@@ -417,115 +381,21 @@
       font-family: var(--font-display);
       font-size: 18px;
       font-weight: 600;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.018em;
       margin: 0 0 8px;
     }
 
     .lead {
-      font-size: clamp(15.5px, 1.5vw, 18px);
-      color: var(--text-muted);
-      max-width: 65ch;
+      font-size: clamp(15.5px, 1.45vw, 18px);
+      color: var(--text-secondary);
+      max-width: 64ch;
       margin: 0 0 26px;
-      line-height: 1.6;
+      line-height: 1.62;
     }
 
     .section-head {
       max-width: 740px;
-      margin-block-end: 34px;
-    }
-
-    /* Hero */
-    .hero {
-      padding-block: clamp(44px, 5.5vw, 76px) clamp(56px, 6.5vw, 88px);
-    }
-
-    .hero-grid {
-      display: grid;
-      grid-template-columns: 1.3fr 0.7fr;
-      gap: 28px;
-      align-items: end;
-      margin-block-end: 34px;
-    }
-
-    @media (max-width: 960px) {
-      .hero-grid { grid-template-columns: 1fr; }
-    }
-
-    .hero-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-    }
-
-    .install-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      height: 38px;
-      padding: 0 6px 0 13px;
-      border-radius: var(--r-xs);
-      background: var(--bg-code);
-      color: #e2e8f0;
-      border: 1px solid #263147;
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-    }
-
-    .copy-mini {
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.06);
-      color: #cbd5e1;
-      border-radius: 3px;
-      padding: 4px 8px;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      cursor: pointer;
-      transition: background-color 0.15s ease, color 0.15s ease;
-      &:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
-      &:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
-    }
-
-    /* Industrial Spec-Sheet Metric Strip */
-    .spec-strip {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--r-md);
-      background: var(--bg-surface);
-      overflow: hidden;
-    }
-
-    .spec-cell {
-      padding: 14px 16px;
-      border-inline-end: 1px solid var(--border);
-      border-block-end: 1px solid var(--border);
-      &:nth-child(2n) { border-inline-end: none; }
-      &:nth-last-child(-n+2) { border-block-end: none; }
-    }
-
-    .spec-k {
-      font-family: var(--font-mono);
-      font-size: 10px;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--text-faint);
-      margin-block-end: 4px;
-    }
-
-    .spec-v {
-      font-family: var(--font-display);
-      font-size: 24px;
-      font-weight: 700;
-      letter-spacing: -0.03em;
-      line-height: 1.1;
-      margin-block-end: 3px;
-    }
-
-    .spec-d {
-      font-size: 12px;
-      color: var(--text-muted);
-      line-height: 1.35;
+      margin-block-end: 32px;
     }
 
     /* Status Badges */
@@ -541,6 +411,7 @@
       text-transform: uppercase;
       letter-spacing: 0.05em;
       border: 1px solid transparent;
+      white-space: nowrap;
     }
 
     .status-pill::before {
@@ -558,7 +429,132 @@
     .status-signal { background: var(--signal-soft); color: var(--signal); border-color: var(--signal-border); }
     .status-cobalt { background: var(--cobalt-soft); color: var(--cobalt); border-color: var(--cobalt-border); }
 
-    /* Sourcegraph x Industrial Drift Workbench */
+    /* Hero */
+    .hero {
+      padding-block: clamp(44px, 5vw, 72px) clamp(52px, 6vw, 78px);
+    }
+
+    .hero-top {
+      display: grid;
+      grid-template-columns: 1.35fr 0.65fr;
+      gap: 28px;
+      align-items: end;
+      margin-block-end: 36px;
+    }
+
+    @media (max-width: 920px) {
+      .hero-top { grid-template-columns: 1fr; }
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    /* Dogfooded Proof Box */
+    .proof-box {
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-md);
+      background: var(--bg-surface);
+      overflow: hidden;
+    }
+
+    .proof-head {
+      padding: 9px 14px;
+      background: var(--bg-panel);
+      border-block-end: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      letter-spacing: 0.04em;
+    }
+
+    .proof-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+    }
+
+    .proof-cell {
+      padding: 14px 12px;
+      border-inline-end: 1px solid var(--border);
+      &:last-child { border-inline-end: none; }
+    }
+
+    .proof-val {
+      font-family: var(--font-display);
+      font-size: 23px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      margin-block-end: 3px;
+    }
+
+    .proof-lbl {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.35;
+    }
+
+    /* 3-Step Immediate Loop Strip */
+    .three-step {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    @media (max-width: 840px) {
+      .three-step { grid-template-columns: 1fr; }
+    }
+
+    .step-card {
+      position: relative;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-md);
+      padding: 20px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .step-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      border-radius: var(--r-md) var(--r-md) 0 0;
+      background: linear-gradient(90deg, var(--signal), var(--violet));
+    }
+
+    .step-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--signal);
+      letter-spacing: 0.06em;
+    }
+
+    .step-card p {
+      margin: 0;
+      font-size: 13.8px;
+      color: var(--text-muted);
+    }
+
+    .step-snippet {
+      margin-top: auto;
+      padding-top: 10px;
+      border-block-start: 1px dashed var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--cobalt);
+    }
+
+    /* Interactive Tuesday PR Workbench */
     .workbench {
       overflow: hidden;
     }
@@ -569,7 +565,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 11px 16px;
+      padding: 12px 16px;
       background: var(--bg-panel);
       border-block-end: 1px solid var(--border);
     }
@@ -577,6 +573,7 @@
     .wb-ident {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 10px;
       font-family: var(--font-mono);
       font-size: 12px;
@@ -592,7 +589,7 @@
     .sim-btn {
       font-family: var(--font-mono);
       font-size: 11.5px;
-      padding: 6px 10px;
+      padding: 6px 11px;
       border-radius: var(--r-xs);
       border: 1px solid var(--border-strong);
       background: var(--bg-surface);
@@ -606,6 +603,22 @@
         border-color: var(--text);
       }
       &:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
+    }
+
+    .wb-story-banner {
+      padding: 11px 18px;
+      background: var(--bg-inset);
+      border-block-end: 1px solid var(--border);
+      font-size: 13.8px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .wb-story-banner strong {
+      color: var(--text);
     }
 
     .wb-split {
@@ -729,59 +742,18 @@
     .t-vio { color: #a78bfa; }
     .t-sig { color: #fc6d26; }
 
-    /* GitLab-Inspired Connected Lifecycle Pipeline */
-    .pipeline-rail {
-      position: relative;
-      display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      gap: 14px;
-    }
-
-    @media (max-width: 980px) {
-      .pipeline-rail { grid-template-columns: repeat(2, 1fr); }
-    }
-    @media (max-width: 560px) {
-      .pipeline-rail { grid-template-columns: 1fr; }
-    }
-
-    .pipe-step {
-      position: relative;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--r-md);
-      padding: 18px 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .pipe-step::before {
-      content: "";
-      position: absolute;
-      inset: 0 0 auto 0;
-      height: 3px;
-      border-radius: var(--r-md) var(--r-md) 0 0;
-      background: linear-gradient(90deg, var(--signal), var(--violet));
-      opacity: 0.85;
-    }
-
-    .pipe-num {
+    .copy-mini {
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      background: rgba(255, 255, 255, 0.06);
+      color: #cbd5e1;
+      border-radius: 3px;
+      padding: 4px 9px;
       font-family: var(--font-mono);
       font-size: 11px;
-      font-weight: 700;
-      color: var(--signal);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .pipe-cmd {
-      margin-top: auto;
-      padding-top: 8px;
-      border-block-start: 1px dashed var(--border);
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--cobalt);
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+      &:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
+      &:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
     }
 
     /* Accessible Tabs (Modern Web Guidance compliant) */
@@ -802,7 +774,7 @@
       background: transparent;
       color: var(--text-muted);
       font-family: var(--font-display);
-      font-size: 14.5px;
+      font-size: 15px;
       font-weight: 600;
       padding: 12px 18px;
       cursor: pointer;
@@ -827,12 +799,12 @@
     .tab-panels { display: grid; }
     .tab-panels > [role="tabpanel"] { grid-area: 1 / 1; }
 
-    /* Padding/bg/border on inner wrapper (never on [role="tabpanel"] with hidden="until-found") */
+    /* Inner wrapper carries padding/bg/border (never [role="tabpanel"] with hidden="until-found") */
     .panel-card {
-      padding: clamp(20px, 3vw, 32px);
+      padding: clamp(20px, 3vw, 30px);
     }
 
-    .audience-grid {
+    .split-grid {
       display: grid;
       grid-template-columns: 1.05fr 0.95fr;
       gap: 28px;
@@ -840,7 +812,7 @@
     }
 
     @media (max-width: 880px) {
-      .audience-grid { grid-template-columns: 1fr; }
+      .split-grid { grid-template-columns: 1fr; }
     }
 
     .benefit-list {
@@ -888,7 +860,7 @@
     .contrast-box {
       padding: 12px 14px;
       border-radius: var(--r-sm);
-      font-size: 12.8px;
+      font-size: 13px;
       border: 1px solid var(--border);
       background: var(--bg-panel);
       color: var(--text-muted);
@@ -919,102 +891,204 @@
       gap: 10px;
     }
 
-    .mini-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 10px 12px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: var(--r-xs);
-      font-size: 13px;
-    }
-
-    /* Four-Surface Console */
-    .console-shell {
+    /* Setup Section */
+    .setup-grid {
       display: grid;
-      grid-template-columns: 224px 1fr;
-      overflow: hidden;
-      min-height: 360px;
-    }
-
-    @media (max-width: 760px) {
-      .console-shell { grid-template-columns: 1fr; }
-    }
-
-    .console-nav {
-      background: var(--bg-panel);
-      border-inline-end: 1px solid var(--border);
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .console-btn {
-      text-align: left;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-muted);
-      padding: 9px 11px;
-      border-radius: var(--r-xs);
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      transition: background-color 0.15s ease, border-color 0.15s ease;
-      &:hover { background: var(--bg-surface); color: var(--text); }
-      &[aria-pressed="true"] {
-        background: var(--bg-surface);
-        color: var(--text);
-        border-color: var(--signal-border);
-        box-shadow: inset 3px 0 0 var(--signal);
-        font-weight: 600;
-      }
-      &:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; }
-    }
-
-    .console-stage {
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      background: var(--bg-surface);
-    }
-
-    /* Federated Contract Graph */
-    .fed-layout {
-      display: grid;
-      grid-template-columns: 1.2fr 0.8fr;
-      gap: 22px;
-      align-items: stretch;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-block-end: 26px;
     }
 
     @media (max-width: 940px) {
-      .fed-layout { grid-template-columns: 1fr; }
+      .setup-grid { grid-template-columns: 1fr; }
     }
 
-    .fed-card {
-      padding: 20px;
+    .setup-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-md);
+      padding: 18px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 12px;
     }
 
+    .setup-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .code-wrap {
+      position: relative;
+      margin-top: auto;
+    }
+
+    .code-wrap .copy-mini {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+    }
+
+    /* Accessible <details> FAQ Accordion (Modern Web Guidance) */
+    .faq-stack {
+      display: grid;
+      gap: 10px;
+      margin-block-start: 28px;
+    }
+
+    .faq-stack details {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-sm);
+      overflow: hidden;
+    }
+
+    .faq-stack summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 16px;
+      font-weight: 600;
+      font-size: 14.5px;
+      cursor: pointer;
+      color: var(--text);
+      &:hover { background: var(--bg-panel); }
+      &:focus-visible { outline: 2px solid var(--cobalt); outline-offset: -2px; }
+    }
+
+    .faq-stack summary::-webkit-details-marker { display: none; }
+
+    .faq-stack summary::before {
+      content: "";
+      inline-size: 14px;
+      block-size: 14px;
+      flex-shrink: 0;
+      background-color: var(--signal);
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' d='M4.2 5.7a.75.75 0 0 1 1.06 0L8 8.44l2.74-2.74a.75.75 0 1 1 1.06 1.06l-3.27 3.27a.75.75 0 0 1-1.06 0L4.2 6.76a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E") no-repeat center / contain;
+      rotate: -90deg;
+    }
+
+    .faq-stack details[open] > summary::before {
+      rotate: 0deg;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .faq-stack summary::before {
+        transition: rotate 0.2s ease;
+      }
+      .faq-stack details::details-content {
+        transition: block-size 0.25s ease, content-visibility 0.25s ease;
+        transition-behavior: allow-discrete;
+      }
+    }
+
+    .faq-stack details::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      contain: layout;
+    }
+
+    .faq-stack details:not([open])::details-content {
+      block-size: 0;
+    }
+
+    .faq-body {
+      padding: 0 16px 16px 40px;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .faq-body p { margin: 0 0 10px; }
+    .faq-body p:last-child { margin-bottom: 0; }
+
+    /* Table */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      background: var(--bg-surface);
+      margin-top: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      text-align: left;
+    }
+
+    th, td {
+      padding: 10px 12px;
+      border-block-end: 1px solid var(--border);
+    }
+
+    th {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      background: var(--bg-panel);
+    }
+
+    tr:last-child td { border-block-end: none; }
+
+    /* Honest v0.1 vs Roadmap Grid */
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+
+    @media (max-width: 820px) {
+      .roadmap-grid { grid-template-columns: 1fr; }
+    }
+
+    .road-card {
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .road-item {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 13px;
+      border-radius: var(--r-xs);
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      font-size: 13.5px;
+    }
+
+    .road-item strong {
+      display: block;
+      margin-bottom: 2px;
+      color: var(--text);
+    }
+
+    .road-item span {
+      color: var(--text-muted);
+      font-size: 12.8px;
+    }
+
+    /* Compact Federation Preview SVG */
     .fed-svg-wrap {
       background: var(--bg-code);
       border: 1px solid #1f2a3e;
       border-radius: var(--r-sm);
-      padding: 14px;
+      padding: 12px;
       overflow-x: auto;
     }
 
     .fed-svg {
       width: 100%;
-      min-width: 470px;
+      min-width: 320px;
       height: auto;
       display: block;
     }
@@ -1025,163 +1099,8 @@
       transition: stroke 0.25s ease;
     }
 
-    /* File Anatomy Inspector */
-    .anatomy-grid {
-      display: grid;
-      grid-template-columns: 1.15fr 0.85fr;
-      gap: 22px;
-      align-items: start;
-    }
-
-    @media (max-width: 880px) {
-      .anatomy-grid { grid-template-columns: 1fr; }
-    }
-
-    .anatomy-file {
-      background: var(--bg-code);
-      color: #dbe4f3;
-      border-radius: var(--r-md);
-      padding: 16px;
-      font-family: var(--font-mono);
-      font-size: 12.2px;
-      line-height: 1.68;
-      border: 1px solid #222e44;
-    }
-
-    .zone {
-      display: block;
-      width: 100%;
-      text-align: left;
-      background: transparent;
-      color: inherit;
-      font: inherit;
-      border: 1px solid transparent;
-      border-radius: var(--r-xs);
-      padding: 9px 11px;
-      margin-block-end: 6px;
-      cursor: pointer;
-      white-space: pre-wrap;
-      transition: background-color 0.15s ease, border-color 0.15s ease;
-      &:hover {
-        background: rgba(139, 92, 246, 0.08);
-        border-color: rgba(139, 92, 246, 0.30);
-      }
-      &[aria-pressed="true"] {
-        background: rgba(252, 109, 38, 0.11);
-        border-color: #fc6d26;
-      }
-      &:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
-    }
-
-    .inspector-card {
-      padding: 22px;
-      position: sticky;
-      top: 82px;
-    }
-
-    /* Rust Engine Architecture Cards */
-    .arch-layers {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-      margin-block-start: 28px;
-    }
-
-    @media (max-width: 820px) {
-      .arch-layers { grid-template-columns: 1fr; }
-    }
-
-    .arch-card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--r-md);
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .crate-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: auto;
-      padding-top: 10px;
-    }
-
-    .crate-pill {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 3px;
-      background: var(--bg-panel);
-      border: 1px solid var(--border);
-      color: var(--text-muted);
-    }
-
-    /* Table */
-    .table-wrap {
-      overflow-x: auto;
-      border: 1px solid var(--border-strong);
-      border-radius: var(--r-md);
-      background: var(--bg-surface);
-      margin-block-start: 24px;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13.5px;
-      text-align: left;
-    }
-
-    th, td {
-      padding: 12px 16px;
-      border-block-end: 1px solid var(--border);
-    }
-
-    th {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--text-muted);
-      background: var(--bg-panel);
-    }
-
-    tr:last-child td { border-block-end: none; }
-
-    /* Quickstart Deck */
-    .quickstart-box {
-      padding: clamp(24px, 4vw, 40px);
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 28px;
-      align-items: center;
-    }
-
-    @media (max-width: 860px) {
-      .quickstart-box { grid-template-columns: 1fr; }
-    }
-
-    .cmd-list { display: grid; gap: 8px; }
-
-    .cmd-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      background: var(--bg-code);
-      color: #e2e8f0;
-      padding: 10px 14px;
-      border-radius: var(--r-xs);
-      border: 1px solid #1e283b;
-      font-family: var(--font-mono);
-      font-size: 12.2px;
-    }
-
     footer {
-      padding-block: 32px;
+      padding-block: 30px;
       font-size: 13px;
       color: var(--text-muted);
       background: var(--bg-inset);
@@ -1197,7 +1116,7 @@
 
     .footer-links {
       display: flex;
-      gap: 16px;
+      gap: 18px;
       align-items: center;
     }
 
@@ -1209,9 +1128,9 @@
       &:hover { color: var(--signal); }
     }
 
-    /* Progressive-enhancement native scroll reveals (Modern Web Guidance) */
+    /* Progressive-enhancement native scroll reveals */
     @media (prefers-reduced-motion: no-preference) {
-      .arch-card, .pipe-step {
+      .step-card, .setup-card {
         transition: transform 0.2s ease, border-color 0.2s ease;
         &:hover {
           transform: translateY(-2px);
@@ -1222,8 +1141,8 @@
       @supports ((animation-timeline: view()) and (animation-range: entry)) {
         @keyframes ply-reveal {
           from {
-            opacity: 0.15;
-            transform: translateY(16px);
+            opacity: 0.2;
+            transform: translateY(14px);
           }
           to {
             opacity: 1;
@@ -1234,7 +1153,7 @@
         .scroll-reveal {
           animation: ply-reveal auto linear backwards;
           animation-timeline: view(block);
-          animation-range: entry 0% entry 28%;
+          animation-range: entry 0% entry 26%;
         }
       }
     }
@@ -1243,25 +1162,7 @@
 <body>
   <a href="#main" class="skip-link">Skip to main content</a>
 
-  <!-- Industrial Telemetry Strip -->
-  <div class="telemetry-bar" role="region" aria-label="System specification telemetry">
-    <div class="container telemetry-inner">
-      <div class="telemetry-group">
-        <span><span class="led" aria-hidden="true"></span>SYS // PLY-DOCS v0.1.0</span>
-        <span class="t-sep">|</span>
-        <span>ENGINE: RUST + AST GRAPH</span>
-        <span class="t-sep">|</span>
-        <span>DOGFOOD CHECK: 17ms (11/11 ANCHORS)</span>
-      </div>
-      <div class="telemetry-group">
-        <span>LICENSE: AGPL-3.0 / COMMERCIAL</span>
-        <span class="t-sep">|</span>
-        <span>CRATE: ply-docs → BIN: ply</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- Sticky Header -->
+  <!-- Single-Row Sticky Header -->
   <header class="site-header">
     <div class="container header-inner">
       <a href="#" class="brand">
@@ -1271,17 +1172,16 @@
           <rect x="6" y="5" width="20" height="5" rx="1.5" fill="#fc6d26"/>
         </svg>
         <span>Ply</span>
-        <span class="brand-pkg">ply-docs</span>
+        <span class="brand-pkg">v0.2</span>
       </a>
 
       <nav aria-label="Primary">
         <ul class="nav-links">
-          <li><a href="#simulator"><span class="nav-idx">01</span>Simulator</a></li>
-          <li><a href="#lifecycle"><span class="nav-idx">02</span>Lifecycle</a></li>
-          <li><a href="#audiences"><span class="nav-idx">03</span>Lenses</a></li>
-          <li><a href="#surfaces"><span class="nav-idx">04</span>Surfaces</a></li>
-          <li><a href="#federation"><span class="nav-idx">05</span>Contracts</a></li>
-          <li><a href="#format"><span class="nav-idx">06</span>Engine</a></li>
+          <li><a href="#problem">How It Works</a></li>
+          <li><a href="#demo">Live Demo</a></li>
+          <li><a href="#impact">For You &amp; Teams</a></li>
+          <li><a href="#setup">2-Min Setup</a></li>
+          <li><a href="#roadmap">Roadmap</a></li>
         </ul>
       </nav>
 
@@ -1291,79 +1191,117 @@
           <span class="theme-opt-light"><span aria-hidden="true">☀</span><span>Light</span></span>
         </button>
         <a href="https://github.com/drewjst/ply-docs" class="btn-secondary btn-sm" target="_blank" rel="noopener">GitHub</a>
-        <a href="#quickstart" class="btn-primary btn-sm">Install CLI</a>
+        <a href="#setup" class="btn-primary btn-sm">Try in 2 Min</a>
       </div>
     </div>
   </header>
 
   <main id="main">
-    <!-- 01 // HERO + SOURCEGRAPH-STYLE LIVE DRIFT WORKBENCH -->
-    <section class="hero" id="simulator">
+    <!-- 01 // HERO: PAIN FIRST, IMMEDIATE VALUE -->
+    <section class="hero" id="problem">
       <div class="container">
-        <div class="hero-grid">
+        <div class="hero-top">
           <div>
             <div class="sec-kicker">
-              <span class="sec-kicker-num">01</span>
-              <span>Code-Bound Engineering Knowledge Engine</span>
+              <span class="sec-kicker-num">PLAIN MARKDOWN IN GIT</span>
+              <span>SINGLE RUST BINARY · ZERO LOCK-IN</span>
             </div>
-            <h1>Documentation <span class="grad-text">compiled</span> against your AST.</h1>
+            <h1>Stop AI agents and refactors from breaking rules <span class="grad-text">buried in stale docs.</span></h1>
             <p class="lead">
-              Agents ship code 10× faster than teams update wikis. <strong>Ply</strong> is a single Rust binary that cross-bonds your repo’s plain Markdown to live AST symbols—quietly catching drift, compiling surgical agent context via MCP, and contract-testing docs across microservices.
+              <strong>Ply</strong> links your existing Markdown docs to real functions, files, and tests in your codebase.
+              Coding agents automatically load <em>only</em> the active rules for the files they edit—and CI catches stale docs and posts PR drift reports before bad code merges.
             </p>
             <div class="hero-actions">
-              <div class="install-pill">
-                <span><span class="t-dim">$</span> cargo install ply-docs</span>
-                <button type="button" class="copy-mini" data-copy="cargo install ply-docs">Copy</button>
-              </div>
-              <a href="https://github.com/drewjst/ply-docs" class="btn-secondary" target="_blank" rel="noopener">View Source →</a>
-              <a href="#federation" class="btn-secondary">Cross-Repo Contracts</a>
+              <a href="#setup" class="btn-primary">Add to a Repo in 2 Minutes →</a>
+              <a href="#demo" class="btn-secondary">Watch It Catch a Bug</a>
+              <a href="https://github.com/drewjst/ply-docs" class="btn-secondary" target="_blank" rel="noopener">View Source</a>
             </div>
           </div>
 
-          <div class="spec-strip" aria-label="Benchmark telemetry">
-            <div class="spec-cell">
-              <div class="spec-k">Check Latency</div>
-              <div class="spec-v" style="color: var(--ok);">17 ms</div>
-              <div class="spec-d">Incremental AST &amp; anchor verification in Rust</div>
+          <div class="proof-box" aria-label="Measured on ply-docs self-dogfooded repository">
+            <div class="proof-head">
+              <span>DOGFOODED ON PLY-DOCS</span>
+              <span style="color: var(--ok);">● 130/130 PASS</span>
             </div>
-            <div class="spec-cell">
-              <div class="spec-k">Context Load</div>
-              <div class="spec-v" style="color: var(--violet);">−95.6%</div>
-              <div class="spec-d">Token reduction vs. naive repo doc scans</div>
-            </div>
-            <div class="spec-cell">
-              <div class="spec-k">App Coupling</div>
-              <div class="spec-v" style="color: var(--signal);">0 deps</div>
-              <div class="spec-d">Zero runtime libraries; plain <code>.md</code> in git</div>
-            </div>
-            <div class="spec-cell">
-              <div class="spec-k">Org Contracts</div>
-              <div class="spec-v" style="color: var(--cobalt);">SHA-256</div>
-              <div class="spec-d">Cross-repo pinning via <code>ply.lock</code></div>
+            <div class="proof-grid">
+              <div class="proof-cell">
+                <div class="proof-val" style="color: var(--ok);">130</div>
+                <div class="proof-lbl">Anchors verified across 468 symbols (~230ms)</div>
+              </div>
+              <div class="proof-cell">
+                <div class="proof-val" style="color: var(--violet);">−98.4%</div>
+                <div class="proof-lbl">Agent tokens (360 vs. 22,188)</div>
+              </div>
+              <div class="proof-cell">
+                <div class="proof-val" style="color: var(--signal);">0 deps</div>
+                <div class="proof-lbl">Plain <code>.md</code> files; zero app coupling</div>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- LIVE CODE <-> DOC DRIFT WORKBENCH -->
-        <div class="ind-frame workbench" role="region" aria-label="Interactive Code to Doc Drift Simulator">
+        <!-- 3-STEP MENTAL MODEL -->
+        <div class="three-step">
+          <div class="step-card">
+            <div class="step-num">STEP 01 · LINK A RULE</div>
+            <h3>Keep writing normal Markdown</h3>
+            <p>Reference a function, file, or test inside your existing doc with <code>[[sym:...]]</code>, <code>[[file:...]]</code>, or <code>[[test:...]]</code>. No wiki migration, no forced YAML on every note.</p>
+            <div class="step-snippet">docs/invariants/idempotent-writes.md</div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">STEP 02 · FEED YOUR AGENT</div>
+            <h3>Surgical context, zero bloat</h3>
+            <p>Before editing a file, your agent runs one command and receives <em>only</em> the active invariants &amp; ADRs tied to that file—with dead RFCs stripped out.</p>
+            <div class="step-snippet">$ ply context --for src/billing/charge.rs</div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">STEP 03 · CATCH DRIFT IN CI</div>
+            <h3>Unit tests for your engineering docs</h3>
+            <p>When a PR renames a function, changes its signature, or alters its logic, Ply flags the exact doc section before merge—so docs never quietly rot.</p>
+            <div class="step-snippet">$ ply check --strict</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 // INTERACTIVE TUESDAY PR STORY: WITHOUT PLY VS WITH PLY -->
+    <section id="demo">
+      <div class="container">
+        <div class="section-head">
+          <div class="sec-kicker">
+            <span class="sec-kicker-num">LIVE WALKTHROUGH</span>
+            <span>A NORMAL TUESDAY PULL REQUEST</span>
+          </div>
+          <h2>Watch what happens when an AI agent refactors <code>charge()</code>.</h2>
+          <p class="lead">
+            Your team has a hard rule in <code>docs/</code>: every billing charge must persist a 24-hour idempotency key before calling Stripe. Click through each step to compare <strong>today</strong> vs. <strong>with Ply</strong>.
+          </p>
+        </div>
+
+        <div class="ind-frame workbench scroll-reveal" role="region" aria-label="Interactive walkthrough comparing development without Ply and with Ply">
           <div class="wb-toolbar">
             <div class="wb-ident">
-              <span>LIVE DRIFT COMPILER</span>
-              <span id="sim-status" class="status-pill status-ok">Verified · 3 Anchors Fresh</span>
+              <span>SCENARIO</span>
+              <span id="sim-status" class="status-pill status-err">Silent Bug · Docs Now Lie</span>
             </div>
-            <div class="sim-controls" role="group" aria-label="Simulate agent code changes">
-              <button type="button" class="sim-btn" data-sim="healthy" aria-pressed="true">01 Baseline</button>
-              <button type="button" class="sim-btn" data-sim="body" aria-pressed="false">02 Agent Logic Edit</button>
-              <button type="button" class="sim-btn" data-sim="sig" aria-pressed="false">03 Drop Idempotency</button>
-              <button type="button" class="sim-btn" data-sim="rename" aria-pressed="false">04 Rename Symbol</button>
+            <div class="sim-controls" role="group" aria-label="Choose walkthrough step">
+              <button type="button" class="sim-btn" data-sim="without" aria-pressed="true">01 Without Ply</button>
+              <button type="button" class="sim-btn" data-sim="context" aria-pressed="false">02 Agent Asks Ply</button>
+              <button type="button" class="sim-btn" data-sim="body" aria-pressed="false">03 Logic Edit (Warn)</button>
+              <button type="button" class="sim-btn" data-sim="sig" aria-pressed="false">04 Param Dropped (Block)</button>
+              <button type="button" class="sim-btn" data-sim="rename" aria-pressed="false">05 Function Renamed</button>
             </div>
           </div>
+
+          <div class="wb-story-banner" id="sim-story"></div>
 
           <div class="wb-split">
             <div class="wb-pane">
               <div class="pane-bar">
                 <span>docs/invariants/idempotent-writes.md</span>
-                <span style="color: #a78bfa;">kind: invariant · authority: binding</span>
+                <span id="sim-doc-meta" style="color: #94a3b8;">plain markdown</span>
               </div>
               <pre class="code-box" id="sim-doc"></pre>
             </div>
@@ -1371,7 +1309,7 @@
             <div class="wb-pane">
               <div class="pane-bar">
                 <span>src/billing/charge.rs</span>
-                <span id="sim-hash" style="color: #60a5fa;">sig:77ae10 · body:9b41c2</span>
+                <span id="sim-hash" style="color: #60a5fa;">untracked</span>
               </div>
               <pre class="code-box" id="sim-code"></pre>
             </div>
@@ -1379,238 +1317,164 @@
 
           <div class="wb-terminal">
             <div class="term-header">
-              <span class="mono"><span class="t-dim">$</span> <span class="t-sig">ply</span> check --strict</span>
-              <button type="button" id="toggle-agent-payload" class="copy-mini" aria-expanded="false">Inspect <code>ply context</code> Agent Payload (266 tok)</button>
+              <span class="mono" id="sim-cmd"></span>
+              <span class="mono t-dim" id="sim-outcome"></span>
             </div>
             <pre class="term-out" id="sim-term"></pre>
-            <div id="agent-payload-box" hidden style="margin-top: 12px; padding-top: 12px; border-top: 1px dashed #24314a;">
-              <div class="t-vio" style="margin-bottom: 6px; font-weight: 600;">$ ply context --for src/billing/charge.rs --budget 4000 --json</div>
-              <pre class="term-out t-dim">{
-  "resolved_symbols": ["BillingService::charge"],
-  "tokens_used": 266, "naive_repo_doc_tokens": 6024, "pruned_superseded_adrs": 6,
-  "slices": [
-    { "id": "inv/idempotent-writes", "authority": "binding", "editable_by_agent": false },
-    { "id": "adr/014-retry-storm",   "authority": "historical", "status": "accepted" },
-    { "id": "ext:checkout::spec/payment-retries", "pinned_version": "2.4.0", "digest": "sha256:9f4a" }
-  ]
-}</pre>
-            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 02 // GITLAB-INSPIRED ZERO-CEREMONY LIFECYCLE -->
-    <section id="lifecycle">
+    <!-- 03 // CONCRETE VALUE FOR INDIVIDUALS, TEAMS, AND SCALING ORGS -->
+    <section id="impact">
       <div class="container">
         <div class="section-head">
           <div class="sec-kicker">
-            <span class="sec-kicker-num">02</span>
-            <span>Zero-Ceremony Engineering Loop</span>
+            <span class="sec-kicker-num">IMMEDIATE IMPACT</span>
+            <span>HOW IT HELPS YOU ON DAY 1</span>
           </div>
-          <h2>Quietly catches drift across every stage of delivery.</h2>
-          <p class="lead">No forced YAML on every note and no wiki migration. Ply runs invisibly behind git, your editor, your agents, and CI—escalating only when real invariants or contracts move.</p>
+          <h2>Built for solo speed today—and team sanity as codebases grow.</h2>
+          <p class="lead">You don't need an org-wide rollout to feel the win. Start on one repository in two minutes and grow only if you need more.</p>
         </div>
 
-        <div class="pipeline-rail scroll-reveal">
-          <div class="pipe-step">
-            <div class="pipe-num"><span>STAGE 01</span><span>AUTHOR</span></div>
-            <h3>Plain Markdown</h3>
-            <p style="font-size:13px; color:var(--text-muted); margin:0;">Write standard <code>.md</code> in git. Add optional frontmatter and <code>[[sym:...]]</code> anchors only where truth matters.</p>
-            <div class="pipe-cmd">docs/invariants/*.md</div>
-          </div>
-          <div class="pipe-step">
-            <div class="pipe-num"><span>STAGE 02</span><span>INDEX</span></div>
-            <h3>AST Fingerprints</h3>
-            <p style="font-size:13px; color:var(--text-muted); margin:0;">Computes normalized <code>sig_hash</code> &amp; <code>body_hash</code> across Rust, TS, Python, Go, and Protobuf in milliseconds.</p>
-            <div class="pipe-cmd">.ply/anchors.lock</div>
-          </div>
-          <div class="pipe-step">
-            <div class="pipe-num"><span>STAGE 03</span><span>GUIDE</span></div>
-            <h3>Agent Context</h3>
-            <p style="font-size:13px; color:var(--text-muted); margin:0;">MCP compiles authority-ranked slices for target files—pruning dead ADRs and scratchpads automatically.</p>
-            <div class="pipe-cmd">ply context --for …</div>
-          </div>
-          <div class="pipe-step">
-            <div class="pipe-num"><span>STAGE 04</span><span>VERIFY</span></div>
-            <h3>PR Knowledge Gate</h3>
-            <p style="font-size:13px; color:var(--text-muted); margin:0;">Blocks broken anchors &amp; signature drift in CI while surfacing a crisp Intent Diff before code review.</p>
-            <div class="pipe-cmd">ply check --strict</div>
-          </div>
-          <div class="pipe-step">
-            <div class="pipe-num"><span>STAGE 05</span><span>FEDERATE</span></div>
-            <h3>Org Contract Graph</h3>
-            <p style="font-size:13px; color:var(--text-muted); margin:0;">Publishes signed <code>ply-manifest.json</code> to OCI/S3 so downstream services pin contracts and run blast-radius checks.</p>
-            <div class="pipe-cmd">ply check --can-i-deploy</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 03 // MULTI-AUDIENCE LENS -->
-    <section id="audiences">
-      <div class="container">
-        <div class="section-head">
-          <div class="sec-kicker">
-            <span class="sec-kicker-num">03</span>
-            <span>One Graph · Four Lenses</span>
-          </div>
-          <h2>Engineered for humans steering systems and agents shipping code.</h2>
-          <p class="lead">Select a lens to see how Ply upgrades day-to-day workflows across ICs, agent platforms, engineering leadership, and spec authors.</p>
-        </div>
-
-        <div class="tabs scroll-reveal" data-tabs="audience">
-          <div class="tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Choose your audience perspective">
-            <button type="button" role="tab" id="aud-tab-eng" aria-selected="true" focusgroupstart>Staff &amp; IC Engineers</button>
-            <button type="button" role="tab" id="aud-tab-agent" aria-selected="false">AI Agents &amp; Platforms</button>
-            <button type="button" role="tab" id="aud-tab-lead" aria-selected="false">Engineering Leaders &amp; CTOs</button>
-            <button type="button" role="tab" id="aud-tab-pm" aria-selected="false">Product &amp; Spec Authors</button>
+        <div class="tabs scroll-reveal" data-tabs="impact">
+          <div class="tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Choose workflow perspective">
+            <button type="button" role="tab" id="tab-solo" aria-selected="true" focusgroupstart>You + AI Coding Agents</button>
+            <button type="button" role="tab" id="tab-team" aria-selected="false">Your Team &amp; PR Reviews</button>
+            <button type="button" role="tab" id="tab-org" aria-selected="false">Multi-Repo Vision (v0.5)</button>
           </div>
 
           <div class="tab-panels">
-            <!-- Engineers -->
-            <div role="tabpanel" aria-labelledby="aud-tab-eng" tabindex="0">
+            <!-- Tab 1: Solo + AI Agents -->
+            <div role="tabpanel" aria-labelledby="tab-solo" tabindex="0">
               <div class="ind-frame panel-card">
-                <div class="audience-grid">
+                <div class="split-grid">
                   <div>
-                    <span class="status-pill status-cobalt" style="margin-bottom: 12px;">In-Editor &amp; Git Native</span>
-                    <h3>Hover any symbol. See every invariant and ADR that governs it.</h3>
-                    <p style="color: var(--text-muted); margin-top: 6px;">Stop digging through stale wikis and Slack archaeology before modifying core code. Ply’s Rust LSP brings architectural ground truth straight onto your functions and types.</p>
+                    <span class="status-pill status-ok" style="margin-bottom: 12px;">Works Today</span>
+                    <h3>Stop pasting 10 docs into prompts—or fixing avoidable agent bugs.</h3>
+                    <p style="color: var(--text-muted); margin-top: 6px;">
+                      Coding agents fail when critical rules sit buried next to old RFCs and scratch notes. Add 4 lines to <code>AGENTS.md</code> and your agent pulls the exact rules for whichever file it's about to touch.
+                    </p>
                     <ul class="benefit-list">
-                      <li><span class="check-dot">✓</span><span><strong>Refactor-safe anchors:</strong> Rename <code>BillingService::charge</code> and Ply matches its AST body hash to propose an automatic re-anchor in 17ms.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Zero runtime footprint:</strong> One static binary (<code>ply</code>) + optional <code>ply.toml</code>. Never imported by app code.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Queryable topology:</strong> Embedded <code>ply-graph</code> blocks stay live instead of hand-drawn Mermaid diagrams that rot in 48 hours.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Works with any agent today:</strong> Claude Code, Cursor, Codex, or Antigravity can call <code>ply context --for &lt;file&gt;</code> right from the shell.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Auto-prunes dead decisions:</strong> Docs marked <code>status: superseded</code> or <code>deprecated</code> are stripped out automatically so agents never follow old ADRs.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Explicit guardrails &amp; evidence tiers:</strong> Invariants emit <code>editable_by_agent: false</code> and report whether each rule is backed by a real <code>[[test:...]]</code>.</span></li>
                     </ul>
                     <div class="contrast-strip">
-                      <div class="contrast-box"><strong>Before</strong>Broken <code>auth.ts:142</code> line links and copy-pasted code nobody trusts.</div>
-                      <div class="contrast-box after"><strong>With Ply</strong>Dual AST hashes pinpoint the exact doc section that drifted.</div>
+                      <div class="contrast-box"><strong>Before</strong>22,000+ tokens of mixed docs in context—or agent misses the rule completely.</div>
+                      <div class="contrast-box after"><strong>With Ply</strong>360 tokens of exact, test-backed rules for the file being edited.</div>
                     </div>
                   </div>
                   <div class="visual-frame">
-                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">IDE HOVER · ply lsp</div>
-                    <pre class="code-box code-rounded" style="font-size: 12px; padding: 12px;"><span class="tok-k">pub async fn</span> <span class="tok-f" style="text-decoration: underline wavy #fc6d26;">charge</span>(&amp;self, req: ChargeReq) -&gt; Result&lt;Receipt&gt;</pre>
-                    <div style="background: var(--bg-surface); border: 1px solid var(--violet-border); border-radius: var(--r-xs); padding: 12px; font-size: 12.5px;">
-                      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                        <strong class="mono" style="color: var(--violet);">Ply · 3 Bound Docs</strong>
-                        <span class="status-pill status-ok">Fresh</span>
-                      </div>
-                      <div style="display:grid; gap:6px;">
-                        <div><span class="mono" style="color:var(--err);">[INV]</span> <strong>idempotent-writes</strong> — Persist key before PSP dispatch</div>
-                        <div><span class="mono" style="color:var(--cobalt);">[ADR]</span> <strong>014-retry-storm</strong> — Accepted (supersedes ADR-003)</div>
-                        <div><span class="mono" style="color:var(--ok);">[EXT]</span> <strong>checkout-service@2.4</strong> — 24h retry TTL contract</div>
-                      </div>
-                    </div>
+                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">REAL OUTPUT FROM THIS REPO · ply context</div>
+                    <pre class="code-box code-rounded" style="font-size: 11.6px; padding: 14px;"><span class="t-dim">$</span> <span class="t-sig">ply</span> context --for crates/ply-core/src/config.rs
+
+<span class="tok-f"># Ply Context Bundle (360 / 6000 tok · naive: 22188 tok)</span>
+
+<span class="tok-o">## [INVARIANT] Zero Ceremony &amp; Plain-Markdown</span>
+<span class="tok-c">- Authority: Binding | Agent Editable: false | Evidence: Tested</span>
+<span class="tok-c">- Why: anchors `PlyConfig::load_or_default`,</span>
+<span class="tok-c">       `loads_defaults_when_ply_toml_is_absent`</span>
+
+1. [[sym:PlyConfig::load_or_default]] succeeds without ply.toml.
+2. Plain .md files without frontmatter parse without error.</pre>
                   </div>
                 </div>
               </div>
             </div>
 
-            <!-- Agents -->
-            <div role="tabpanel" aria-labelledby="aud-tab-agent" hidden="until-found">
+            <!-- Tab 2: Teams & PR Reviews -->
+            <div role="tabpanel" aria-labelledby="tab-team" hidden="until-found">
               <div class="ind-frame panel-card">
-                <div class="audience-grid">
+                <div class="split-grid">
                   <div>
-                    <span class="status-pill status-violet" style="margin-bottom: 12px;">MCP Server &amp; Deterministic CLI</span>
-                    <h3>Surgical context compilation—not "grep the whole docs/ tree."</h3>
-                    <p style="color: var(--text-muted); margin-top: 6px;">Coding agents hallucinate when dead RFCs, scratchpads, and binding invariants sit side-by-side. Ply compiles an authority-ranked, token-budgeted slice for the exact files being edited.</p>
+                    <span class="status-pill status-ok" style="margin-bottom: 12px;">Works Today</span>
+                    <h3>Catch stale docs inside the PR that broke them—not during an outage.</h3>
+                    <p style="color: var(--text-muted); margin-top: 6px;">
+                      Nobody remembers to check <code>docs/</code> during a fast refactor. Ply tracks each anchored symbol's signature and formatter-stable AST body hash in <code>.ply/anchors.lock</code>—and posts a Markdown PR drift report via <code>ply diff</code>.
+                    </p>
                     <ul class="benefit-list">
-                      <li><span class="check-dot">✓</span><span><strong>Epistemic guardrails:</strong> <code>invariant</code> and <code>contract</code> slices emit <code>editable_by_agent: false</code>; <code>scratch</code> is excluded by default.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Automatic dead-ADR pruning:</strong> Follows <code>superseded_by</code> edges so agents never implement obsolete decisions.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Offline cross-repo awareness:</strong> Injects pinned upstream contracts from <code>ply.lock</code> without cloning other repos.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Formatter-stable Tree-sitter AST:</strong> Prettier, <code>rustfmt</code>, <code>gofmt -s</code>, comments, and line shifts never trigger false drift alarms.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>PR Review Reports out of the box:</strong> <code>ply diff main --format markdown</code> summarizes unacknowledged drift and binding doc changes directly on pull requests.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Polyglot adapters + universal file hashes:</strong> Tree-sitter symbol &amp; test anchors for Rust, TypeScript, Python, and Go, plus <code>[[file:...]]</code> content hashes in any language.</span></li>
                     </ul>
                     <div class="contrast-strip">
-                      <div class="contrast-box"><strong>Before</strong>6k–45k tokens of mixed prose, dead RFCs &amp; guessed API rules.</div>
-                      <div class="contrast-box after"><strong>With Ply</strong>266–900 tokens of verified invariants, active ADRs &amp; pinned contracts.</div>
+                      <div class="contrast-box"><strong>Before</strong>Docs silently rot after every refactor; new hires stop trusting <code>docs/</code>.</div>
+                      <div class="contrast-box after"><strong>With Ply</strong>Fast CI gate + PR diff report flag exact stale sections while context is fresh.</div>
                     </div>
                   </div>
                   <div class="visual-frame">
-                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">MCP EXECUTION TRACE · ply mcp</div>
-                    <div class="mini-row">
-                      <span><strong class="mono">01. ply_context</strong><br><span style="color:var(--text-muted); font-size:12px;">paths: ["crates/ply-core/src/graph.rs"]</span></span>
-                      <span class="status-pill status-ok">12 ms</span>
-                    </div>
-                    <div class="mini-row">
-                      <span><strong class="mono">02. Authority Rank &amp; Prune</strong><br><span style="color:var(--text-muted); font-size:12px;">+2 binding invariants, −6 superseded/irrelevant</span></span>
-                      <span class="status-pill status-violet">266 tok</span>
-                    </div>
-                    <div class="mini-row">
-                      <span><strong class="mono">03. ply_check</strong><br><span style="color:var(--text-muted); font-size:12px;">Deterministic self-check before PR creation</span></span>
-                      <span class="status-pill status-ok">Pass</span>
-                    </div>
+                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">REAL OUTPUT FROM THIS REPO · ply check &amp; diff</div>
+                    <pre class="code-box code-rounded" style="font-size: 11.6px; padding: 14px;"><span class="t-dim">$</span> <span class="t-sig">ply</span> check
+<span class="t-ok">ply check:</span> 10 docs, 18 source files (468 symbols),
+130 anchors verified, 0 not checkable, in <strong>234ms</strong>
+binding docs: 2 (2 backed by a test, 0 prose only)
+
+<span class="t-dim">$</span> <span class="t-sig">ply</span> diff main --format markdown
+Ply (`main`): <strong>0 unacknowledged</strong>, 35 acknowledgments,
+0 binding added, 0 binding removed.</pre>
                   </div>
                 </div>
               </div>
             </div>
 
-            <!-- Leaders -->
-            <div role="tabpanel" aria-labelledby="aud-tab-lead" hidden="until-found">
+            <!-- Tab 3: Multi-Repo Vision -->
+            <div role="tabpanel" aria-labelledby="tab-org" hidden="until-found">
               <div class="ind-frame panel-card">
-                <div class="audience-grid">
+                <div class="split-grid">
                   <div>
-                    <span class="status-pill status-signal" style="margin-bottom: 12px;">Governance at Agent Velocity</span>
-                    <h3>Review the Knowledge Diff before reading 1,500 lines of agent code.</h3>
-                    <p style="color: var(--text-muted); margin-top: 6px;">When agents write 80% of diffs, human review bandwidth is the bottleneck. Ply surfaces architectural impact, invariant safety, and cross-service blast radius at the top of every PR.</p>
+                    <span class="status-pill status-violet" style="margin-bottom: 12px;">Manifest in v0.1 · Full Federation v0.5</span>
+                    <h3>Contract-test cross-service assumptions without a monorepo.</h3>
+                    <p style="color: var(--text-muted); margin-top: 6px;">
+                      Hardcoded GitHub URLs between microservices break silently. Ply already exports signed contract manifests via <code>ply manifest</code>; upcoming <code>ply.lock</code> pinning and <code>--can-i-deploy</code> will surface downstream blast radius before breaking another team.
+                    </p>
                     <ul class="benefit-list">
-                      <li><span class="check-dot">✓</span><span><strong>PR Knowledge Diffs:</strong> Instantly see which invariants were touched, which specs advanced, and what changed semantically.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Zero-manual Org Graph:</strong> Aggregate every repo’s <code>ply-manifest.json</code> + <code>ply.lock</code> into a live company-wide architecture catalog.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong><code>--can-i-deploy</code> for Architecture:</strong> Catch breaking cross-team doc and schema assumptions before merge.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Available today:</strong> Mark docs <code>export: true</code> and emit <code>ply-manifest.json</code> with content hashes &amp; anchors.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Coming in v0.5:</strong> Downstream repos pin upstream versions in <code>ply.lock</code> so agents load upstream contracts offline.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Coming in v0.5:</strong> Provider PRs run <code>ply check --can-i-deploy</code> to list every affected consumer repo.</span></li>
                     </ul>
-                    <div class="contrast-strip">
-                      <div class="contrast-box"><strong>Before</strong>Blindly approving huge AI PRs while Backstage YAML rots.</div>
-                      <div class="contrast-box after"><strong>With Ply</strong>Enforceable invariants &amp; automated multi-repo org topology.</div>
-                    </div>
+                    <button type="button" id="fed-toggle" class="sim-btn" aria-pressed="false" style="margin-top: 4px;">Simulate Breaking Contract Change</button>
                   </div>
                   <div class="visual-frame">
-                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">GITHUB PR #418 · PLY KNOWLEDGE DIFF</div>
-                    <div class="mini-row">
-                      <span><strong>Invariants Touched</strong><br><span style="color:var(--text-muted); font-size:12px;"><code>inv/idempotent-writes</code> (@payments-core)</span></span>
-                      <span class="status-pill status-warn">Approval</span>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                      <span class="mono" style="font-size: 11px; color: var(--text-muted);">CONCEPT PREVIEW · CROSS-REPO BLAST RADIUS</span>
+                      <span id="fed-badge" class="status-pill status-ok">Deploy Safe</span>
                     </div>
-                    <div class="mini-row">
-                      <span><strong>Specs Advanced</strong><br><span style="color:var(--text-muted); font-size:12px;"><code>spec/partial-refunds</code>: approved → verified</span></span>
-                      <span class="status-pill status-ok">4/4 Tests</span>
-                    </div>
-                    <div class="mini-row">
-                      <span><strong>Downstream Blast Radius</strong><br><span style="color:var(--text-muted); font-size:12px;">0 breaking changes across 3 consumer repos</span></span>
-                      <span class="status-pill status-ok">Safe</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+                    <div class="fed-svg-wrap">
+                      <svg class="fed-svg" viewBox="0 0 500 205" role="img" aria-label="Cross-repo contract preview between billing-service and downstream consumers">
+                        <path id="edge-1" class="edge-path" d="M 168 102 C 220 102, 232 44, 286 44" stroke="#34d399"/>
+                        <path id="edge-2" class="edge-path" d="M 168 102 C 225 102, 232 102, 286 102" stroke="#34d399"/>
+                        <path id="edge-3" class="edge-path" d="M 168 102 C 220 102, 232 160, 286 160" stroke="#a78bfa" stroke-dasharray="5 4"/>
 
-            <!-- Product -->
-            <div role="tabpanel" aria-labelledby="aud-tab-pm" hidden="until-found">
-              <div class="ind-frame panel-card">
-                <div class="audience-grid">
-                  <div>
-                    <span class="status-pill status-ok" style="margin-bottom: 12px;">Specs Anchored to Real Tests</span>
-                    <h3>Know a spec is shipped because the tests and AST prove it.</h3>
-                    <p style="color: var(--text-muted); margin-top: 6px;">PRDs go stale the moment implementation starts. In Ply, human-readable specs link directly to code symbols and acceptance tests—turning git into a live verification board.</p>
-                    <ul class="benefit-list">
-                      <li><span class="check-dot">✓</span><span><strong>Linear-style Spec Board:</strong> Track <code>draft → approved → implemented → verified</code> straight from git and CI results.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Agent Spec Audits:</strong> Verify whether implementation code actually satisfies an edge case right from the spec doc.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Static Web Portal:</strong> Publish <code>ply build</code> on every merge for browser-native exploration without installing the CLI.</span></li>
-                    </ul>
-                    <div class="contrast-strip">
-                      <div class="contrast-box"><strong>Before</strong>"Did we ship the retry rule from the Q3 doc?" — Nobody knows.</div>
-                      <div class="contrast-box after"><strong>With Ply</strong>Spec anchors directly to <code>[[test:retry_24h]]</code> with live CI status.</div>
+                        <g transform="translate(8, 56)">
+                          <rect id="prov-rect" width="160" height="92" rx="7" fill="#0f1522" stroke="#34d399" stroke-width="2"/>
+                          <text x="12" y="21" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="9">PROVIDER</text>
+                          <text x="12" y="42" fill="#f1f5f9" font-family="Space Grotesk, sans-serif" font-weight="700" font-size="13.5">billing-service</text>
+                          <text id="prov-ver" x="12" y="62" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10">contract@2.4.0 · 24h</text>
+                          <text id="prov-hash" x="12" y="80" fill="#60a5fa" font-family="JetBrains Mono, monospace" font-size="9.5">sig: 77ae10c</text>
+                        </g>
+
+                        <g transform="translate(286, 16)">
+                          <rect id="cons-1" width="204" height="54" rx="6" fill="#0f1522" stroke="#34d399" stroke-width="1.5"/>
+                          <text x="12" y="22" fill="#f1f5f9" font-family="Space Grotesk, sans-serif" font-weight="600" font-size="12.5">checkout-service</text>
+                          <text id="cons-1-st" x="12" y="41" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="9.8">BINDING · pinned 2.4.0 ✓</text>
+                        </g>
+
+                        <g transform="translate(286, 75)">
+                          <rect id="cons-2" width="204" height="54" rx="6" fill="#0f1522" stroke="#34d399" stroke-width="1.5"/>
+                          <text x="12" y="22" fill="#f1f5f9" font-family="Space Grotesk, sans-serif" font-weight="600" font-size="12.5">subscriptions-worker</text>
+                          <text id="cons-2-st" x="12" y="41" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="9.8">BINDING · pinned 2.4.0 ✓</text>
+                        </g>
+
+                        <g transform="translate(286, 134)">
+                          <rect width="204" height="54" rx="6" fill="#0f1522" stroke="#a78bfa" stroke-width="1.3"/>
+                          <text x="12" y="22" fill="#f1f5f9" font-family="Space Grotesk, sans-serif" font-weight="600" font-size="12.5">ledger-reconciler</text>
+                          <text id="cons-3-st" x="12" y="41" fill="#a78bfa" font-family="JetBrains Mono, monospace" font-size="9.8">ADVISORY · pinned 2.3.1</text>
+                        </g>
+                      </svg>
                     </div>
-                  </div>
-                  <div class="visual-frame">
-                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">SPEC VERIFICATION MATRIX · ply ui</div>
-                    <div class="mini-row">
-                      <span><strong>spec/idempotent-retries</strong><br><span class="mono" style="color:var(--text-muted); font-size:11px;">3/3 acceptance tests passing</span></span>
-                      <span class="status-pill status-ok">Verified</span>
-                    </div>
-                    <div class="mini-row">
-                      <span><strong>spec/multi-currency-fx</strong><br><span class="mono" style="color:var(--text-muted); font-size:11px;">2/3 symbols bound · 1 test pending</span></span>
-                      <span class="status-pill status-cobalt">In Progress</span>
-                    </div>
-                    <div class="mini-row">
-                      <span><strong>spec/webhook-backoff</strong><br><span class="mono" style="color:var(--text-muted); font-size:11px;">Code modified 2 commits ago</span></span>
-                      <span class="status-pill status-warn">Drifted</span>
-                    </div>
+                    <pre class="code-box code-rounded" id="fed-term" style="font-size: 11.4px; padding: 12px;"></pre>
                   </div>
                 </div>
               </div>
@@ -1620,313 +1484,226 @@
       </div>
     </section>
 
-    <!-- 04 // FOUR SURFACES FROM ONE RUST BINARY -->
-    <section id="surfaces">
+    <!-- 04 // 2-MINUTE ZERO-CEREMONY SETUP -->
+    <section id="setup">
       <div class="container">
         <div class="section-head">
           <div class="sec-kicker">
-            <span class="sec-kicker-num">04</span>
-            <span>Single Static Binary · Four Surfaces</span>
+            <span class="sec-kicker-num">TRY IT NOW</span>
+            <span>2-MINUTE ADOPTION · ZERO LOCK-IN</span>
           </div>
-          <h2>CLI, Local App, Editor LSP, and Agent MCP—zero lock-in.</h2>
-          <p class="lead">Install <code>ply-docs</code> once to get the 3-letter <code>ply</code> binary. Every interface queries the exact same incremental Rust graph.</p>
+          <h2>Drop Ply into one repository today.</h2>
+          <p class="lead">
+            Don't rewrite your docs. Anchor your top 2 or 3 "never break this" rules, add 4 lines to <code>AGENTS.md</code>, and let CI protect them from drift.
+          </p>
         </div>
 
-        <div class="ind-frame console-shell scroll-reveal">
-          <div class="console-nav" role="group" aria-label="Ply runtime surfaces">
-            <div class="mono" style="font-size: 10.5px; color: var(--text-faint); padding: 4px 10px 8px; letter-spacing: 0.08em;">BIN // PLY (RUST)</div>
-            <button type="button" class="console-btn" data-surface="ui" aria-pressed="true"><span>Local App</span><span class="mono" style="font-size:11px;">ply ui</span></button>
-            <button type="button" class="console-btn" data-surface="mcp" aria-pressed="false"><span>Agent Server</span><span class="mono" style="font-size:11px;">ply mcp</span></button>
-            <button type="button" class="console-btn" data-surface="lsp" aria-pressed="false"><span>Editor Plugin</span><span class="mono" style="font-size:11px;">ply lsp</span></button>
-            <button type="button" class="console-btn" data-surface="ci" aria-pressed="false"><span>CI / PR Gate</span><span class="mono" style="font-size:11px;">ply check</span></button>
-          </div>
-          <div class="console-stage" id="surface-stage"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 05 // DISTRIBUTED SYSTEMS: CROSS-REPO CONTRACT TESTING -->
-    <section id="federation">
-      <div class="container">
-        <div class="section-head">
-          <div class="sec-kicker">
-            <span class="sec-kicker-num">05</span>
-            <span>Distributed Systems · Federated Contracts</span>
-          </div>
-          <h2>Cross-repo documentation that works like Pact + Cargo.lock.</h2>
-          <p class="lead">Hardcoded GitHub links between microservices rot silently. Ply lets providers export signed <code>ply-manifest.json</code> artifacts to OCI/S3 while consumers pin exact digests in <code>ply.lock</code>—unlocking bidirectional blast-radius checks and an automatic Org Knowledge Graph.</p>
-        </div>
-
-        <div class="fed-layout scroll-reveal">
-          <div class="ind-frame fed-card">
-            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
-              <div>
-                <h3 style="margin:0;">Interactive Service Contract Topology</h3>
-                <span class="mono" style="font-size:11.5px; color:var(--text-muted);">registry // oci://ghcr.io/acme/ply-contracts</span>
-              </div>
-              <button type="button" id="fed-toggle" class="sim-btn" aria-pressed="false">Simulate Breaking Change in billing-service</button>
+        <div class="setup-grid scroll-reveal">
+          <div class="setup-card">
+            <div class="setup-card-head">
+              <span class="step-num">01 // INSTALL &amp; TRY</span>
+              <span class="status-pill status-ok">Rust Binary</span>
             </div>
+            <h3>Install the <code>ply</code> CLI</h3>
+            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Install from GitHub (or clone this repo to test it on Ply's own dogfooded docs immediately).</p>
+            <div class="code-wrap">
+              <pre class="code-box code-rounded" style="font-size: 11.4px; padding: 14px;"><span class="t-dim"># Install binary from source</span>
+cargo install --git \
+  https://github.com/drewjst/ply-docs \
+  ply-docs
 
-            <div class="fed-svg-wrap">
-              <svg class="fed-svg" viewBox="0 0 560 270" role="img" aria-label="Cross-repo contract graph between billing-service provider and three downstream consumer repositories">
-                <path id="edge-1" class="edge-path" d="M 190 135 C 250 135, 255 52, 330 52" stroke="#34d399"/>
-                <path id="edge-2" class="edge-path" d="M 190 135 C 255 135, 255 135, 330 135" stroke="#34d399"/>
-                <path id="edge-3" class="edge-path" d="M 190 135 C 250 135, 255 218, 330 218" stroke="#a78bfa" stroke-dasharray="5 4"/>
-
-                <!-- Provider -->
-                <g transform="translate(14, 82)">
-                  <rect id="prov-rect" width="176" height="106" rx="8" fill="#0f1522" stroke="#34d399" stroke-width="2"/>
-                  <text x="14" y="23" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="9.5">PROVIDER REPO</text>
-                  <text x="14" y="45" fill="#f1f5f9" font-family="Space Grotesk, sans-serif" font-weight="700" font-size="14.5">billing-service</text>
-                  <text id="prov-ver" x="14" y="66" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10.8">contract@2.4.0 · TTL 24h</text>
-                  <text id="prov-hash" x="14" y="88" fill="#60a5fa" font-family="JetBrains Mono, monospace" font-size="9.8">sig: sha256:77ae10c</text>
-                </g>
-
-                <!-- Lockfile Badge -->
-                <g transform="translate(216, 118)">
-                  <rect width="92" height="34" rx="5" fill="#0d121d" stroke="#fc6d26" stroke-width="1.3"/>
-                  <text x="46" y="21" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="10.5">ply.lock</text>
-                </g>
-
-                <!-- Consumer 1 -->
-                <g transform="translate(330, 18)">
-                  <rect id="cons-1" width="214" height="68" rx="7" fill="#0f1522" stroke="#34d399" stroke-width="1.6"/>
-                  <text x="12" y="22" fill="#f1f5f9" font-family="Space Grotesk, sans-serif" font-weight="600" font-size="13.5">checkout-service</text>
-                  <text x="12" y="40" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.8">[[ext:billing::idempotent-writes]]</text>
-                  <text id="cons-1-st" x="12" y="56" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10">BINDING · pinned 2.4.0 ✓</text>
-                </g>
-
-                <!-- Consumer 2 -->
-                <g transform="translate(330, 101)">
-                  <rect id="cons-2" width="214" height="68" rx="7" fill="#0f1522" stroke="#34d399" stroke-width="1.6"/>
-                  <text x="12" y="22" fill="#f1f5f9" font-family="Space Grotesk, sans-serif" font-weight="600" font-size="13.5">subscriptions-worker</text>
-                  <text x="12" y="40" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.8">[[ext:billing::idempotent-writes]]</text>
-                  <text id="cons-2-st" x="12" y="56" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10">BINDING · pinned 2.4.0 ✓</text>
-                </g>
-
-                <!-- Consumer 3 -->
-                <g transform="translate(330, 184)">
-                  <rect id="cons-3" width="214" height="68" rx="7" fill="#0f1522" stroke="#a78bfa" stroke-width="1.4"/>
-                  <text x="12" y="22" fill="#f1f5f9" font-family="Space Grotesk, sans-serif" font-weight="600" font-size="13.5">ledger-reconciler</text>
-                  <text x="12" y="40" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.8">docs/runbooks/replay.md</text>
-                  <text id="cons-3-st" x="12" y="56" fill="#a78bfa" font-family="JetBrains Mono, monospace" font-size="10">ADVISORY · pinned 2.3.1</text>
-                </g>
-              </svg>
-            </div>
-
-            <div class="wb-terminal code-rounded">
-              <div class="term-header">
-                <span class="mono"><span class="t-dim">$</span> <span class="t-sig">ply</span> check --can-i-deploy</span>
-                <span id="fed-badge" class="status-pill status-ok">Deploy Safe</span>
-              </div>
-              <pre class="term-out" id="fed-term"></pre>
+<span class="t-dim"># Initialize &amp; snapshot lockfile</span>
+ply init
+ply ack</pre>
+              <button type="button" class="copy-mini" data-copy="cargo install --git https://github.com/drewjst/ply-docs ply-docs">Copy</button>
             </div>
           </div>
 
-          <div class="ind-frame fed-card">
-            <h3 style="margin:0;">Deterministic, Offline-First Federation</h3>
-            <p style="color: var(--text-muted); font-size: 13.8px; margin: 0;">No centralized wiki database or monorepo rewrite. Two tiny git-committed files bind multi-repo teams together:</p>
-            <div>
-              <div class="mono" style="font-size:11px; color:var(--text-muted); margin-bottom:6px;">checkout-service/ply.toml</div>
-              <pre class="code-box code-rounded" style="font-size:11.6px; padding:13px;"><span class="tok-o">[federation]</span>
-registry = <span class="tok-s">"oci://ghcr.io/acme/ply-contracts"</span>
-
-<span class="tok-o">[federation.dependencies]</span>
-billing = { package = <span class="tok-s">"billing-service"</span>, version = <span class="tok-s">"^2.4"</span> }
-events  = { package = <span class="tok-s">"platform-events"</span>, version = <span class="tok-s">"^1.8"</span> }</pre>
+          <div class="setup-card">
+            <div class="setup-card-head">
+              <span class="step-num">02 // ANCHOR ONE RULE</span>
+              <span class="status-pill status-violet">Plain .md</span>
             </div>
-            <div>
-              <div class="mono" style="font-size:11px; color:var(--text-muted); margin-bottom:6px;">checkout-service/ply.lock</div>
-              <pre class="code-box code-rounded" style="font-size:11.6px; padding:13px;"><span class="tok-o">[[package]]</span>
-name = <span class="tok-s">"billing-service"</span>
-version = <span class="tok-s">"2.4.0"</span>
-digest = <span class="tok-s">"sha256:9f4a81c2e7..."</span>
-contracts = [<span class="tok-s">"contract/idempotent-writes"</span>]
-<span class="tok-c"># Agents in checkout-service load upstream contracts
-# straight from local cache—no multi-repo checkout.</span></pre>
-            </div>
-            <div style="font-size: 13px; color: var(--text-secondary); padding: 12px 14px; border-radius: var(--r-xs); background: var(--cobalt-soft); border: 1px solid var(--cobalt-border);">
-              <strong>Org-Wide Knowledge Graph:</strong> Aggregate every repo’s manifest into a live multi-repo service &amp; contract topology via <code>ply ui --federated</code>.
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 06 // FORMAT ANATOMY & RUST ENGINE -->
-    <section id="format">
-      <div class="container">
-        <div class="section-head">
-          <div class="sec-kicker">
-            <span class="sec-kicker-num">06</span>
-            <span>Format Specification &amp; Rust Workspace</span>
-          </div>
-          <h2>Click any block of a Ply doc to inspect how the engine compiles it.</h2>
-          <p class="lead">100% standard Markdown on GitHub. Ply layers epistemic frontmatter, semantic <code>[[...]]</code> anchors, and declarative graph queries onto a fast Cargo workspace.</p>
-        </div>
-
-        <div class="anatomy-grid scroll-reveal">
-          <div class="anatomy-file" role="group" aria-label="Interactive Ply Markdown file anatomy">
-            <button type="button" class="zone" data-zone="frontmatter" aria-pressed="true"><span class="tok-c">---</span>
+            <h3>Link a critical doc to code</h3>
+            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Only add frontmatter &amp; <code>[[sym:...]]</code> where truth actually matters. All other <code>.md</code> files stay untouched.</p>
+            <div class="code-wrap">
+              <pre class="code-box code-rounded" style="font-size: 11.4px; padding: 14px;"><span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
-<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>          <span class="tok-c"># invariant | contract | spec | adr | view | scratch</span>
-<span class="tok-k">authority:</span> <span class="tok-s">binding</span>     <span class="tok-c"># editable_by_agent: false</span>
-<span class="tok-k">export:</span> <span class="tok-t">true</span>           <span class="tok-c"># published in ply-manifest.json</span>
-<span class="tok-k">version:</span> <span class="tok-s">"2.4.0"</span>
-<span class="tok-c">---</span></button>
-
-            <button type="button" class="zone" data-zone="sym" aria-pressed="false"><span class="tok-f"># All Billing Mutations Require Idempotency Keys</span>
-
-Requests entering <span class="tok-a">[[route:POST /v1/charges]]</span> and handled by
-<span class="tok-a">[[sym:BillingService::charge]]</span> must persist a client key before
-calling Stripe. Verified by <span class="tok-a">[[test:tests/charge.rs::dedup_key]]</span>.</button>
-
-            <button type="button" class="zone" data-zone="ext" aria-pressed="false"><span class="tok-f">## Downstream Guarantees</span>
-
-Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
-<span class="tok-a">[[ext:checkout::spec/payment-retries]]</span> rely on a minimum
-<strong>24-hour</strong> key retention window.</button>
-
-            <button type="button" class="zone" data-zone="query" aria-pressed="false"><span class="tok-f">## Live Topology</span>
-<span class="tok-c">```ply-graph</span>
-<span class="tok-o">callers</span>(sym:BillingService::charge, depth=2)
-  + <span class="tok-o">linked</span>(kind=[invariant, adr], status=active)
-<span class="tok-c">```</span></button>
-          </div>
-
-          <div class="ind-frame inspector-card" id="zone-inspector" aria-live="polite"></div>
-        </div>
-
-        <div class="arch-layers scroll-reveal">
-          <div class="arch-card">
-            <span class="status-pill status-violet" style="width:fit-content;">Layer 01 · Parsing</span>
-            <h3>Markdown + Polyglot AST</h3>
-            <p style="font-size:13.5px; color:var(--text-muted); margin:0;">Extracts epistemic metadata and exact anchor spans alongside normalized <code>sig_hash</code> &amp; <code>body_hash</code> fingerprints across source languages.</p>
-            <div class="crate-pills">
-              <span class="crate-pill">ply-core</span>
-              <span class="crate-pill">ply-ast</span>
-              <span class="crate-pill">serde_yaml</span>
+<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>
+<span class="tok-k">authority:</span> <span class="tok-s">binding</span>
+<span class="tok-c">---</span>
+<span class="tok-f"># Idempotent Charges</span>
+<span class="tok-a">[[sym:BillingService::charge]]</span> must
+persist `Idempotency-Key` first.</pre>
+              <button type="button" class="copy-mini" data-copy="---
+id: inv/idempotent-writes
+kind: invariant
+authority: binding
+---
+# Idempotent Charges
+[[sym:BillingService::charge]] must persist Idempotency-Key first.">Copy</button>
             </div>
           </div>
 
-          <div class="arch-card">
-            <span class="status-pill status-signal" style="width:fit-content;">Layer 02 · Graph &amp; Federation</span>
-            <h3>Knowledge Graph &amp; Lockfiles</h3>
-            <p style="font-size:13.5px; color:var(--text-muted); margin:0;">Authority-weighted <code>petgraph</code> traversal, automatic superseded-ADR pruning, token-budgeted context packing, and signed cross-repo manifests.</p>
-            <div class="crate-pills">
-              <span class="crate-pill">petgraph</span>
-              <span class="crate-pill">ply-federation</span>
-              <span class="crate-pill">sha2</span>
+          <div class="setup-card">
+            <div class="setup-card-head">
+              <span class="step-num">03 // WIRE AGENTS &amp; CI</span>
+              <span class="status-pill status-signal">6 Lines</span>
             </div>
-          </div>
-
-          <div class="arch-card">
-            <span class="status-pill status-cobalt" style="width:fit-content;">Layer 03 · Interfaces</span>
-            <h3>CLI, MCP, LSP &amp; Local UI</h3>
-            <p style="font-size:13.5px; color:var(--text-muted); margin:0;">Ships as one zero-dep binary via <code>cargo install ply-docs</code>, exposing deterministic CLI gates, agent MCP tools, and bidirectional editor hovers.</p>
-            <div class="crate-pills">
-              <span class="crate-pill">ply-docs</span>
-              <span class="crate-pill">ply-mcp</span>
-              <span class="crate-pill">ply-lsp</span>
+            <h3>Protect every future PR</h3>
+            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Paste 4 lines into <code>AGENTS.md</code> and run <code>ply check --strict</code> in GitHub Actions.</p>
+            <div class="code-wrap">
+              <pre class="code-box code-rounded" style="font-size: 11.4px; padding: 14px;"><span class="tok-c"># AGENTS.md</span>
+- Before editing code, run:
+  `ply context --for &lt;files&gt;`
+- Do not weaken `kind: invariant`
+  docs without human approval.
+- Before finishing, run:
+  `ply check --strict`</pre>
+              <button type="button" class="copy-mini" data-copy="- Before editing code, run `ply context --for <files>`
+- Do not weaken `kind: invariant` docs without human approval.
+- Before finishing, run `ply check --strict`">Copy</button>
             </div>
           </div>
         </div>
 
-        <div class="table-wrap scroll-reveal">
-          <table>
-            <thead>
-              <tr>
-                <th>Doc Kind</th>
-                <th>Authority</th>
-                <th>Living vs. Pinned</th>
-                <th>Agent Edit Policy</th>
-                <th>Included in <code>ply context</code>?</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="mono"><strong>invariant</strong></td>
-                <td><span class="status-pill status-err">Binding</span></td>
-                <td>Pinned &amp; verified</td>
-                <td>Read-only (human sign-off)</td>
-                <td>Always when touching bound symbols</td>
-              </tr>
-              <tr>
-                <td class="mono"><strong>contract</strong></td>
-                <td><span class="status-pill status-err">Binding</span></td>
-                <td>Pinned + semver manifest</td>
-                <td>Schema-locked; triggers blast-radius CI</td>
-                <td>Always (local &amp; downstream consumers)</td>
-              </tr>
-              <tr>
-                <td class="mono"><strong>spec</strong></td>
-                <td><span class="status-pill status-cobalt">Tracked</span></td>
-                <td>Pinned intent, live tests</td>
-                <td>Drafts allowed; approved specs gated</td>
-                <td>When touching bound symbols / milestone</td>
-              </tr>
-              <tr>
-                <td class="mono"><strong>adr</strong></td>
-                <td><span class="status-pill status-warn">Historical</span></td>
-                <td>Immutable once accepted</td>
-                <td>Append-only (draft new + supersedes)</td>
-                <td>Only active (superseded auto-pruned)</td>
-              </tr>
-              <tr>
-                <td class="mono"><strong>view</strong></td>
-                <td><span class="status-pill status-ok">Living</span></td>
-                <td>100% auto-generated</td>
-                <td>Recomputed by Ply engine</td>
-                <td>Queried on demand</td>
-              </tr>
-              <tr>
-                <td class="mono"><strong>scratch</strong></td>
-                <td><span class="mono" style="color:var(--text-faint);">Ephemeral</span></td>
-                <td>Auto-decays / archives</td>
-                <td>Freely writable by agents</td>
-                <td>Excluded by default (zero noise)</td>
-              </tr>
-            </tbody>
-          </table>
+        <!-- Secondary Details Behind Native <details> Accordion -->
+        <div class="faq-stack" aria-label="Frequently asked technical questions">
+          <details>
+            <summary>What happens if my team decides to stop using Ply?</summary>
+            <div class="faq-body">
+              <p>Delete <code>ply.toml</code> and <code>.ply/</code>. That's it. Every doc stays standard GitHub-flavored Markdown in git, and Ply is never imported as a library in your application code.</p>
+            </div>
+          </details>
+
+          <details>
+            <summary>Do I have to add YAML frontmatter to every Markdown file in my repo?</summary>
+            <div class="faq-body">
+              <p>No. Plain <code>.md</code> files with zero frontmatter and zero anchors parse cleanly without errors—this is enforced as a binding invariant (<code>inv/zero-ceremony</code>) on Ply itself. Only annotate the few high-value invariants, contracts, and ADRs you actually want guarded.</p>
+            </div>
+          </details>
+
+          <details>
+            <summary>How does Ply avoid noisy false alarms when I reformat code or add comments?</summary>
+            <div class="faq-body">
+              <p>For each anchored symbol, <code>.ply/anchors.lock</code> tracks two separate SHA-256 digests: a <strong>signature hash</strong> (<code>sig_hash</code>) for public types/parameters and a normalized <strong>body hash</strong> (<code>body_hash</code>) that ignores whitespace and comments. Signature changes or missing symbols fail CI; logic edits emit a gentle warning until you verify the prose and run <code>ply ack</code>.</p>
+            </div>
+          </details>
+
+          <details>
+            <summary>What document kinds and agent authority rules does Ply support?</summary>
+            <div class="faq-body">
+              <p>Optional <code>kind</code> frontmatter tells Ply how to rank, prune, and guard docs when compiling agent context:</p>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Kind</th>
+                      <th>Authority</th>
+                      <th>Agent Policy</th>
+                      <th>In <code>ply context</code>?</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td class="mono"><strong>invariant</strong></td>
+                      <td><span class="status-pill status-err">Binding</span></td>
+                      <td><code>editable_by_agent: false</code></td>
+                      <td>Always included for touched symbols</td>
+                    </tr>
+                    <tr>
+                      <td class="mono"><strong>contract</strong></td>
+                      <td><span class="status-pill status-err">Binding</span></td>
+                      <td><code>editable_by_agent: false</code></td>
+                      <td>Always included; exportable via <code>ply manifest</code></td>
+                    </tr>
+                    <tr>
+                      <td class="mono"><strong>spec</strong></td>
+                      <td><span class="status-pill status-cobalt">Advisory</span></td>
+                      <td>Editable drafts; tracked status</td>
+                      <td>Included when touching anchored symbols</td>
+                    </tr>
+                    <tr>
+                      <td class="mono"><strong>adr</strong></td>
+                      <td><span class="status-pill status-warn">Historical</span></td>
+                      <td>Append-only decisions</td>
+                      <td>Active only; <code>superseded</code> auto-pruned</td>
+                    </tr>
+                    <tr>
+                      <td class="mono"><strong>scratch</strong></td>
+                      <td><span class="mono" style="color:var(--text-faint);">Ephemeral</span></td>
+                      <td>Freely writable</td>
+                      <td>Excluded by default (zero context bloat)</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     </section>
 
-    <!-- 07 // QUICKSTART COMMAND DECK -->
-    <section id="quickstart" style="border-block-end: none;">
+    <!-- 05 // HONEST STATUS: WHAT WORKS TODAY VS ROADMAP -->
+    <section id="roadmap" style="border-block-end: none;">
       <div class="container">
-        <div class="ind-frame quickstart-box">
-          <div>
-            <div class="sec-kicker">
-              <span class="sec-kicker-num">07</span>
-              <span>Zero Lock-In · 30-Second Adoption</span>
+        <div class="section-head">
+          <div class="sec-kicker">
+            <span class="sec-kicker-num">HONEST STATUS</span>
+            <span>BUILT IN THE OPEN · AGPL-3.0 / COMMERCIAL</span>
+          </div>
+          <h2>What works today—and what we're building next.</h2>
+          <p class="lead">No vaporware. Everything on the left is implemented, tested, and dogfooded on this repository right now.</p>
+        </div>
+
+        <div class="roadmap-grid scroll-reveal">
+          <div class="ind-frame road-card">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+              <h3 style="margin:0;">Shipped Today (v0.2 + v0.3 PR Reports)</h3>
+              <span class="status-pill status-ok">Runnable Now</span>
             </div>
-            <h2>Start on one repo today. Scale to an org graph tomorrow.</h2>
-            <p class="lead" style="margin-bottom: 18px; font-size: 15.5px;">
-              Day 1 indexes your existing <code>docs/</code> and codebase as-is. Add frontmatter and <code>[[sym:...]]</code> anchors only to your most critical invariants first. Delete Ply anytime and keep clean Markdown.
-            </p>
-            <div style="display:flex; flex-wrap:wrap; gap:10px;">
-              <a href="https://github.com/drewjst/ply-docs" class="btn-primary" target="_blank" rel="noopener">Star on GitHub →</a>
-              <a href="https://github.com/drewjst/ply-docs/blob/main/docs/ARCHITECTURE.md" class="btn-secondary" target="_blank" rel="noopener">Read ARCHITECTURE.md</a>
+            <div class="road-item">
+              <div>
+                <strong class="mono">Tree-sitter Index &amp; Universal File Hashes</strong>
+                <span>Formatter-stable <code>[[sym:...]]</code> &amp; <code>[[test:...]]</code> anchors for Rust, TypeScript, Python &amp; Go, plus <code>[[file:...]]</code> content hashes in any language.</span>
+              </div>
+            </div>
+            <div class="road-item">
+              <div>
+                <strong class="mono">ply diff main --format markdown</strong>
+                <span>Pull-request review reports &amp; GitHub Action summarizing unacknowledged drift, acknowledged changes, and paired prose/code evidence.</span>
+              </div>
+            </div>
+            <div class="road-item">
+              <div>
+                <strong class="mono">ply context · ply check · ply ack · ply graph</strong>
+                <span>Authority-ranked agent context bundles, lock ledger with evidence tiers (tested vs. code-only), CLI hover previews, and <code>ply-manifest.json</code> export.</span>
+              </div>
             </div>
           </div>
 
-          <div class="cmd-list">
-            <div class="cmd-row">
-              <code><span class="t-dim">$</span> git clone https://github.com/drewjst/ply-docs</code>
-              <button type="button" class="copy-mini" data-copy="git clone https://github.com/drewjst/ply-docs">Copy</button>
+          <div class="ind-frame road-card">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+              <h3 style="margin:0;">Up Next (Roadmap)</h3>
+              <span class="status-pill status-violet">In Progress</span>
             </div>
-            <div class="cmd-row">
-              <code><span class="t-dim">$</span> cargo run -p ply-docs -- check --strict</code>
-              <button type="button" class="copy-mini" data-copy="cargo run -p ply-docs -- check --strict">Copy</button>
+            <div class="road-item">
+              <div>
+                <strong>v0.3 · Scoped <code>ply ack</code> &amp; Stdio <code>ply mcp</code> Server</strong>
+                <span>Scoped <code>ply ack &lt;doc-id&gt;</code>, drift severity by authority, and native stdio MCP server for coding agents backed by context-eval benchmarks.</span>
+              </div>
             </div>
-            <div class="cmd-row">
-              <code><span class="t-dim">$</span> cargo run -p ply-docs -- context --for crates/ply-core/src/graph.rs</code>
-              <button type="button" class="copy-mini" data-copy="cargo run -p ply-docs -- context --for crates/ply-core/src/graph.rs">Copy</button>
+            <div class="road-item">
+              <div>
+                <strong>v0.2.x · More Language Adapters</strong>
+                <span>JavaScript, Protobuf, and SQL Tree-sitter adapters with drift tests, plus incremental recomputation.</span>
+              </div>
             </div>
-            <div class="cmd-row">
-              <code><span class="t-dim">$</span> cargo run -p ply-docs -- graph</code>
-              <button type="button" class="copy-mini" data-copy="cargo run -p ply-docs -- graph">Copy</button>
+            <div class="road-item">
+              <div>
+                <strong>v0.4–v0.5 · Editor LSP, Local Studio &amp; Federation</strong>
+                <span><code>tower-lsp</code> editor hovers &amp; squiggles, embedded <code>ply ui</code> / static <code>ply build</code>, and signed cross-repo <code>ply.lock</code> + <code>--can-i-deploy</code>.</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1937,11 +1714,11 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
   <footer>
     <div class="container footer-inner">
       <div class="mono" style="font-size: 12px;">
-        <strong>PLY</strong> (<code>ply-docs</code>) · Cross-Bonded Engineering Knowledge Engine · Rust Monorepo
+        <strong>PLY</strong> (<code>ply-docs</code>) · Plain Markdown in git, verified against your code.
       </div>
       <div class="footer-links">
         <a href="https://github.com/drewjst/ply-docs" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/drewjst/ply-docs/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Spec</a>
+        <a href="https://github.com/drewjst/ply-docs/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
         <a href="https://github.com/drewjst/ply-docs/blob/main/LICENSING.md" target="_blank" rel="noopener">AGPL-3.0 / Commercial</a>
       </div>
     </div>
@@ -1949,7 +1726,7 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
 
   <script>
     /* =====================================================================
-       1. Two-State Dark/Light Theme Toggle (Modern Web Guidance compliant)
+       1. Two-State Dark/Light Theme Toggle (Modern Web Guidance)
        ===================================================================== */
     (() => {
       const meta = document.querySelector('meta[name="color-scheme"]');
@@ -2025,8 +1802,8 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
 
           if (focusTab) {
             targetTab.focus();
-            targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           }
+          targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
         }
 
         tabs.forEach((t, i) => { t.tabIndex = i === 0 ? 0 : -1; });
@@ -2053,26 +1830,55 @@ Born from <span class="tok-a">[[adr/014-retry-storm]]</span>. Consumers such as
     })();
 
     /* =====================================================================
-       3. Hero Interactive Code <-> Doc Drift Simulator
+       3. Interactive "Tuesday PR" Walkthrough (Without Ply vs. With Ply)
        ===================================================================== */
     (() => {
       const scenarios = {
-        healthy: {
+        without: {
+          pillClass: 'status-err',
+          pillText: 'Silent Bug · Docs Now Lie',
+          story: '<strong>Without Ply:</strong> The agent refactors <code>charge()</code> to simplify the call site. It never saw the 24h idempotency rule buried in <code>docs/</code>. Unit tests pass on mocks, the PR merges, and double-charges hit production.',
+          docMeta: 'unlinked markdown (invisible to agent & CI)',
+          hash: 'untracked',
+          cmd: '<span class="t-dim">$</span> git push origin feat/simplify-charge',
+          outcome: 'CI: PASS (bug slipped through)',
+          doc: `<span class="tok-f"># Idempotent Billing Mutations</span>
+
+Every call to \`BillingService::charge\` MUST persist a
+client-supplied \`Idempotency-Key\` for <strong>24 hours</strong> before
+dispatching to Stripe.
+
+<span class="tok-c">&lt;!-- Nobody checked this file during the PR. --&gt;</span>
+<span class="tok-c">&lt;!-- It now contradicts production code. --&gt;</span>`,
+          code: `<span class="tok-k">pub async fn</span> <span class="tok-f">charge</span>(
+    &amp;self,
+<span class="diff-del">-   idempotency_key: IdempotencyKey,</span>
+    amount_cents: <span class="tok-t">u64</span>,
+) -&gt; <span class="tok-t">Result</span>&lt;<span class="tok-t">Receipt</span>&gt; {
+<span class="diff-del">-   self.store.reserve(&amp;idempotency_key, Duration::hours(24)).await?;</span>
+    self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
+}`,
+          term: `<span class="t-ok">✓</span> cargo test (mocked PSP): 42 passed
+<span class="t-ok">✓</span> PR #418 merged to main
+<span class="t-err">✗ REALITY:</span> Idempotency protection was quietly removed.
+  <code>docs/invariants/idempotent-writes.md</code> still claims 24h protection.`
+        },
+        context: {
           pillClass: 'status-ok',
-          pillText: 'Verified · 3 Anchors Fresh',
+          pillText: 'Prevented Upfront · 266 Tokens',
+          story: '<strong>With Ply (Before Coding):</strong> Per <code>AGENTS.md</code>, the agent runs <code>ply context --for src/billing/charge.rs</code> first. It gets only the binding invariant (266 tokens vs. 6,024 naive repo doc tokens) and preserves the idempotency key.',
+          docMeta: 'kind: invariant · authority: binding',
           hash: 'sig:77ae10 · body:9b41c2',
+          cmd: '<span class="t-dim">$</span> <span class="t-sig">ply</span> context --for src/billing/charge.rs --budget 4000',
+          outcome: '95.6% fewer tokens · 6 dead ADRs pruned',
           doc: `<span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
-<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>   <span class="tok-k">export:</span> <span class="tok-t">true</span>
+<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>
 <span class="tok-c">---</span>
 
 <span class="tok-f"># Idempotent Billing Mutations</span>
-Calls to <span class="tok-a">[[route:POST /v1/charges]]</span> via
-<span class="tok-a">[[sym:BillingService::charge]]</span> MUST persist an
-<code>Idempotency-Key</code> atomically before Stripe dispatch.
-
-<span class="tok-f">## Retry Semantics</span>
-Retention TTL is <strong>24h</strong> (see <span class="tok-a">[[ext:checkout::spec/retries]]</span>).`,
+Calls to <span class="tok-a">[[sym:BillingService::charge]]</span> MUST persist an
+<code>Idempotency-Key</code> for <strong>24h</strong> before calling Stripe.`,
           code: `<span class="tok-k">pub async fn</span> <span class="tok-f">charge</span>(
     &amp;self,
     idempotency_key: <span class="tok-t">IdempotencyKey</span>,
@@ -2084,60 +1890,58 @@ Retention TTL is <strong>24h</strong> (see <span class="tok-a">[[ext:checkout::s
     self.store.reserve(&amp;idempotency_key, Duration::hours(24)).<span class="tok-k">await</span>?;
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
-          term: `<span class="t-ok">✓</span> ply check: 38 docs, 142 source files (1,240 symbols), 3/3 anchors verified in <strong>17ms</strong>
-<span class="t-ok">✓</span> 0 signature drifts · 0 body drifts · 0 broken links
-<span class="t-dim">  Ready for merge · run \`ply context --for &lt;file&gt;\` to feed agents.</span>`
+          term: `<span class="t-vio"># Ply Context Bundle (266 / 4000 tokens · naive repo docs: 6024 · pruned: 6)</span>
+<span class="t-sig">## [INVARIANT] Idempotent Billing Mutations</span> (editable_by_agent: false)
+   Why: anchors symbol \`BillingService::charge\`
+   Rule: MUST persist \`Idempotency-Key\` for 24h before calling Stripe.
+<span class="t-ok">✓</span> Agent has exact constraints before writing a single line of code.`
         },
         body: {
           pillClass: 'status-warn',
-          pillText: 'Soft Drift · 1 Section Stale',
+          pillText: 'Soft Drift · Verify Prose',
+          story: '<strong>Logic Edit Caught:</strong> Suppose someone lowers the TTL from <code>24h</code> to <code>1h</code> without changing the function signature. Ply sees the normalized <code>body_hash</code> changed and warns the PR author to verify the doc.',
+          docMeta: 'kind: invariant · 1 section flagged',
           hash: 'sig:77ae10 · body:f318e9 (Δ)',
+          cmd: '<span class="t-dim">$</span> <span class="t-sig">ply</span> check',
+          outcome: '1 warning · 21ms',
           doc: `<span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
-<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>   <span class="tok-k">export:</span> <span class="tok-t">true</span>
+<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>
 <span class="tok-c">---</span>
 
 <span class="tok-f"># Idempotent Billing Mutations</span>
-Calls to <span class="tok-a">[[route:POST /v1/charges]]</span> via
-<span class="tok-a drift-warn">[[sym:BillingService::charge]]</span> MUST persist an
-<code>Idempotency-Key</code> atomically before Stripe dispatch.
-
-<span class="tok-f">## Retry Semantics</span>  <span class="t-warn">&lt;-- STALE (body hash changed)</span>
-Retention TTL is <strong>24h</strong> (see <span class="tok-a">[[ext:checkout::spec/retries]]</span>).`,
+Calls to <span class="tok-a drift-warn">[[sym:BillingService::charge]]</span> <span class="t-warn">&lt;-- body changed</span>
+MUST persist an <code>Idempotency-Key</code> for <strong>24h</strong> before calling Stripe.`,
           code: `<span class="tok-k">pub async fn</span> <span class="tok-f">charge</span>(
     &amp;self,
     idempotency_key: <span class="tok-t">IdempotencyKey</span>,
     amount_cents: <span class="tok-t">u64</span>,
 ) -&gt; <span class="tok-t">Result</span>&lt;<span class="tok-t">Receipt</span>&gt; {
-    <span class="tok-k">if let</span> Some(prev) = self.store.get(&amp;idempotency_key).<span class="tok-k">await</span>? {
-        <span class="tok-k">return</span> Ok(prev);
-    }
 <span class="diff-del">-   self.store.reserve(&amp;idempotency_key, Duration::hours(24)).await?;</span>
 <span class="diff-add">+   self.store.reserve(&amp;idempotency_key, Duration::hours(1)).await?;</span>
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
           term: `<span class="t-warn">warning[W_BODY_DRIFT]</span>: implementation of \`BillingService::charge\` changed
-  <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:12:1 (section \`## Retry Semantics\`)
+  <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:7
   <span class="t-dim">  |</span> body_hash 9b41c2 -&gt; f318e9 (sig_hash unchanged)
-  <span class="t-vio">note</span>: Exported contract consumed by \`checkout-service\`.
-  <span class="t-dim">help</span>: Verify 24h TTL still holds, or reconcile doc &amp; run \`ply ack\`.`
+  <span class="t-ok">help</span>: Verify the 24h rule still holds, update the doc if needed, then run \`ply ack\`.`
         },
         sig: {
           pillClass: 'status-err',
           pillText: 'CI Blocked · Signature Drift',
+          story: '<strong>Breaking Change Blocked:</strong> If the agent still drops <code>idempotency_key</code> from <code>charge()</code>, <code>ply check</code> fails CI in 19ms—stopping the regression before human review even starts.',
+          docMeta: 'kind: invariant · CI gate failed',
           hash: 'sig:e901aa (Δ!) · body:c400b1',
+          cmd: '<span class="t-dim">$</span> <span class="t-sig">ply</span> check --strict',
+          outcome: 'exit 1 · blocked in 19ms',
           doc: `<span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
-<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>   <span class="tok-k">export:</span> <span class="tok-t">true</span>
+<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>
 <span class="tok-c">---</span>
 
 <span class="tok-f"># Idempotent Billing Mutations</span>
-Calls to <span class="tok-a">[[route:POST /v1/charges]]</span> via
-<span class="tok-a drift-err">[[sym:BillingService::charge]]</span> MUST persist an
-<code>Idempotency-Key</code> atomically before Stripe dispatch.
-
-<span class="tok-f">## Retry Semantics</span>
-Retention TTL is <strong>24h</strong> (see <span class="tok-a drift-err">[[ext:checkout::spec/retries]]</span>).`,
+Calls to <span class="tok-a drift-err">[[sym:BillingService::charge]]</span> <span class="t-err">&lt;-- signature drift</span>
+MUST persist an <code>Idempotency-Key</code> for <strong>24h</strong> before calling Stripe.`,
           code: `<span class="tok-k">pub async fn</span> <span class="tok-f">charge</span>(
     &amp;self,
 <span class="diff-del">-   idempotency_key: IdempotencyKey,</span>
@@ -2146,25 +1950,27 @@ Retention TTL is <strong>24h</strong> (see <span class="tok-a drift-err">[[ext:c
 <span class="diff-del">-   self.store.reserve(&amp;idempotency_key, Duration::hours(24)).await?;</span>
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
-          term: `<span class="t-err">error[E_SIGNATURE_DRIFT]</span>: public signature changed on binding invariant anchor
-  <span class="t-dim">--&gt;</span> src/billing/charge.rs:1:14 (\`BillingService::charge\`)
-  <span class="t-dim">  |</span> removed parameter \`idempotency_key: IdempotencyKey\`
-  <span class="t-err">error[E_INVARIANT_GUARD]</span>: \`inv/idempotent-writes\` requires @payments-core approval
-  <span class="t-err">exit 1</span> (CI gate blocked before merge · 19ms)`
+          term: `<span class="t-err">error[E_SIGNATURE_DRIFT]</span>: public signature changed on anchored symbol \`BillingService::charge\`
+  <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:7 (bound to src/billing/charge.rs:1)
+  <span class="t-dim">  |</span> sig_hash 77ae10 -&gt; e901aa
+  <span class="t-err">exit 1</span> — PR blocked until invariant is restored or human approves update.`
         },
         rename: {
           pillClass: 'status-err',
-          pillText: 'Broken Anchor · Auto-Fixable',
-          hash: 'sym missing -> body_hash match',
+          pillText: 'Broken Anchor · Rename Detected',
+          story: '<strong>Refactor-Safe Renames:</strong> Rename <code>charge</code> to <code>execute_charge</code>? Ply catches the broken anchor immediately and matches the identical <code>body_hash</code> to tell you the exact new symbol name.',
+          docMeta: 'kind: invariant · missing symbol',
+          hash: 'body_hash match -> execute_charge',
+          cmd: '<span class="t-dim">$</span> <span class="t-sig">ply</span> check',
+          outcome: '1 error · rename hint found',
           doc: `<span class="tok-c">---</span>
 <span class="tok-k">id:</span> inv/idempotent-writes
-<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>   <span class="tok-k">export:</span> <span class="tok-t">true</span>
+<span class="tok-k">kind:</span> <span class="tok-o">invariant</span>   <span class="tok-k">authority:</span> <span class="tok-s">binding</span>
 <span class="tok-c">---</span>
 
 <span class="tok-f"># Idempotent Billing Mutations</span>
-Calls to <span class="tok-a">[[route:POST /v1/charges]]</span> via
-<span class="tok-a drift-err">[[sym:BillingService::charge]]</span> <span class="t-err">&lt;-- NOT FOUND</span>
-MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`,
+Calls to <span class="tok-a drift-err">[[sym:BillingService::charge]]</span> <span class="t-err">&lt;-- NOT FOUND</span>
+MUST persist an <code>Idempotency-Key</code> for <strong>24h</strong> before calling Stripe.`,
           code: `<span class="diff-del">- pub async fn charge(</span>
 <span class="diff-add">+ pub async fn execute_charge(</span>
     &amp;self,
@@ -2175,24 +1981,32 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
           term: `<span class="t-err">error[E_BROKEN_ANCHOR]</span>: symbol \`BillingService::charge\` no longer exists
-  <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:8:1
-  <span class="t-ok">help</span>: body_hash matches renamed symbol \`BillingService::execute_charge\` (100%).
-  <span class="t-sig">fix</span>:  Run \`ply fix --reanchor\` to update 4 references automatically.`
+  <span class="t-dim">--&gt;</span> docs/invariants/idempotent-writes.md:7
+  <span class="t-ok">help</span>: body_hash matches \`BillingService::execute_charge\` in src/billing/charge.rs:1.
+  <span class="t-dim">  Update the anchor to \`[[sym:BillingService::execute_charge]]\` and run \`ply ack\`.</span>`
         }
       };
 
       const docEl = document.getElementById('sim-doc');
+      const docMetaEl = document.getElementById('sim-doc-meta');
       const codeEl = document.getElementById('sim-code');
       const termEl = document.getElementById('sim-term');
       const statusEl = document.getElementById('sim-status');
       const hashEl = document.getElementById('sim-hash');
+      const storyEl = document.getElementById('sim-story');
+      const cmdEl = document.getElementById('sim-cmd');
+      const outcomeEl = document.getElementById('sim-outcome');
       const btns = [...document.querySelectorAll('[data-sim]')];
 
       function renderSim(key) {
         const s = scenarios[key];
+        storyEl.innerHTML = s.story;
         docEl.innerHTML = s.doc;
+        docMetaEl.textContent = s.docMeta;
         codeEl.innerHTML = s.code;
         termEl.innerHTML = s.term;
+        cmdEl.innerHTML = s.cmd;
+        outcomeEl.textContent = s.outcome;
         statusEl.className = `status-pill ${s.pillClass}`;
         statusEl.textContent = s.pillText;
         hashEl.textContent = s.hash;
@@ -2200,107 +2014,11 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
       }
 
       btns.forEach((b) => b.addEventListener('click', () => renderSim(b.dataset.sim)));
-      renderSim('healthy');
-
-      const toggleBtn = document.getElementById('toggle-agent-payload');
-      const payloadBox = document.getElementById('agent-payload-box');
-      toggleBtn.addEventListener('click', () => {
-        const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';
-        toggleBtn.setAttribute('aria-expanded', String(!expanded));
-        payloadBox.hidden = expanded;
-      });
+      renderSim('without');
     })();
 
     /* =====================================================================
-       4. Four-Surface Console Explorer
-       ===================================================================== */
-    (() => {
-      const stage = document.getElementById('surface-stage');
-      const navBtns = [...document.querySelectorAll('[data-surface]')];
-
-      const views = {
-        ui: `
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-            <div>
-              <strong class="mono" style="font-size:13px;"><span style="color:var(--signal);">ply</span> ui</strong>
-              <span style="color:var(--text-muted); font-size:13px;"> — Local-first graph &amp; spec studio embedded in the Rust binary</span>
-            </div>
-            <span class="status-pill status-ok">Live FS Watch</span>
-          </div>
-          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px;">
-            <div style="background:var(--bg-panel); border:1px solid var(--border); border-radius:var(--r-sm); padding:14px;">
-              <div class="mono" style="font-size:10.5px; color:var(--violet); margin-bottom:6px;">01 // KNOWLEDGE GRAPH</div>
-              <div style="font-weight:600; margin-bottom:4px;">Code ↔ Docs ↔ Contracts</div>
-              <div style="font-size:12.5px; color:var(--text-muted);">Zoom from multi-repo services down to AST functions, filter by owner/tag, and hide superseded ADRs.</div>
-            </div>
-            <div style="background:var(--bg-panel); border:1px solid var(--border); border-radius:var(--r-sm); padding:14px;">
-              <div class="mono" style="font-size:10.5px; color:var(--ok); margin-bottom:6px;">02 // SPEC BOARD</div>
-              <div style="font-weight:600; margin-bottom:4px;">Draft → Verified via Tests</div>
-              <div style="font-size:12.5px; color:var(--text-muted);">Every spec shows anchored symbols, linked CI test pass/fail badges, and live drift flags.</div>
-            </div>
-            <div style="background:var(--bg-panel); border:1px solid var(--border); border-radius:var(--r-sm); padding:14px;">
-              <div class="mono" style="font-size:10.5px; color:var(--signal); margin-bottom:6px;">03 // DRIFT HEATMAP</div>
-              <div style="font-weight:600; margin-bottom:4px;">Git Time-Travel</div>
-              <div style="font-size:12.5px; color:var(--text-muted);">Side-by-side stale prose + code diff. Export a static web portal on CI via <code>ply build</code>.</div>
-            </div>
-          </div>`,
-        mcp: `
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-            <div>
-              <strong class="mono" style="font-size:13px;"><span style="color:var(--signal);">ply</span> mcp</strong>
-              <span style="color:var(--text-muted); font-size:13px;"> — Zero-overhead stdio/HTTP MCP server for coding agents</span>
-            </div>
-            <span class="status-pill status-violet">Surgical Agent Tools</span>
-          </div>
-          <pre class="code-box code-rounded" style="font-size:12px;"><span class="tok-c">// Wire once in workspace MCP config + 4 lines in AGENTS.md</span>
-{
-  <span class="tok-s">"mcpServers"</span>: {
-    <span class="tok-s">"ply"</span>: { <span class="tok-s">"command"</span>: <span class="tok-s">"ply"</span>, <span class="tok-s">"args"</span>: [<span class="tok-s">"mcp"</span>] }
-  }
-}
-
-<span class="tok-f">ply_context</span>(paths, budget)   <span class="tok-c">// Authority-ranked invariants, specs, ADRs + ext contracts</span>
-<span class="tok-f">ply_check</span>(strict)            <span class="tok-c">// Verify anchors, AST drift &amp; invariant guards before PR</span>
-<span class="tok-f">ply_graph</span>()                  <span class="tok-c">// Inspect doc-to-symbol topology without grepping 40 files</span></pre>`,
-        lsp: `
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-            <div>
-              <strong class="mono" style="font-size:13px;"><span style="color:var(--signal);">ply</span> lsp</strong>
-              <span style="color:var(--text-muted); font-size:13px;"> — Bidirectional editor intelligence for VS Code, Zed &amp; Neovim</span>
-            </div>
-            <span class="status-pill status-cobalt">Bidirectional</span>
-          </div>
-          <div style="display:grid; gap:10px;">
-            <div class="mini-row"><span><strong>CodeLens on Functions</strong> — Displays <code>3 docs · 1 binding invariant</code> right above <code>fn charge()</code></span><span class="mono" style="color:var(--violet);">code → doc</span></div>
-            <div class="mini-row"><span><strong>Go-to-Definition in Markdown</strong> — Cmd+Click <code>[[sym:BillingService::charge]]</code> to jump to source</span><span class="mono" style="color:var(--ok);">doc → code</span></div>
-            <div class="mini-row"><span><strong>Inline Drift Squiggles</strong> — Highlights stale Markdown blocks with 1-click <code>ply ack</code></span><span class="mono" style="color:var(--signal);">diagnostics</span></div>
-          </div>`,
-        ci: `
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-            <div>
-              <strong class="mono" style="font-size:13px;"><span style="color:var(--signal);">ply</span> check --strict</strong>
-              <span style="color:var(--text-muted); font-size:13px;"> — Sub-second GitHub Actions &amp; pre-commit verification gate</span>
-            </div>
-            <span class="status-pill status-signal">CI Gate + Diff Bot</span>
-          </div>
-          <pre class="code-box code-rounded" style="font-size:12px;"><span class="tok-c"># .github/workflows/ci.yml (dogfooded live on drewjst/ply-docs)</span>
-- <span class="tok-k">name:</span> <span class="tok-s">Verify semantic anchors &amp; AST drift</span>
-  <span class="tok-k">run:</span> <span class="tok-s">ply check --strict</span>
-- <span class="tok-k">name:</span> <span class="tok-s">Cross-repo contract blast-radius check</span>
-  <span class="tok-k">run:</span> <span class="tok-s">ply check --can-i-deploy</span></pre>`
-      };
-
-      function showSurface(key) {
-        stage.innerHTML = views[key];
-        navBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.surface === key)));
-      }
-
-      navBtns.forEach((b) => b.addEventListener('click', () => showSurface(b.dataset.surface)));
-      showSurface('ui');
-    })();
-
-    /* =====================================================================
-       5. Federated Contract Simulator
+       4. Multi-Repo Vision Toggle (inside Tab 3)
        ===================================================================== */
     (() => {
       const btn = document.getElementById('fed-toggle');
@@ -2323,13 +2041,13 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
       function renderFed() {
         btn.setAttribute('aria-pressed', String(breaking));
         if (!breaking) {
-          btn.textContent = 'Simulate Breaking Change in billing-service';
+          btn.textContent = 'Simulate Breaking Contract Change';
           badge.className = 'status-pill status-ok';
           badge.textContent = 'Deploy Safe';
           provRect.setAttribute('stroke', '#34d399');
-          provVer.textContent = 'contract@2.4.0 · TTL 24h';
+          provVer.textContent = 'contract@2.4.0 · 24h';
           provVer.setAttribute('fill', '#34d399');
-          provHash.textContent = 'sig: sha256:77ae10c';
+          provHash.textContent = 'sig: 77ae10c';
           e1.setAttribute('stroke', '#34d399');
           e2.setAttribute('stroke', '#34d399');
           e3.setAttribute('stroke', '#a78bfa');
@@ -2341,37 +2059,32 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
           c2s.setAttribute('fill', '#34d399');
           c3s.textContent = 'ADVISORY · pinned 2.3.1';
           c3s.setAttribute('fill', '#a78bfa');
-          term.innerHTML = `<span class="t-ok">✓</span> Verified 2 exported contracts against OCI consumer index (3 repos)
-<span class="t-ok">✓</span> All pinned \`sig_hash\` and invariant constraints compatible with v2.4.0
-<span class="t-dim">  Safe to merge &amp; publish ply-manifest.json.</span>`;
+          term.innerHTML = `<span class="t-dim">$</span> ply check --can-i-deploy
+<span class="t-ok">✓</span> 3 consumer repos compatible with contract@2.4.0`;
         } else {
-          btn.textContent = 'Reset to Compatible Contract v2.4.0';
+          btn.textContent = 'Reset to Compatible v2.4.0';
           badge.className = 'status-pill status-err';
-          badge.textContent = '2 Binding Consumers Broken';
+          badge.textContent = '2 Consumers Broken';
           provRect.setAttribute('stroke', '#fb7185');
-          provVer.textContent = 'PR #892 · TTL 24h -> 1h (!)';
+          provVer.textContent = 'PR #892 · 24h -> 1h (!)';
           provVer.setAttribute('fill', '#fb7185');
-          provHash.textContent = 'sig: sha256:e901aa4 (BREAKING)';
+          provHash.textContent = 'sig: e901aa4 (BREAKING)';
           e1.setAttribute('stroke', '#fb7185');
           e2.setAttribute('stroke', '#fb7185');
           e3.setAttribute('stroke', '#fbbf24');
           c1.setAttribute('stroke', '#fb7185');
           c2.setAttribute('stroke', '#fb7185');
-          c1s.textContent = 'BROKEN · relies on 24h TTL ✗';
+          c1s.textContent = 'BROKEN · needs 24h TTL ✗';
           c1s.setAttribute('fill', '#fb7185');
-          c2s.textContent = 'BROKEN · relies on 24h TTL ✗';
+          c2s.textContent = 'BROKEN · needs 24h TTL ✗';
           c2s.setAttribute('fill', '#fb7185');
-          c3s.textContent = 'WARN · review replay runbook';
+          c3s.textContent = 'WARN · review runbook';
           c3s.setAttribute('fill', '#fbbf24');
-          term.innerHTML = `<span class="t-err">✗ BREAKING CONTRACT IMPACT</span> on billing::contract/idempotent-writes
-  Anchor mutated: \`proto:billing.v1.ChargeRequest\` + invariant TTL (24h -&gt; 1h)
-
-  Affected Downstream Consumers (3 repos):
-  1. <span class="t-err">checkout-service</span>     -&gt; docs/specs/payment-retries.md  [BINDING]
-  2. <span class="t-err">subscriptions-worker</span> -&gt; docs/invariants/renewal.md    [BINDING]
-  3. <span class="t-warn">ledger-reconciler</span>    -&gt; docs/runbooks/replay.md       [ADVISORY]
-
-  <span class="t-sig">Action</span>: Bump major version (3.0.0) + author migration ADR, or preserve 24h TTL.`;
+          term.innerHTML = `<span class="t-dim">$</span> ply check --can-i-deploy
+<span class="t-err">✗ BREAKING IMPACT</span> on billing::idempotent-writes:
+  1. <span class="t-err">checkout-service</span>     [BINDING]
+  2. <span class="t-err">subscriptions-worker</span> [BINDING]
+  3. <span class="t-warn">ledger-reconciler</span>    [ADVISORY]`;
         }
       }
 
@@ -2383,73 +2096,7 @@ MUST persist an <code>Idempotency-Key</code> atomically before Stripe dispatch.`
     })();
 
     /* =====================================================================
-       6. File Anatomy Inspector
-       ===================================================================== */
-    (() => {
-      const inspector = document.getElementById('zone-inspector');
-      const zones = [...document.querySelectorAll('[data-zone]')];
-
-      const details = {
-        frontmatter: {
-          tag: 'Epistemic Metadata',
-          title: 'Typed Authority & Lifecycle',
-          body: 'Standard YAML frontmatter parsed by <code>ply-core</code>. Declaring <code>kind: invariant</code> + <code>authority: binding</code> tells CI and coding agents that this rule is ground truth—never silently editable to match a bug.',
-          bullets: [
-            '<code>export: true</code> emits this doc into <code>ply-manifest.json</code> for downstream repos.',
-            '<code>superseded_by</code> automatically prunes obsolete ADRs from agent prompts.',
-            'Renders cleanly as a standard YAML header on GitHub.'
-          ]
-        },
-        sym: {
-          tag: 'Semantic Code Anchors',
-          title: 'AST Symbols, Routes & Tests (Never Line Numbers)',
-          body: '<code>ply-core</code> extracts every <code>[[...]]</code> anchor while ignoring code spans, and <code>ply-ast</code> resolves it to live symbols across Rust, TS, Python, Go, and Protobuf.',
-          bullets: [
-            'Tracks dual hashes in <code>.ply/anchors.lock</code>: <code>sig_hash</code> (hard error) &amp; <code>body_hash</code> (soft warning).',
-            '<code>[[test:...]]</code> ties spec verification status directly to real test cases.',
-            'Survives reformatting, comments, and line shifts with zero false alarms.'
-          ]
-        },
-        ext: {
-          tag: 'Cross-Repo Graph Edge',
-          title: 'Federated Contract Links (<code>[[ext:...]]</code>)',
-          body: 'Resolves against <code>ply.toml</code> and the pinned cryptographic digest in <code>ply.lock</code>—never a brittle web URL.',
-          bullets: [
-            'Works 100% offline from cached OCI/S3 manifests.',
-            'Auto-injected into <code>ply context</code> when agents modify calling code.',
-            'Powers provider-side <code>ply check --can-i-deploy</code> blast-radius gates.'
-          ]
-        },
-        query: {
-          tag: 'Living Generated View',
-          title: 'Declarative Graph Query Blocks',
-          body: 'Replace hand-drawn Mermaid diagrams that drift on day two with executable queries over the combined AST + Doc knowledge graph.',
-          bullets: [
-            'Renders as a clickable topology graph inside <code>ply ui</code> and static portals.',
-            'Compiles into compact topological summaries for agent context bundles.',
-            'Always reflects the real codebase state on the current commit.'
-          ]
-        }
-      };
-
-      function showZone(key) {
-        const d = details[key];
-        inspector.innerHTML = `
-          <span class="status-pill status-signal" style="margin-bottom: 12px;">${d.tag}</span>
-          <h3>${d.title}</h3>
-          <p style="color: var(--text-muted); font-size: 13.8px; margin: 0 0 14px;">${d.body}</p>
-          <ul class="benefit-list" style="margin: 0;">
-            ${d.bullets.map((b) => `<li><span class="check-dot">✓</span><span style="font-size:13.2px;">${b}</span></li>`).join('')}
-          </ul>`;
-        zones.forEach((z) => z.setAttribute('aria-pressed', String(z.dataset.zone === key)));
-      }
-
-      zones.forEach((z) => z.addEventListener('click', () => showZone(z.dataset.zone)));
-      showZone('frontmatter');
-    })();
-
-    /* =====================================================================
-       7. Copy Buttons
+       5. Copy Buttons
        ===================================================================== */
     document.querySelectorAll('[data-copy]').forEach((btn) => {
       btn.addEventListener('click', async () => {

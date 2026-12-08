@@ -1,23 +1,24 @@
 # Ply (`ply-docs`)
 
-> **Markdown that knows when your code lies.**  
-> Plain Markdown in git at rest. Incremental semantic graph, AST drift compiler, agent context engine, and cross-repo contract verifier in motion.
+> **Stop AI agents and refactors from breaking rules buried in stale docs.**  
+> Plain Markdown in git, linked to real symbols, files, and tests in your codebase. Agents load only the rules for the files they edit—and CI catches stale docs and posts PR drift reports before bad code merges.
 
-**Live Interactive Showcase:** https://drewjst.github.io/ply-docs/
-
-**Ply** (*cross-bonded layers of code, specs, invariants, and contracts*) is a single-binary Rust tool (`rust-analyzer` + Obsidian + Linear + Pact contract testing) built for engineering at agent speed. It lives alongside your repository's existing `.md` files—zero proprietary databases, zero runtime dependencies in your app, and zero ceremony to adopt.
+**Interactive Walkthrough:** https://drewjst.github.io/ply-docs/
 
 ---
 
-## Why Ply?
+## What Problem Does Ply Solve?
 
-At agent speed, code changes 10× faster than humans update wikis:
-- **Authority ambiguity:** Binding invariants, superseded ADRs, and rough scratchpads all look identical to an LLM.
-- **Silent drift:** Docs rot quietly, and coding agents treat stale prose as ground truth.
-- **Context bloat:** Dumping 40 Markdown files into an agent prompt wastes tokens and degrades accuracy.
-- **Distributed blindness:** Linking across microservice repositories with hardcoded URLs breaks silently.
+When humans and AI coding agents move fast, two things break quietly:
 
-Ply solves this by keeping **plain `.md` files in git** while binding specs, invariants, and ADRs to **semantic code anchors** (`[[sym:BillingService::charge]]`, `[[file:...]]`, `[[ext:billing::contract/idempotent-writes]]`) with dual signature/body AST drift hashing.
+1. **Agents miss critical rules (or choke on doc bloat):** Dumping 30 Markdown files into an agent prompt wastes tokens and feeds it obsolete RFCs. Skipping docs means the agent silently violates an invariant buried in `docs/`.
+2. **Docs silently lie after refactors:** Rename a function, drop a parameter, or alter retry logic—tests pass on mocks, the PR merges, and the doc explaining how the system works is now wrong.
+
+**Ply** fixes both without forcing a wiki migration, a proprietary file format, or any runtime library in your app:
+
+- **Link rules in plain `.md`:** Reference functions (`[[sym:BillingService::charge]]`), files (`[[file:...]]`), and tests (`[[test:...]]`) right inside normal Markdown.
+- **Give agents surgical context:** `ply context --for crates/ply-core/src/config.rs` compiles *only* active invariants, specs, and ADRs touching that file—automatically pruning superseded docs and scratchpads (**360 tokens vs. 22,188** on this repo).
+- **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, Python, Go) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` posts a crisp drift summary on pull requests.
 
 ---
 
