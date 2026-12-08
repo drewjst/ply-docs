@@ -4,6 +4,7 @@
     reason = "the CLI writes results and diagnostics to the terminal"
 )]
 
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,11 +12,13 @@ use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
-use ply_ast::SymbolIndex;
+use clap::{Parser, Subcommand, ValueEnum};
+use ply_ast::{Resolution, SymbolIndex};
+use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
 use ply_core::{
-    build_lock, diff_locks, load_lock, parse_lock, verify, Evidence, KnowledgeGraph, Lock,
-    LockDiff, LockState, PlyConfig, Severity, LOCK_PATH,
+    build_lock, build_pr_report, diff_locks, extract_doc_section, load_lock, parse_lock,
+    render_pr_markdown, unified_diff, verify, AnchorKind, DriftEvidence, DriftStatus, Evidence,
+    KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport, Severity, LOCK_PATH,
 };
 
 #[derive(Parser)]
@@ -33,6 +36,13 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum DiffFormat {
+    Text,
+    Markdown,
+    Json,
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Initialize ply.toml in the current repository.
@@ -48,11 +58,15 @@ enum Commands {
     },
     /// Acknowledge the current docs and code, and rewrite .ply/anchors.lock.
     Ack,
-    /// Show what a change acknowledged: compare the lock at a git ref with the lock on disk.
+    /// Show unacknowledged drift and acknowledged lock changes since a git ref.
     Diff {
         /// Git ref to compare against, for example `main` or `origin/main`.
         base: String,
-        #[arg(long)]
+        /// Output format (`text`, `markdown`, or `json`).
+        #[arg(long, value_enum)]
+        format: Option<DiffFormat>,
+        /// Emit machine-readable JSON (shorthand for `--format json`).
+        #[arg(long, conflicts_with = "format")]
         json: bool,
     },
     /// Compile an authority-ranked, token-budgeted context bundle for AI agents.
@@ -101,7 +115,14 @@ fn run() -> Result<ExitCode> {
         Commands::Init => cmd_init(&root),
         Commands::Check { strict, json } => cmd_check(&root, strict, json),
         Commands::Ack => cmd_ack(&root),
-        Commands::Diff { base, json } => cmd_diff(&root, &base, json),
+        Commands::Diff { base, format, json } => {
+            let fmt = if json {
+                DiffFormat::Json
+            } else {
+                format.unwrap_or(DiffFormat::Text)
+            };
+            cmd_diff(&root, &base, fmt)
+        }
         Commands::Context {
             paths,
             budget,
@@ -278,9 +299,15 @@ fn cmd_ack(root: &Path) -> Result<ExitCode> {
 }
 
 fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
-    let tag = |doc: &str| match kg.docs.get(doc) {
-        Some(d) if d.is_binding() => " [binding]",
-        _ => "",
+    let removed_bindings: HashSet<&str> = diff.binding_removed.iter().map(String::as_str).collect();
+    let tag = |doc: &str| {
+        if kg.docs.get(doc).is_some_and(ply_core::Document::is_binding)
+            || removed_bindings.contains(doc)
+        {
+            " [binding]"
+        } else {
+            ""
+        }
     };
     for doc in &diff.intent_changed {
         println!("  binding doc edited:     {doc}");
@@ -319,8 +346,11 @@ fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
     }
 }
 
-/// Reads the lock as it was at a git ref. A ref without a lock file is an empty baseline.
-fn lock_at_ref(root: &Path, base: &str) -> Result<LockState> {
+/// Resolves `base` to the merge-base commit with `HEAD` so commits landed on
+/// `base` after a branch diverged do not appear as removals or drift in this
+/// branch. Falls back to `base` itself when `HEAD` and `base` have no common
+/// ancestor (or `HEAD` does not exist yet).
+fn resolve_base_commit(root: &Path, base: &str) -> Result<String> {
     let verify_ref = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -331,6 +361,27 @@ fn lock_at_ref(root: &Path, base: &str) -> Result<LockState> {
     if !verify_ref.status.success() {
         bail!("`{base}` is not a commit in this repository");
     }
+    let merge_base = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["merge-base", base, "HEAD"])
+        .output()
+        .context("failed to run git")?;
+    if merge_base.status.success() {
+        let sha = String::from_utf8_lossy(&merge_base.stdout)
+            .trim()
+            .to_string();
+        if !sha.is_empty() {
+            return Ok(sha);
+        }
+    }
+    Ok(String::from_utf8_lossy(&verify_ref.stdout)
+        .trim()
+        .to_string())
+}
+
+/// Reads the lock as it was at a git commit. A commit without a lock file is an empty baseline.
+fn lock_at_ref(root: &Path, commit: &str) -> Result<LockState> {
     let show = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -338,20 +389,103 @@ fn lock_at_ref(root: &Path, base: &str) -> Result<LockState> {
         // `./` makes git resolve the path against `root`. Without it, git
         // resolves from the top of the repository, which is a different
         // directory when the Ply root is a subdirectory.
-        .arg(format!("{base}:./{LOCK_PATH}"))
+        .arg(format!("{commit}:./{LOCK_PATH}"))
         .output()
         .context("failed to run git")?;
     if !show.status.success() {
         return Ok(LockState::Missing);
     }
     parse_lock(&String::from_utf8_lossy(&show.stdout))
-        .with_context(|| format!("failed to parse {LOCK_PATH} at `{base}`"))
+        .with_context(|| format!("failed to parse {LOCK_PATH} at `{commit}`"))
 }
 
-fn cmd_diff(root: &Path, base: &str, json_out: bool) -> Result<ExitCode> {
+enum BaseFile {
+    Missing,
+    Binary,
+    Text(String),
+}
+
+fn decode_utf8_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Reads a repository-relative file as it existed at `commit`.
+fn git_show_file(root: &Path, commit: &str, rel_path: &str) -> Result<BaseFile> {
+    let normalized = rel_path.replace('\\', "/");
+    let show = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("show")
+        .arg(format!("{commit}:./{normalized}"))
+        .output()
+        .context("failed to run git")?;
+    if !show.status.success() {
+        return Ok(BaseFile::Missing);
+    }
+    match decode_utf8_text(show.stdout) {
+        Some(text) => Ok(BaseFile::Text(text)),
+        None => Ok(BaseFile::Binary),
+    }
+}
+
+/// Lists repository-relative paths at `commit` that were deleted, renamed, or
+/// modified relative to the working tree, used to locate symbols that moved
+/// across files.
+fn changed_base_paths(root: &Path, commit: &str) -> Vec<String> {
+    let Ok(out) = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["diff", "-M", "--name-status", "--relative", commit, "--"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut fields = line.split('\t');
+        let Some(status) = fields.next() else {
+            continue;
+        };
+        if let Some(old_path) = fields.next() {
+            if status.starts_with('D') || status.starts_with('R') || status.starts_with('M') {
+                paths.push(old_path.to_string());
+            }
+        }
+    }
+    paths
+}
+
+/// Extracts 1-based inclusive line range `start..=end` from `src`.
+fn slice_lines(src: &str, start: usize, end: usize) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    if lines.is_empty() || start == 0 || start > lines.len() {
+        return String::new();
+    }
+    let from = start - 1;
+    let to = end.min(lines.len());
+    if from >= to {
+        return String::new();
+    }
+    lines[from..to].join("\n")
+}
+
+fn build_diff_report(
+    root: &Path,
+    base: &str,
+    include_evidence: bool,
+) -> Result<(KnowledgeGraph, PrReport)> {
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
-    let old = match lock_at_ref(root, base)? {
+    let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
+
+    let resolved_base = resolve_base_commit(root, base)?;
+    let old = match lock_at_ref(root, &resolved_base)? {
         LockState::Loaded(lock) => lock,
         LockState::Missing => Lock::default(),
         LockState::Legacy => {
@@ -361,20 +495,352 @@ fn cmd_diff(root: &Path, base: &str, json_out: bool) -> Result<ExitCode> {
             Lock::default()
         }
     };
-    let new = match load_lock(root)? {
-        LockState::Loaded(lock) => lock,
+    let head_lock_state = load_lock(root)?;
+    let new = match &head_lock_state {
+        LockState::Loaded(lock) => lock.clone(),
         LockState::Missing => Lock::default(),
         LockState::Legacy => bail!("{LOCK_PATH} is version 1; run `ply ack` to rewrite it"),
     };
-    let diff = diff_locks(&old, &new);
 
-    if json_out {
-        println!("{}", serde_json::to_string_pretty(&diff)?);
-    } else if diff.is_empty() {
-        println!("ply diff {base}: the lock is unchanged; nothing was acknowledged");
+    let verify_report = verify(root, &kg, &syms, &head_lock_state, &cfg);
+    let lock_diff = diff_locks(&old, &new);
+    let base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
+    let evidence = if include_evidence {
+        collect_drift_evidence(
+            root,
+            &resolved_base,
+            &kg,
+            &syms,
+            &old,
+            &verify_report,
+            &lock_diff,
+        )?
     } else {
-        println!("ply diff {base}: acknowledged since `{base}`");
-        print_lock_diff(&diff, &kg);
+        Vec::new()
+    };
+
+    let pr_report = build_pr_report(
+        base,
+        &kg,
+        &verify_report,
+        lock_diff,
+        &base_binding_docs,
+        evidence,
+    );
+    Ok((kg, pr_report))
+}
+
+fn collect_drift_evidence(
+    root: &Path,
+    base: &str,
+    kg: &KnowledgeGraph,
+    syms: &SymbolIndex,
+    old_lock: &Lock,
+    verify_report: &ply_core::Report,
+    lock_diff: &LockDiff,
+) -> Result<Vec<DriftEvidence>> {
+    let mut targets: Vec<(String, String, DriftStatus, String)> = Vec::new();
+    let mut seen: HashSet<(String, String, bool)> = HashSet::new();
+
+    for diag in &verify_report.diagnostics {
+        if !matches!(
+            diag.code,
+            "E_SIGNATURE_DRIFT" | "W_BODY_DRIFT" | "W_ANCHOR_RETARGETED" | "W_FILE_DRIFT"
+        ) {
+            continue;
+        }
+        if let (Some(doc), Some(anchor)) = (&diag.doc, &diag.anchor) {
+            if seen.insert((doc.clone(), anchor.clone(), false)) {
+                targets.push((
+                    doc.clone(),
+                    anchor.clone(),
+                    DriftStatus::Unacknowledged,
+                    diag.code.to_string(),
+                ));
+            }
+        }
+    }
+
+    for r in &lock_diff.reacked {
+        if seen.insert((r.doc.clone(), r.anchor.clone(), true)) {
+            let kind = match (r.signature_changed, r.body_changed) {
+                (true, true) => "signature_and_body",
+                (true, false) => "signature",
+                (false, true) => "body",
+                (false, false) => "retargeted",
+            };
+            targets.push((
+                r.doc.clone(),
+                r.anchor.clone(),
+                DriftStatus::Acknowledged,
+                kind.to_string(),
+            ));
+        }
+    }
+
+    for (doc, anchor) in &lock_diff.files_reacked {
+        if seen.insert((doc.clone(), anchor.clone(), true)) {
+            targets.push((
+                doc.clone(),
+                anchor.clone(),
+                DriftStatus::Acknowledged,
+                "file_content".to_string(),
+            ));
+        }
+    }
+
+    let mut base_file_cache: HashMap<String, BaseFile> = HashMap::new();
+    let mut moved_candidates: Option<Vec<String>> = None;
+    let mut out = Vec::with_capacity(targets.len());
+
+    for (doc_id, anchor_id, status, kind) in targets {
+        let Some(doc) = kg.docs.get(&doc_id) else {
+            continue;
+        };
+        let Some(anchor) = doc
+            .anchors
+            .iter()
+            .find(|a| anchor_key(a).as_deref() == Some(anchor_id.as_str()))
+        else {
+            continue;
+        };
+        let (section_heading, section_text) = extract_doc_section(doc, anchor);
+        let symbol_diff = compute_anchor_diff(
+            root,
+            base,
+            syms,
+            old_lock,
+            &doc_id,
+            &anchor_id,
+            anchor,
+            &mut base_file_cache,
+            &mut moved_candidates,
+        )?;
+        out.push(DriftEvidence {
+            doc: doc_id,
+            doc_path: doc.path.to_string_lossy().replace('\\', "/"),
+            is_binding: doc.is_binding(),
+            anchor: anchor_id,
+            status,
+            kind,
+            section_heading,
+            section_text,
+            symbol_diff,
+        });
+    }
+
+    Ok(out)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "passes repository, lock, and cache context to compute one anchor diff"
+)]
+fn compute_anchor_diff(
+    root: &Path,
+    base: &str,
+    syms: &SymbolIndex,
+    old_lock: &Lock,
+    doc_id: &str,
+    anchor_id: &str,
+    anchor: &ply_core::Anchor,
+    base_file_cache: &mut HashMap<String, BaseFile>,
+    moved_candidates: &mut Option<Vec<String>>,
+) -> Result<Option<String>> {
+    match anchor.kind {
+        AnchorKind::File => {
+            if matches!(file_target(root, &anchor.target), FileTarget::Outside) {
+                return Ok(None);
+            }
+            let normalized_target = anchor.target.replace('\\', "/");
+            let head_state = match fs::read(root.join(&anchor.target)) {
+                Ok(bytes) => match decode_utf8_text(bytes) {
+                    Some(text) => BaseFile::Text(text),
+                    None => BaseFile::Binary,
+                },
+                Err(_) => BaseFile::Missing,
+            };
+            let base_state = cached_git_show(root, base, &normalized_target, base_file_cache)?;
+            match (base_state, head_state) {
+                (BaseFile::Binary, _) | (_, BaseFile::Binary) => Ok(None),
+                (BaseFile::Text(old_s), BaseFile::Text(new_s)) => {
+                    Ok(unified_diff(&normalized_target, 1, &old_s, 1, &new_s))
+                }
+                (BaseFile::Missing, BaseFile::Text(new_s)) => {
+                    Ok(unified_diff(&normalized_target, 1, "", 1, &new_s))
+                }
+                (BaseFile::Text(old_s), BaseFile::Missing) => {
+                    Ok(unified_diff(&normalized_target, 1, &old_s, 1, ""))
+                }
+                (BaseFile::Missing, BaseFile::Missing) => Ok(None),
+            }
+        }
+        AnchorKind::Sym | AnchorKind::Test => {
+            let Resolution::Unique(head_sym) = resolve_anchor(syms, anchor) else {
+                return Ok(None);
+            };
+            let rel_str = head_sym.file.to_string_lossy().replace('\\', "/");
+            let head_file_src = match fs::read_to_string(root.join(&head_sym.file)) {
+                Ok(src) => src,
+                Err(_) => return Ok(None),
+            };
+            let head_snippet = slice_lines(&head_file_src, head_sym.start_line, head_sym.end_line);
+            let prev_record = old_lock
+                .binds
+                .get(&(doc_id.to_string(), anchor_id.to_string()));
+
+            // Try the same file at `base` first.
+            if let Some((base_start, base_snippet)) = find_symbol_in_base_file(
+                root,
+                base,
+                &rel_str,
+                anchor,
+                prev_record.map(|p| p.symbol.as_str()),
+                base_file_cache,
+            )? {
+                return Ok(unified_diff(
+                    &rel_str,
+                    base_start,
+                    &base_snippet,
+                    head_sym.start_line,
+                    &head_snippet,
+                ));
+            }
+
+            // Fall back to other files changed since `base` (handles cross-file moves/renames).
+            let head_ext = head_sym.file.extension().and_then(|e| e.to_str());
+            let candidates = moved_candidates
+                .get_or_insert_with(|| changed_base_paths(root, base))
+                .clone();
+            for cand in candidates {
+                if cand == rel_str {
+                    continue;
+                }
+                if Path::new(&cand).extension().and_then(|e| e.to_str()) != head_ext {
+                    continue;
+                }
+                if let Some((base_start, base_snippet)) = find_symbol_in_base_file(
+                    root,
+                    base,
+                    &cand,
+                    anchor,
+                    prev_record.map(|p| p.symbol.as_str()),
+                    base_file_cache,
+                )? {
+                    return Ok(unified_diff(
+                        &rel_str,
+                        base_start,
+                        &base_snippet,
+                        head_sym.start_line,
+                        &head_snippet,
+                    ));
+                }
+            }
+
+            Ok(unified_diff(
+                &rel_str,
+                1,
+                "",
+                head_sym.start_line,
+                &head_snippet,
+            ))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn find_symbol_in_base_file(
+    root: &Path,
+    base: &str,
+    rel_path: &str,
+    anchor: &ply_core::Anchor,
+    prev_fqn: Option<&str>,
+    base_file_cache: &mut HashMap<String, BaseFile>,
+) -> Result<Option<(usize, String)>> {
+    let BaseFile::Text(base_file_src) = cached_git_show(root, base, rel_path, base_file_cache)?
+    else {
+        return Ok(None);
+    };
+    let Ok(base_syms) = SymbolIndex::index_single_source(root, Path::new(rel_path), &base_file_src)
+    else {
+        return Ok(None);
+    };
+    let base_sym = match resolve_anchor(&base_syms, anchor) {
+        Resolution::Unique(sym) => Some(sym),
+        _ => prev_fqn.and_then(|fqn| match base_syms.resolve(fqn) {
+            Resolution::Unique(sym) => Some(sym),
+            _ => None,
+        }),
+    };
+    Ok(base_sym.map(|sym| {
+        (
+            sym.start_line,
+            slice_lines(&base_file_src, sym.start_line, sym.end_line),
+        )
+    }))
+}
+
+fn cached_git_show(
+    root: &Path,
+    base: &str,
+    rel_path: &str,
+    cache: &mut HashMap<String, BaseFile>,
+) -> Result<BaseFile> {
+    if let Some(cached) = cache.get(rel_path) {
+        return Ok(match cached {
+            BaseFile::Missing => BaseFile::Missing,
+            BaseFile::Binary => BaseFile::Binary,
+            BaseFile::Text(s) => BaseFile::Text(s.clone()),
+        });
+    }
+    let loaded = git_show_file(root, base, rel_path)?;
+    let cloned = match &loaded {
+        BaseFile::Missing => BaseFile::Missing,
+        BaseFile::Binary => BaseFile::Binary,
+        BaseFile::Text(s) => BaseFile::Text(s.clone()),
+    };
+    cache.insert(rel_path.to_string(), cloned);
+    Ok(loaded)
+}
+
+fn cmd_diff(root: &Path, base: &str, format: DiffFormat) -> Result<ExitCode> {
+    let include_evidence = format == DiffFormat::Json;
+    let (kg, report) = build_diff_report(root, base, include_evidence)?;
+
+    match format {
+        DiffFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        DiffFormat::Markdown => {
+            println!("{}", render_pr_markdown(&report, &kg));
+        }
+        DiffFormat::Text => {
+            if report.is_clean() {
+                println!(
+                    "ply diff {base}: no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments)"
+                );
+            } else {
+                println!(
+                    "ply diff {base}: {} unacknowledged, {} acknowledgments ({} drift), {} binding added, {} binding removed",
+                    report.counts.unacknowledged,
+                    report.counts.acknowledgments,
+                    report.counts.drift_acknowledged,
+                    report.counts.binding_added,
+                    report.counts.binding_removed
+                );
+                if !report.unacknowledged.is_empty() {
+                    println!("unacknowledged:");
+                    for item in &report.unacknowledged {
+                        let tag = if item.is_binding { " [binding]" } else { "" };
+                        println!("  [{}] {}: {}{tag}", item.code, item.path, item.message);
+                    }
+                }
+                if !report.acknowledged.is_empty() {
+                    println!("acknowledged since `{base}`:");
+                    print_lock_diff(&report.acknowledged, &kg);
+                }
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -531,6 +997,58 @@ fn cmd_mcp() -> Result<ExitCode> {
 mod tests {
     use super::*;
 
+    fn git(root: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn init_fixture_repo(name: &str) -> PathBuf {
+        let root = env::temp_dir().join(format!("ply-cli-{name}-{}", std::process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("docs/invariants")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("ply.toml"),
+            "[project]\nname = \"fixture\"\ndocs = [\"docs\"]\ncode = [\"src\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/invariants/charge.md"),
+            "---\nid: inv/charge\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# Charge invariant\n\n## Guarantees\n\n[[sym:charge]] must always add the flat fee.\n",
+        )
+        .unwrap();
+
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        git(&root, &["config", "user.name", "Test"]);
+        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "initial"]);
+        root
+    }
+
     /// A mistyped path once produced a bundle with no direct matches and no
     /// warning, so an agent could not tell "nothing governs this file" from
     /// "this file was not found".
@@ -551,5 +1069,199 @@ mod tests {
         assert_eq!(abs.unwrap(), vec!["src/graph.rs"]);
         let err = typo.unwrap_err().to_string();
         assert!(err.contains("src/grpah.rs"), "{err}");
+    }
+
+    #[test]
+    fn pr_report_clean_branch_is_one_line() {
+        let root = init_fixture_repo("pr-clean");
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(root.join("src/unrelated.rs"), "pub fn other() {}\n").unwrap();
+
+        let (kg, report) = build_diff_report(&root, "main", true).unwrap();
+        let md = render_pr_markdown(&report, &kg);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(report.is_clean(), "{report:?}");
+        assert!(report.evidence.is_empty());
+        assert_eq!(md.lines().count(), 1, "expected 1 line, got:\n{md}");
+        assert!(md.contains("no binding docs or anchored symbols were touched"));
+    }
+
+    #[test]
+    fn pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence() {
+        let root = init_fixture_repo("pr-drift");
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 2\n}\n",
+        )
+        .unwrap();
+
+        // Before `ply ack`: listed under "Unacknowledged" with paired evidence.
+        let (kg, before) = build_diff_report(&root, "main", true).unwrap();
+        let md_before = render_pr_markdown(&before, &kg);
+        assert_eq!(before.counts.unacknowledged, 1);
+        assert_eq!(before.counts.acknowledgments, 0);
+        assert!(md_before.contains("### Unacknowledged"), "{md_before}");
+        assert!(
+            !md_before.contains("### Acknowledged in this change"),
+            "{md_before}"
+        );
+        assert!(md_before.contains("sym:charge"), "{md_before}");
+        assert_eq!(before.evidence.len(), 1);
+        let ev = &before.evidence[0];
+        assert_eq!(ev.status, DriftStatus::Unacknowledged);
+        assert_eq!(ev.section_heading.as_deref(), Some("## Guarantees"));
+        assert!(ev.section_text.contains("must always add the flat fee"));
+        let diff = ev.symbol_diff.as_deref().unwrap();
+        assert!(diff.contains("-    amount + 1"), "{diff}");
+        assert!(diff.contains("+    amount + 2"), "{diff}");
+
+        // After `ply ack`: listed under "Acknowledged in this change" with paired evidence.
+        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        let (kg, after) = build_diff_report(&root, "main", true).unwrap();
+        let md_after = render_pr_markdown(&after, &kg);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(after.counts.unacknowledged, 0);
+        assert_eq!(after.counts.acknowledgments, 1);
+        assert_eq!(after.counts.drift_acknowledged, 1);
+        assert!(!md_after.contains("### Unacknowledged"), "{md_after}");
+        assert!(
+            md_after.contains("### Acknowledged in this change"),
+            "{md_after}"
+        );
+        assert!(md_after.contains("sym:charge"), "{md_after}");
+        assert_eq!(after.evidence.len(), 1);
+        let ev_after = &after.evidence[0];
+        assert_eq!(ev_after.status, DriftStatus::Acknowledged);
+        assert!(ev_after
+            .section_text
+            .contains("must always add the flat fee"));
+        let diff_after = ev_after.symbol_diff.as_deref().unwrap();
+        assert!(diff_after.contains("-    amount + 1"), "{diff_after}");
+        assert!(diff_after.contains("+    amount + 2"), "{diff_after}");
+    }
+
+    #[test]
+    fn pr_report_lists_added_binding_docs() {
+        let root = init_fixture_repo("pr-binding-add");
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(
+            root.join("docs/invariants/new-rule.md"),
+            "---\nid: inv/new-rule\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# New rule\n",
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+
+        let (kg, report) = build_diff_report(&root, "main", false).unwrap();
+        let md = render_pr_markdown(&report, &kg);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.binding_added, vec!["inv/new-rule"]);
+        assert_eq!(report.counts.acknowledgments, 1);
+        assert!(md.contains("### Binding docs added or removed"), "{md}");
+        assert!(md.contains("inv/new-rule"), "{md}");
+    }
+
+    #[test]
+    fn pr_report_captures_rust_outer_attribute_signature_diff() {
+        let root = init_fixture_repo("pr-outer-attr");
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(
+            root.join("src/lib.rs"),
+            "#[inline]\npub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n",
+        )
+        .unwrap();
+
+        let (_kg, report) = build_diff_report(&root, "main", true).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.counts.unacknowledged, 1);
+        assert_eq!(report.unacknowledged[0].code, "E_SIGNATURE_DRIFT");
+        assert_eq!(report.evidence.len(), 1);
+        let diff = report.evidence[0].symbol_diff.as_deref().unwrap();
+        assert!(diff.contains("+#[inline]"), "{diff}");
+    }
+
+    #[test]
+    fn pr_report_binary_file_drift_does_not_emit_corrupt_deletion_diff() {
+        let root = init_fixture_repo("pr-binary-file");
+        fs::write(root.join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        fs::write(
+            root.join("docs/invariants/charge.md"),
+            "---\nid: inv/charge\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# Charge invariant\n\n## Guarantees\n\n[[sym:charge]] and [[file:blob.bin]].\n",
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "add binary file anchor"]);
+
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(root.join("blob.bin"), [0xff, 0xfe, 0x00, 0x02]).unwrap();
+
+        let (_kg, report) = build_diff_report(&root, "main", true).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.counts.unacknowledged, 1);
+        assert_eq!(report.unacknowledged[0].code, "W_FILE_DRIFT");
+        assert_eq!(report.evidence.len(), 1);
+        assert!(
+            report.evidence[0].symbol_diff.is_none(),
+            "binary file drift must not emit a text diff"
+        );
+    }
+
+    #[test]
+    fn pr_report_uses_merge_base_when_base_branch_advances() {
+        let root = init_fixture_repo("pr-merge-base");
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(root.join("src/unrelated.rs"), "pub fn unrelated() {}\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "unrelated change on feature"]);
+
+        // Advance `main` with a new binding doc after `feature` branched off.
+        git(&root, &["checkout", "main"]);
+        fs::write(
+            root.join("docs/invariants/main-only.md"),
+            "---\nid: inv/main-only\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# Main only\n",
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "add binding doc on main"]);
+
+        git(&root, &["checkout", "feature"]);
+        let (_kg, report) = build_diff_report(&root, "main", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(
+            report.is_clean(),
+            "commits on main after branching must not appear as removals on feature: {report:?}"
+        );
+    }
+
+    #[test]
+    fn pr_report_tracks_cross_file_symbol_move_without_bogus_full_add() {
+        let root = init_fixture_repo("pr-cross-file-move");
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(root.join("src/lib.rs"), "pub mod billing;\n").unwrap();
+        fs::write(
+            root.join("src/billing.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n",
+        )
+        .unwrap();
+
+        let (_kg, report) = build_diff_report(&root, "main", true).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.counts.unacknowledged, 1);
+        assert_eq!(report.unacknowledged[0].code, "W_ANCHOR_RETARGETED");
+        assert_eq!(report.evidence.len(), 1);
+        assert!(
+            report.evidence[0].symbol_diff.is_none(),
+            "code-identical move across files should have no line diff, got: {:?}",
+            report.evidence[0].symbol_diff
+        );
     }
 }

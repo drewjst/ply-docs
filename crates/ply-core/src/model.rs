@@ -148,6 +148,10 @@ pub struct Document {
     pub anchors: Vec<Anchor>,
     pub query_blocks: Vec<GraphQueryBlock>,
     pub body: String,
+    /// Number of lines preceding `body` (YAML frontmatter lines), used to map
+    /// file-relative anchor line numbers back to `body`.
+    #[serde(default)]
+    pub body_line_offset: usize,
     pub content_hash: String,
     pub approx_tokens: usize,
 }

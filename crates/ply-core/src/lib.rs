@@ -3,6 +3,7 @@ pub mod graph;
 pub mod lock;
 pub mod model;
 pub mod parser;
+pub mod report;
 pub mod verify;
 
 pub use config::PlyConfig;
@@ -13,4 +14,8 @@ pub use lock::{
 };
 pub use model::{Anchor, AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 pub use parser::{parse_document, parse_document_str, sha256_short};
+pub use report::{
+    build_pr_report, extract_doc_section, render_pr_markdown, unified_diff, DriftEvidence,
+    DriftStatus, PrReport, PrReportCounts, UnacknowledgedItem,
+};
 pub use verify::{verify, Diagnostic, Report, Severity};

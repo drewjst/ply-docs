@@ -41,6 +41,10 @@ pub struct SymbolRecord {
     pub is_test: bool,
     pub file: PathBuf,
     pub line: usize,
+    /// First 1-based line covered by the symbol's declaration (including outer attributes) or body.
+    pub start_line: usize,
+    /// Last 1-based line covered by the symbol's declaration or body.
+    pub end_line: usize,
     pub sig_hash: String,
     pub body_hash: String,
 }
@@ -133,6 +137,24 @@ impl SymbolIndex {
             let scope = language.module_scope(&rel, None);
             index.add_source(language, &rel, scope, src)?;
         }
+        index.finish();
+        Ok(index)
+    }
+
+    /// Indexes one in-memory source file using repository manifests (such as
+    /// `Cargo.toml`) to compute the same module scope as [`Self::build_from_repo`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no adapter owns `rel`'s extension or parsing fails.
+    pub fn index_single_source(repo_root: &Path, rel: &Path, src: &str) -> Result<Self> {
+        let mut index = Self::default();
+        let mut manifests = lang::Manifests::new(repo_root);
+        let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let language = lang::for_extension(ext)
+            .with_context(|| format!("no language adapter for {}", rel.display()))?;
+        let scope = language.module_scope(rel, Some(&mut manifests));
+        index.add_source(language, rel, scope, src)?;
         index.finish();
         Ok(index)
     }
