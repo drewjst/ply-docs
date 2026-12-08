@@ -1,6 +1,6 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     Land PRs #4 and #5 in main. They merged into `claude/multi-language-drift-01c226`, not `main`, because #3 was squash-merged first and their base was never retargeted. Open a PR from that branch to `main`. Then two tracks can run in parallel: build the eval pilot harness under `eval/` (12 tasks, 4 arms, 3 seeds), and run step 0 of `spec/v0.3-first-run-and-review-loop` (scan precision on 3 outside repos).
+Next:     Merge the Step 2 PR (`ply diff --format markdown`, paired JSON evidence, and `.github/workflows/ply-report.yml`) and the PR landing #4 and #5 (file-anchor fixes + Python/Go adapters) into `main`. Then run Step 3 (scoped `ply ack <doc-id>...`) and build the eval pilot harness under `eval/` (12 tasks, 4 arms, 3 seeds) in parallel.
 Blockers: none
 Decisions this session:
 - Eval design lives in the repo as a draft spec (`spec/eval-agent-context`) — dogfoods Ply and keeps it next to the code — rejected: a separate artifact or doc outside git.
@@ -14,10 +14,11 @@ Decisions this session:
 - Not decided: the step 0 gate of 8 true findings in 10, the step 4 drift severity design, and the other items under "Open questions" in the spec.
 - No path-inferred binding authority for AGENTS.md or CLAUDE.md — ADR-002 decision 6 — rejected: convention-based authority defaults.
 - No evidence-tier downgrade of body drift — Ply does not run tests — rejected: note-level drift when the test anchor is unchanged.
+- Step 0 scan precision measurement completed on `jj-vcs/jj`, `tokio-rs/axum`, and `modelcontextprotocol/typescript-sdk` (24,267 inline code spans across 317 tracked `.md` files): controls passed, but non-changelog precision was 0% on `PathMissing`, `PartialMatch`, and `CallNoMatch` (even under tightened filters) — Step 1 (`ply scan` without git history) dropped per the v0.3 gate rule.
+- Step 2 implemented: `ply diff <base> --format markdown` combines unacknowledged drift (`verify`), acknowledged lock changes (`diff_locks`), and binding doc additions/removals with acknowledgment counts on line 1; `--json` emits paired doc-section prose + unified symbol diffs for every drifted anchor; `.github/workflows/ply-report.yml` posts/updates one PR comment on `pull_request` and falls back to `$GITHUB_STEP_SUMMARY` on fork PRs without `pull_request_target`.
 Pointers:
-- `main` at `c51c20a`: Rust, TypeScript, adapter interface, file-anchor hashes (#3), eval design and handoff (#6).
-- `origin/claude/multi-language-drift-01c226` at `8c778a0`: adds file-anchor fixes (#4) plus Python and Go (#5). Not in `main`.
-- PR #7 (`claude/magical-newton-10c485`): the v0.3 plan `docs/specs/v0.3-first-run-and-review-loop.md`, its 8 lock records, and the README roadmap entry that points to it. `docs/ARCHITECTURE.md` section 7 still describes `ply ui` and `ply lsp` as early adoption steps and was not changed.
-- Specs: `docs/specs/v0.2.x-languages.md` (languages, measured formatter stability, out-of-scope list), `docs/specs/eval-agent-context.md` (eval design, draft), `docs/specs/v0.3-first-run-and-review-loop.md` (plan, accepted, not implemented).
+- `main` at `3924adc`: Rust, TypeScript, adapter interface, file-anchor hashes (#3), eval design and handoff (#6), accepted v0.3 plan (#7).
+- `origin/claude/multi-language-drift-01c226` at `8c778a0`: adds file-anchor fixes (#4) plus Python and Go (#5). `e1aa2d1` matches squash-merged #3 (`04c131a`), so only commits `90b66e4` and `8c778a0` need to land on `main`.
+- Specs: `docs/specs/v0.2.x-languages.md` (languages, measured formatter stability, out-of-scope list), `docs/specs/eval-agent-context.md` (eval design, draft), `docs/specs/v0.3-first-run-and-review-loop.md` (Step 0 measured, Step 1 dropped, Step 2 implemented).
 - Known gaps for one-repo setup: `.venv` and Go `vendor` folders are indexed by default; one non-UTF-8 source file stops the whole index.
 - The main checkout at `~/Projects/ply-docs` has `claude/multi-language-drift-01c226` checked out, not `main`. Its local `main` ref is stale; compare against `origin/main`.
