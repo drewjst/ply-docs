@@ -180,6 +180,12 @@ impl<'a> Collector<'a> {
         for node in &item.body {
             body.node(*node);
         }
+        let start_line = item
+            .declaration
+            .iter()
+            .chain(item.body.iter())
+            .map(|n| n.start_position().row + 1)
+            .fold(item.node.start_position().row + 1, usize::min);
         let end_line = item
             .declaration
             .iter()
@@ -193,6 +199,7 @@ impl<'a> Collector<'a> {
             is_test: item.is_test,
             file: self.file.to_path_buf(),
             line: item.node.start_position().row + 1,
+            start_line,
             end_line,
             sig_hash: hash_tokens(&sig_tokens),
             body_hash: hash_tokens(&body_tokens),

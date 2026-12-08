@@ -103,18 +103,18 @@ pub fn build_pr_report(
         .iter()
         .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
         .map(|d| {
-            let is_binding = d.doc.as_deref().is_some_and(|id| {
-                kg.docs
-                    .get(id)
-                    .map_or_else(|| base_binding_docs.contains(id), Document::is_binding)
-            });
+            let is_binding = d.code == "W_BINDING_DOC_REMOVED"
+                || d.doc.as_deref().is_some_and(|id| {
+                    kg.docs.get(id).is_some_and(Document::is_binding)
+                        || base_binding_docs.contains(id)
+                });
             UnacknowledgedItem {
                 severity: d.severity,
                 code: d.code,
                 doc: d.doc.clone(),
                 is_binding,
                 anchor: d.anchor.clone(),
-                path: d.path.clone(),
+                path: d.path.replace('\\', "/"),
                 line: d.line,
                 message: d.message.clone(),
                 help: d.help.clone(),
@@ -151,7 +151,9 @@ pub fn build_pr_report(
     let acknowledgments = lock_diff.intent_changed.len()
         + drift_acknowledged
         + lock_diff.anchors_added.len()
-        + lock_diff.anchors_removed.len();
+        + lock_diff.anchors_removed.len()
+        + lock_diff.binding_added.len()
+        + lock_diff.binding_removed.len();
 
     let counts = PrReportCounts {
         unacknowledged: unacknowledged.len(),
@@ -217,9 +219,18 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
         report.counts.binding_removed,
     );
 
-    let binding_tag = |doc: &str| match kg.docs.get(doc) {
-        Some(d) if d.is_binding() => " `[binding]`",
-        _ => "",
+    let removed_bindings: BTreeSet<&str> = report
+        .binding_removed
+        .iter()
+        .chain(report.acknowledged.binding_removed.iter())
+        .map(String::as_str)
+        .collect();
+    let binding_tag = |doc: &str| {
+        if kg.docs.get(doc).is_some_and(Document::is_binding) || removed_bindings.contains(doc) {
+            " `[binding]`"
+        } else {
+            ""
+        }
     };
 
     if !report.unacknowledged.is_empty() {
@@ -330,7 +341,7 @@ pub fn extract_doc_section(doc: &Document, anchor: &Anchor) -> (Option<String>, 
     let target_level = heading_level(target_heading).unwrap_or(1);
 
     let lines: Vec<&str> = doc.body.lines().collect();
-    let mut sections: Vec<String> = Vec::new();
+    let mut sections: Vec<(usize, usize, String)> = Vec::new();
     let mut in_fence = false;
     let mut idx = 0;
 
@@ -358,18 +369,23 @@ pub fn extract_doc_section(doc: &Document, anchor: &Anchor) -> (Option<String>, 
                 }
                 idx += 1;
             }
-            sections.push(lines[start..idx].join("\n").trim().to_string());
+            let start_line = doc.body_line_offset + start + 1;
+            let end_line = doc.body_line_offset + idx;
+            sections.push((
+                start_line,
+                end_line,
+                lines[start..idx].join("\n").trim().to_string(),
+            ));
             continue;
         }
         idx += 1;
     }
 
-    let needle = format!("[[{}]]", anchor.raw);
     let chosen = sections
         .iter()
-        .find(|s| s.contains(&needle))
+        .find(|(start, end, _)| anchor.line >= *start && anchor.line <= *end)
         .or_else(|| sections.first())
-        .cloned()
+        .map(|(_, _, text)| text.clone())
         .unwrap_or_else(|| doc.body.trim().to_string());
 
     (Some(target_heading.to_string()), chosen)
@@ -416,7 +432,24 @@ pub fn unified_diff(
         .iter()
         .any(|op| matches!(op, EditOp::Delete(_) | EditOp::Insert(_)))
     {
-        return None;
+        // Only trailing newline presence differed (for example `"a"` vs `"a\n"`).
+        let mut out = String::new();
+        let _ = writeln!(out, "--- a/{path}");
+        let _ = writeln!(out, "+++ b/{path}");
+        if let Some(last) = old_lines.last() {
+            let old_l = old_start.max(1) + old_lines.len().saturating_sub(1);
+            let new_l = new_start.max(1) + new_lines.len().saturating_sub(1);
+            let _ = writeln!(out, "@@ -{old_l},1 +{new_l},1 @@");
+            let _ = writeln!(out, "-{last}");
+            if !old_text.ends_with('\n') {
+                let _ = writeln!(out, "\\ No newline at end of file");
+            }
+            let _ = writeln!(out, "+{last}");
+            if !new_text.ends_with('\n') {
+                let _ = writeln!(out, "\\ No newline at end of file");
+            }
+        }
+        return Some(out.strip_suffix('\n').unwrap_or(&out).to_string());
     }
 
     const CONTEXT: usize = 3;
@@ -502,7 +535,7 @@ pub fn unified_diff(
         }
     }
 
-    Some(out.trim_end().to_string())
+    Some(out.strip_suffix('\n').unwrap_or(&out).to_string())
 }
 
 fn diff_lines<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<EditOp<'a>> {
@@ -529,8 +562,11 @@ fn diff_lines<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<EditOp<'a>> {
         ops.push(EditOp::Context(line));
     }
 
-    // Bound DP table size for very large files; fall back to delete-then-insert.
-    if old_mid.len().saturating_mul(new_mid.len()) > 2_000_000 {
+    // Bound DP table size for very large files; skip DP altogether when one side is empty.
+    if old_mid.is_empty()
+        || new_mid.is_empty()
+        || old_mid.len().saturating_mul(new_mid.len()) > 2_000_000
+    {
         for line in old_mid {
             ops.push(EditOp::Delete(line));
         }
@@ -703,5 +739,77 @@ mod tests {
         assert!(diff.contains("-    let fee = 1;"), "{diff}");
         assert!(diff.contains("+    let fee = 2;"), "{diff}");
         assert!(unified_diff("src/billing.rs", 10, old, 10, old).is_none());
+    }
+
+    #[test]
+    fn unified_diff_preserves_trailing_blank_context_lines_and_newline_diffs() {
+        let old = "line1\nold\n\n";
+        let new = "line1\nnew\n\n";
+        let diff = unified_diff("src/lib.rs", 1, old, 1, new).unwrap();
+        let hunk_lines: Vec<&str> = diff.lines().skip(3).collect();
+        // Context " line1", "-old", "+new", and trailing blank context " " must all stay intact.
+        assert_eq!(hunk_lines, vec![" line1", "-old", "+new", " "]);
+
+        let nl = unified_diff("src/a.txt", 1, "hello", 1, "hello\n").unwrap();
+        assert!(nl.contains("\\ No newline at end of file"), "{nl}");
+    }
+
+    #[test]
+    fn downgraded_binding_doc_keeps_binding_flag_and_tag() {
+        let doc = parse_document_str(
+            Path::new("docs/invariants/charge.md"),
+            "---\nid: inv/charge\nkind: invariant\nauthority: advisory\n---\n\n# Charge\n",
+        )
+        .unwrap();
+        let kg = KnowledgeGraph::from_documents(vec![doc]).unwrap();
+
+        let verify_report = Report {
+            diagnostics: vec![Diagnostic {
+                severity: Severity::Warning,
+                code: "W_BINDING_DOC_REMOVED",
+                message: "`inv/charge` was binding and is now advisory".into(),
+                path: ".ply/anchors.lock".into(),
+                line: 0,
+                help: None,
+                doc: Some("inv/charge".into()),
+                anchor: None,
+            }],
+            ..Report::default()
+        };
+        let lock_diff = LockDiff {
+            anchors_removed: vec![("inv/charge".into(), "sym:charge".into())],
+            ..LockDiff::default()
+        };
+        let base_bindings: BTreeSet<String> = ["inv/charge".to_string()].into_iter().collect();
+
+        let report = build_pr_report(
+            "main",
+            &kg,
+            &verify_report,
+            lock_diff,
+            &base_bindings,
+            Vec::new(),
+        );
+        assert!(report.unacknowledged[0].is_binding);
+        let md = render_pr_markdown(&report, &kg);
+        assert!(md.contains("`inv/charge` `[binding]`"), "{md}");
+        assert!(
+            md.contains("`inv/charge` <-> `sym:charge` `[binding]`"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn extract_doc_section_disambiguates_duplicate_headings_by_line() {
+        let doc = parse_document_str(
+            Path::new("docs/inv.md"),
+            "---\nid: inv/dup\nkind: invariant\n---\n\n# Doc\n\n## Guarantees\n\nDecoy mentions `[[sym:foo]]` in code.\n\n## Guarantees\n\nReal claim for [[ sym:foo ]].\n",
+        )
+        .unwrap();
+        let anchor = &doc.anchors[0];
+        let (heading, text) = extract_doc_section(&doc, anchor);
+        assert_eq!(heading.as_deref(), Some("## Guarantees"));
+        assert!(text.contains("Real claim"), "{text}");
+        assert!(!text.contains("Decoy"), "{text}");
     }
 }

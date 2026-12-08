@@ -22,23 +22,29 @@ jobs:
           toolchain: ${{ steps.toolchain.outputs.channel }}
       - uses: Swatinem/rust-cache@v2
       - name: Generate Ply pull request report
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          cargo run -q --locked -p ply-docs -- diff "origin/${{ github.base_ref }}" --format markdown > ply-report.md
-          cat ply-report.md >> "$GITHUB_STEP_SUMMARY"
+          cargo run -q --locked -p ply-docs -- diff "origin/$BASE_REF" --format markdown > "$RUNNER_TEMP/ply-report.md"
+          cat "$RUNNER_TEMP/ply-report.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Post or update pull request comment
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
+            const path = require('path');
             const marker = '<!-- ply-pr-report -->';
-            const report = fs.readFileSync('ply-report.md', 'utf8').trim();
+            const reportPath = path.join(process.env.RUNNER_TEMP, 'ply-report.md');
+            const report = fs.readFileSync(reportPath, 'utf8').trim();
             const body = `${marker}\n${report}`;
             const pr = context.payload.pull_request;
 
-            // Fork PRs receive a read-only GITHUB_TOKEN, so commenting is not
-            // permitted; the identical report is already in the job summary.
-            if (!pr || pr.head?.repo?.fork) {
-              core.info('Fork pull request: report written to job summary only.');
+            // Cross-repo (fork) PRs receive a read-only GITHUB_TOKEN, so commenting
+            // is not permitted; the identical report is already in the job summary.
+            const headRepo = pr?.head?.repo?.full_name;
+            const baseRepo = pr?.base?.repo?.full_name;
+            if (!pr || !headRepo || headRepo !== baseRepo) {
+              core.info('Cross-repo pull request: report written to job summary only.');
               return;
             }
 
@@ -50,7 +56,9 @@ jobs:
                 per_page: 100,
               });
               const existing = comments.find(
-                (c) => c.user?.type === 'Bot' && c.body?.includes(marker),
+                (c) =>
+                  c.user?.login === 'github-actions[bot]' &&
+                  c.body?.startsWith(marker),
               );
               if (existing) {
                 await github.rest.issues.updateComment({

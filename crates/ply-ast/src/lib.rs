@@ -41,6 +41,8 @@ pub struct SymbolRecord {
     pub is_test: bool,
     pub file: PathBuf,
     pub line: usize,
+    /// First 1-based line covered by the symbol's declaration (including outer attributes) or body.
+    pub start_line: usize,
     /// Last 1-based line covered by the symbol's declaration or body.
     pub end_line: usize,
     pub sig_hash: String,

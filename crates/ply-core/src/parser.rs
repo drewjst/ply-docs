@@ -75,6 +75,7 @@ pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
         anchors,
         query_blocks,
         body: body.to_string(),
+        body_line_offset,
         content_hash,
         approx_tokens,
     })
