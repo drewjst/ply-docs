@@ -1,6 +1,8 @@
 # Ply: Code-Bound Engineering Knowledge Engine
 
 > **Plain Markdown in git at rest. Incremental semantic graph, drift compiler, agent context engine, and cross-repo contract verifier in motion.**
+>
+> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4):** Rust, TypeScript, Python, and Go tree-sitter AST indexing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; `ply init`, `ply check`, `ply ack [DOC_ID...]` (with `--dry-run`), `ply diff` (including `--format markdown` PR report and JSON evidence), `ply context`, `ply graph`, `ply hover`, `ply manifest`, and the `ply mcp` tool-manifest command. **Design vision (v0.4–v0.5 / unimplemented):** incremental Salsa/SQLite caching, `ply lsp` editor server, `ply mcp` stdio/HTTP server, `ply ui` local web app, `ply build` static portal, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route`, `proto`, `table`, and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`).
 
 Think of **Ply** as **`rust-analyzer` + Obsidian + Linear + Pact (contract testing)**—compiled directly from your repository’s Markdown files and source-code AST into a single zero-runtime-dependency Rust binary.
 
@@ -21,7 +23,7 @@ At agent speed, code changes 10× faster than prose. Ply is built on four non-ne
 
 ## 2. Exact File Format & Conventions
 
-Ply requires **no proprietary file extension**. Any `.md` file inside configured doc roots (default: `docs/`, `rfcs/`, `adrs/`, `README.md`) is parsed as CommonMark/GFM plus three lightweight extensions.
+Ply requires **no proprietary file extension**. Any `.md` file inside configured doc roots (default: `docs/`, `rfcs/`, `adrs/`) is parsed as CommonMark/GFM plus three lightweight extensions.
 
 ### 2.1 Typed Epistemic Frontmatter
 
@@ -92,14 +94,15 @@ Ply uses a unified wikilink grammar that stays readable as plain text:
 
 ### 2.4 Drift Fingerprinting and the Agreement Ledger (`.ply/anchors.lock`)
 
-Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed lockfile at `.ply/anchors.lock`. The lock is JSON Lines, sorted, with one record per line, so that branches that touch different anchors merge without a conflict. It holds two kinds of record:
+Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed **Lock v3** file at `.ply/anchors.lock`. The lock is JSON Lines starting with a `{"ply_lock":3}` version header, sorted with one record per line so branches that touch different anchors merge cleanly. It holds three kinds of record:
 
 - A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, and `superseded_by`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
-- A **`bind` record** for every `[[sym:...]]` and `[[test:...]]` anchor, with the fully qualified name of the symbol that the anchor resolved to and **two hashes**:
+- A **`bind` record** for every `[[sym:...]]` and `[[test:...]]` anchor across indexed languages (Rust, TypeScript, Python, and Go), with the fully qualified name of the symbol that the anchor resolved to and **two structural hashes** (comment- and formatter-stable):
   1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields). A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
-  2. **`body`**: Hash of the implementation's token stream, without comments or formatting. A change is a **Soft Drift** warning (`W_BODY_DRIFT`), which tells the human or agent: *"You changed the logic of `BillingService::charge`. Verify that section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
+  2. **`body`**: Hash of the implementation's token stream, without comments or formatting. A change is **Soft Drift** (`W_BODY_DRIFT`), reported as a warning for binding docs and as a note by default for non-binding docs (see [ADR-003](./adrs/003-drift-severity-by-authority.md)), which tells the human or agent: *"You changed the logic of `BillingService::charge`. Verify that section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
+- A **`file` record** for every `[[file:...]]` anchor in any language, storing a line-ending-normalized (`CRLF` → `LF`) content hash (`W_FILE_DRIFT` on change).
 
-`ply ack` is the only command that writes the lock, so the lock's git diff is the complete list of what a change acknowledged. `ply diff <base>` prints that list. A hash change says where to look. A `[[test:...]]` anchor is what shows that a claim still holds, so `ply check` reports how many binding docs cite a test. For the reasoning, see [ADR-002](./adrs/002-lock-as-ledger-and-evidence-tiers.md).
+`ply ack` (or scoped `ply ack <doc-id>...`, with optional `--dry-run`) is the only command that writes the lock, so the lock's git diff is the complete list of what a change acknowledged. `ply diff <base>` prints that list (and `--format markdown` renders the full pull request report). A hash change says where to look; a `[[test:...]]` anchor is what shows that a claim still holds, so `ply check` reports how many binding docs cite a test. For the reasoning, see [ADR-002](./adrs/002-lock-as-ledger-and-evidence-tiers.md).
 
 ---
 
@@ -111,14 +114,15 @@ Teams add **one** config file to the repo root—**not** a runtime library depen
 [project]
 name = "checkout-service"
 docs = ["docs", "rfcs"]
-languages = ["rust", "typescript", "sql", "protobuf"]
+code = ["src", "crates", "packages"]
 
 [drift]
-# Fail CI on broken anchors or signature drift; warn on body drift
+# Fail CI on broken anchors or signature drift; warn on binding body/file drift
 broken_anchor = "error"
 signature_drift = "error"
 body_drift = "warn"
-require_adr_on_new_dependency = true
+advisory_body_drift = "note"
+file_drift = "warn"
 
 [agent]
 default_token_budget = 6000
@@ -165,14 +169,13 @@ Rust is the ideal foundation because Ply must run **sub-50ms incremental checks*
 └───────────────────────────────────┘ └───────────────────────────────────┘
 ```
 
-### Why This Crate Stack Works So Well
-- **`tree-sitter` + language grammars**: Fast, error-tolerant incremental AST parsing across polyglot repos (Rust, TS, Python, Go, Protobuf, SQL) without needing language-specific compilers installed.
-- **`pulldown-cmark` + `serde_yaml`**: Exact byte-span tracking for every Markdown heading, paragraph, and `[[anchor]]` so LSP diagnostics and drift warnings point to the exact line and column.
-- **`salsa` (same incremental framework powering `rust-analyzer`)**: Recomputing the graph after editing one file takes milliseconds.
-- **`petgraph` + `rusqlite` (FTS5)**: Instant graph traversals (`callers()`, `downstream_of()`, `shortest_path()`) combined with full-text search persisted in `.ply/index.db` (gitignored).
-- **`tower-lsp`**: Native Language Server Protocol support for VS Code, Cursor, Neovim, and Zed.
-- **`rmcp` (Rust MCP SDK)**: Zero-overhead stdio/SSE Model Context Protocol server for coding agents.
-- **`axum` + `rust-embed`**: Embeds the entire local-first web UI right inside the binary (`ply ui` opens `http://127.0.0.1:4173` with live WebSocket reloads via `notify`).
+### Target Crate Stack (Current + Planned)
+- **`tree-sitter` + language grammars** *(shipped for Rust, TS, Python, Go)*: Fast, error-tolerant AST parsing across polyglot repos without needing language-specific compilers installed.
+- **`serde_yaml` + `petgraph` + `walkdir`** *(shipped)*: Frontmatter parsing, anchor extraction, in-memory knowledge graph, and context ranking.
+- **`salsa` + `rusqlite` (FTS5)** *(planned)*: Incremental recomputation and full-text search persisted in `.ply/index.db` (gitignored).
+- **`tower-lsp`** *(planned v0.4)*: Native Language Server Protocol support for VS Code, Cursor, Neovim, and Zed.
+- **Stdio / HTTP MCP (`ply-mcp`)** *(v0.3 Step 5 / v0.4)*: Zero-overhead Model Context Protocol server for coding agents.
+- **`axum` + `rust-embed` + `notify`** *(planned v0.4)*: Embeds the local-first web UI right inside the binary (`ply ui` opens `http://127.0.0.1:4173` with live WebSocket reloads).
 
 ---
 
@@ -200,17 +203,16 @@ ply ui                        # opens interactive graph + spec board + drift das
 
 You wire agents into Ply in **two ways**:
 
-1. **MCP Server (`ply mcp`)** — Configured once in the team's IDE/agent config:
-   - `ply_context(paths, symbols, token_budget)` → Returns a ranked, de-duplicated, token-budgeted bundle of **binding invariants → active contracts → relevant specs → non-superseded ADRs**.
-   - `ply_check_diff(base_ref)` → Runs before the agent opens a PR or declares done; surfaces broken anchors, signature drift, and touched invariants.
-   - `ply_query_graph(query)` → Lets agents traverse architecture relationships without grepping 40 files.
-   - `ply_draft_adr(title, supersedes, anchors)` → Generates a properly formatted, anchored ADR ready for human sign-off.
-2. **CLI Fallback + 6-line `AGENTS.md` rule** — Works with *any* agent (even shell-only ones):
+1. **MCP Server (`ply mcp`)** — Advertised tools today (stdio server waits on the eval pilot):
+   - `ply_context(paths, token_budget)` → Returns a ranked, de-duplicated, token-budgeted bundle of **binding invariants → active contracts → relevant specs → non-superseded ADRs**.
+   - `ply_check(strict)` → Verifies anchors and drift before the agent opens a PR or declares done.
+   - `ply_graph()` → Inspects the repository's document-to-symbol knowledge graph without grepping files.
+2. **CLI Fallback + `AGENTS.md` rule** — Works with *any* agent (even shell-only ones):
    ```markdown
    ## Engineering Knowledge (Ply)
    - Before modifying code, run `ply context --for <files>` to load binding invariants, contracts, and active ADRs.
    - Do not modify `kind: invariant` or `kind: contract` docs without explicit user approval.
-   - Before finishing, run `ply check --diff` and reconcile or flag any drifted anchors.
+   - Before finishing, run `ply check --strict` (or `ply diff main`) and reconcile or flag any drifted anchors.
    ```
 
 ---

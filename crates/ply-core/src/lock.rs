@@ -19,7 +19,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::ops::RangeInclusive;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use ply_ast::{Resolution, SymbolIndex};
@@ -328,44 +329,128 @@ pub fn doc_text_hash(doc: &Document) -> String {
 pub fn build_lock(repo_root: &Path, kg: &KnowledgeGraph, syms: &SymbolIndex) -> Lock {
     let mut lock = Lock::default();
     for doc in kg.sorted_docs() {
-        if doc.is_binding() {
-            lock.docs.insert(doc.id.clone(), doc_text_hash(doc));
+        insert_doc_records(repo_root, doc, syms, &mut lock);
+    }
+    lock
+}
+
+/// Rewrites only the lock records belonging to `doc_ids`, keeping every other
+/// record from `previous` unchanged.
+///
+/// # Errors
+///
+/// Returns an error if no lock exists, the lock is version 1, `doc_ids` is
+/// empty, or any requested doc ID is neither in the knowledge graph nor in the
+/// existing lock.
+pub fn build_scoped_lock(
+    repo_root: &Path,
+    kg: &KnowledgeGraph,
+    syms: &SymbolIndex,
+    previous: &LockState,
+    doc_ids: &[String],
+) -> Result<Lock> {
+    if doc_ids.is_empty() {
+        bail!("at least one doc ID is required for scoped acknowledgment");
+    }
+    let prev = match previous {
+        LockState::Missing => {
+            bail!(
+                "no lock file exists at {LOCK_PATH}; run `ply ack` without arguments first to create the initial lock"
+            )
         }
-        if doc.is_inactive() {
+        LockState::Legacy => {
+            bail!("{LOCK_PATH} is version 1; run `ply ack` without arguments first to rewrite it")
+        }
+        LockState::Loaded(prev) => prev,
+    };
+
+    for id in doc_ids {
+        let known = kg.docs.contains_key(id)
+            || prev.docs.contains_key(id)
+            || prev.binds.keys().any(|(d, _)| d == id)
+            || prev.files.keys().any(|(d, _)| d == id);
+        if !known {
+            bail!("unknown doc id `{id}`");
+        }
+    }
+
+    let mut lock = prev.clone();
+    for id in doc_ids {
+        lock.docs.remove(id);
+        lock.binds.retain(|(d, _), _| d != id);
+        lock.files.retain(|(d, _), _| d != id);
+        if let Some(doc) = kg.docs.get(id) {
+            insert_doc_records(repo_root, doc, syms, &mut lock);
+        }
+    }
+    Ok(lock)
+}
+
+fn insert_doc_records(repo_root: &Path, doc: &Document, syms: &SymbolIndex, lock: &mut Lock) {
+    if doc.is_binding() {
+        lock.docs.insert(doc.id.clone(), doc_text_hash(doc));
+    }
+    if doc.is_inactive() {
+        return;
+    }
+    for anchor in &doc.anchors {
+        let Some(key) = anchor_key(anchor) else {
             continue;
-        }
-        for anchor in &doc.anchors {
-            let Some(key) = anchor_key(anchor) else {
-                continue;
-            };
-            if anchor.kind == AnchorKind::File {
-                if let FileTarget::File(content) = file_target(repo_root, &anchor.target) {
-                    lock.files.insert(
-                        (doc.id.clone(), key.clone()),
-                        FileRecord {
-                            doc: doc.id.clone(),
-                            anchor: key,
-                            content,
-                        },
-                    );
-                }
-                continue;
-            }
-            if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
-                lock.binds.insert(
+        };
+        if anchor.kind == AnchorKind::File {
+            if let FileTarget::File(content) = file_target(repo_root, &anchor.target) {
+                lock.files.insert(
                     (doc.id.clone(), key.clone()),
-                    BindRecord {
+                    FileRecord {
                         doc: doc.id.clone(),
                         anchor: key,
-                        symbol: sym.fqn.clone(),
-                        sig: sym.sig_hash.clone(),
-                        body: sym.body_hash.clone(),
+                        content,
                     },
                 );
             }
+            continue;
+        }
+        if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
+            lock.binds.insert(
+                (doc.id.clone(), key.clone()),
+                BindRecord {
+                    doc: doc.id.clone(),
+                    anchor: key,
+                    symbol: sym.fqn.clone(),
+                    sig: sym.sig_hash.clone(),
+                    body: sym.body_hash.clone(),
+                },
+            );
         }
     }
-    lock
+}
+
+/// Renders and writes `.ply/anchors.lock` atomically via a temporary file rename.
+pub fn write_lock_atomic(repo_root: &Path, lock: &Lock) -> Result<PathBuf> {
+    let rendered = lock.render()?;
+    let lock_path = repo_root.join(LOCK_PATH);
+    if let Some(dir) = lock_path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    }
+    static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp_path =
+        lock_path.with_file_name(format!(".anchors.lock.{}.{seq}.tmp", std::process::id()));
+    if let Err(err) = fs::write(&tmp_path, rendered) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("failed to write {}", tmp_path.display()));
+    }
+    if let Err(err) = fs::rename(&tmp_path, &lock_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to replace {} with {}",
+                lock_path.display(),
+                tmp_path.display()
+            )
+        });
+    }
+    Ok(lock_path)
 }
 
 /// What changed between two locks. This is the knowledge diff of a change:
@@ -651,5 +736,135 @@ mod tests {
             vec![("inv/a".to_string(), "sym:dropped".to_string())]
         );
         assert!(diff_locks(&old, &old).is_empty());
+    }
+
+    #[test]
+    fn scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted() {
+        use crate::config::PlyConfig;
+        use crate::parser::parse_document_str;
+        use crate::verify::verify;
+
+        let doc_a = "---\nid: inv/a\nkind: invariant\n---\n# A\n\n[[sym:alpha]]\n";
+        let doc_b = "---\nid: inv/b\nkind: invariant\n---\n# B\n\n[[sym:beta]]\n";
+        let code_v1 = "pub fn alpha() -> u32 { 1 }\npub fn beta() -> u32 { 2 }\n";
+        let code_v2 = "pub fn alpha() -> u32 { 10 }\npub fn beta() -> u32 { 20 }\n";
+
+        let kg = KnowledgeGraph::from_documents(vec![
+            parse_document_str(Path::new("docs/invariants/a.md"), doc_a).unwrap(),
+            parse_document_str(Path::new("docs/invariants/b.md"), doc_b).unwrap(),
+        ])
+        .unwrap();
+        let syms_v1 = SymbolIndex::from_sources(&[("src/lib.rs", code_v1)]).unwrap();
+        let syms_v2 = SymbolIndex::from_sources(&[("src/lib.rs", code_v2)]).unwrap();
+        let initial = LockState::Loaded(build_lock(Path::new("/nonexistent"), &kg, &syms_v1));
+
+        let scoped = build_scoped_lock(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms_v2,
+            &initial,
+            &["inv/a".to_string()],
+        )
+        .unwrap();
+        let report = verify(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms_v2,
+            &LockState::Loaded(scoped),
+            &PlyConfig::default(),
+        );
+        assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+        assert_eq!(report.diagnostics[0].code, "W_BODY_DRIFT");
+        assert_eq!(report.diagnostics[0].doc.as_deref(), Some("inv/b"));
+    }
+
+    #[test]
+    fn scoped_ack_rejects_unknown_doc_id_without_writing_lock() {
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let syms = SymbolIndex::from_sources(&[("src/lib.rs", "pub fn a() {}")]).unwrap();
+        let initial = LockState::Loaded(lock(&[("inv/a", "t1")], &[]));
+        let err = build_scoped_lock(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &initial,
+            &["inv/missing".to_string()],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown doc id `inv/missing`"));
+    }
+
+    #[test]
+    fn scoped_ack_errors_on_missing_or_v1_lock() {
+        use crate::parser::parse_document_str;
+
+        let doc_a = "---\nid: inv/a\nkind: invariant\n---\n# A\n";
+        let kg = KnowledgeGraph::from_documents(vec![parse_document_str(
+            Path::new("docs/invariants/a.md"),
+            doc_a,
+        )
+        .unwrap()])
+        .unwrap();
+        let syms = SymbolIndex::from_sources(&[("src/lib.rs", "pub fn a() {}")]).unwrap();
+
+        let err_missing = build_scoped_lock(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &LockState::Missing,
+            &["inv/a".to_string()],
+        )
+        .unwrap_err();
+        assert!(err_missing
+            .to_string()
+            .contains("run `ply ack` without arguments"));
+
+        let err_legacy = build_scoped_lock(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &LockState::Legacy,
+            &["inv/a".to_string()],
+        )
+        .unwrap_err();
+        assert!(err_legacy
+            .to_string()
+            .contains("run `ply ack` without arguments"));
+    }
+
+    #[test]
+    fn scoped_ack_acknowledges_removed_binding_doc_without_touching_others() {
+        use crate::parser::parse_document_str;
+
+        let doc_a = "---\nid: inv/a\nkind: invariant\n---\n# A\n\n[[sym:alpha]]\n";
+        let doc_b = "---\nid: inv/b\nkind: invariant\n---\n# B\n\n[[sym:beta]]\n";
+        let code = "pub fn alpha() -> u32 { 1 }\npub fn beta() -> u32 { 2 }\n";
+        let syms = SymbolIndex::from_sources(&[("src/lib.rs", code)]).unwrap();
+
+        let kg_both = KnowledgeGraph::from_documents(vec![
+            parse_document_str(Path::new("docs/invariants/a.md"), doc_a).unwrap(),
+            parse_document_str(Path::new("docs/invariants/b.md"), doc_b).unwrap(),
+        ])
+        .unwrap();
+        let initial = LockState::Loaded(build_lock(Path::new("/nonexistent"), &kg_both, &syms));
+
+        // Remove `inv/b` from the graph, then scoped-ack `inv/b` only.
+        let kg_a_only = KnowledgeGraph::from_documents(vec![parse_document_str(
+            Path::new("docs/invariants/a.md"),
+            doc_a,
+        )
+        .unwrap()])
+        .unwrap();
+        let next = build_scoped_lock(
+            Path::new("/nonexistent"),
+            &kg_a_only,
+            &syms,
+            &initial,
+            &["inv/b".to_string()],
+        )
+        .unwrap();
+        assert!(next.docs.contains_key("inv/a"));
+        assert!(!next.docs.contains_key("inv/b"));
+        assert!(!next.binds.keys().any(|(d, _)| d == "inv/b"));
     }
 }

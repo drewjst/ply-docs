@@ -74,6 +74,7 @@ impl Report {
 fn configured(level: &str) -> Option<Severity> {
     match level.trim().to_ascii_lowercase().as_str() {
         "off" | "ignore" | "none" => None,
+        "note" | "info" => Some(Severity::Note),
         "warn" | "warning" => Some(Severity::Warning),
         _ => Some(Severity::Error),
     }
@@ -97,6 +98,7 @@ pub fn verify(
     let broken = configured(&cfg.drift.broken_anchor);
     let sig_drift = configured(&cfg.drift.signature_drift);
     let body_drift = configured(&cfg.drift.body_drift);
+    let advisory_body_drift = configured(&cfg.drift.advisory_body_drift);
     let file_drift = configured(&cfg.drift.file_drift);
 
     // Every (doc, anchor) pair that a doc still declares, resolved or not.
@@ -302,7 +304,11 @@ pub fn verify(
                                 } else if body_changed {
                                     emit(
                                         &mut report,
-                                        body_drift,
+                                        if doc.is_binding() {
+                                            body_drift
+                                        } else {
+                                            advisory_body_drift
+                                        },
                                         "W_BODY_DRIFT",
                                         anchor.line,
                                         Some(key.clone()),
@@ -1286,5 +1292,78 @@ mod tests {
             report.diagnostics
         );
         assert!(report.passes(true), "{:?}", report.diagnostics);
+    }
+
+    #[test]
+    fn non_binding_body_drift_defaults_to_note_while_binding_stays_warning() {
+        let code = "pub struct Billing;\nimpl Billing {\n    pub fn charge(&self, amount: u64) -> u64 { amount }\n    pub fn refund(&self, amount: u64) -> u64 { amount }\n}\n";
+        let inv = "---\nid: inv/idempotent\nkind: invariant\n---\n# Idempotent\n\n[[sym:Billing::charge]]\n";
+        let spec = "---\nid: spec/refunds\nkind: spec\n---\n# Refunds\n\n[[sym:Billing::refund]]\n";
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/idempotent.md", inv),
+            ("docs/specs/refunds.md", spec),
+        ];
+        let lock = acked(docs, code);
+        let changed = code.replace("{ amount }", "{ amount + 1 }");
+        let report = run(docs, &changed, &lock);
+
+        let spec_diag = report
+            .diagnostics
+            .iter()
+            .find(|d| d.doc.as_deref() == Some("spec/refunds") && d.code == "W_BODY_DRIFT")
+            .expect("spec body drift");
+        assert_eq!(spec_diag.severity, Severity::Note);
+
+        let inv_diag = report
+            .diagnostics
+            .iter()
+            .find(|d| d.doc.as_deref() == Some("inv/idempotent") && d.code == "W_BODY_DRIFT")
+            .expect("invariant body drift");
+        assert_eq!(inv_diag.severity, Severity::Warning);
+        assert!(!report.passes(true));
+
+        let spec_only: &[(&str, &str)] = &[("docs/specs/refunds.md", spec)];
+        let spec_lock = acked(spec_only, code);
+        let default_spec = run(spec_only, &changed, &spec_lock);
+        assert!(default_spec.has("W_BODY_DRIFT"));
+        assert!(default_spec.passes(true), "{:?}", default_spec.diagnostics);
+
+        let mut cfg = PlyConfig::default();
+        cfg.drift.advisory_body_drift = "warn".into();
+        let strict_spec = verify(
+            Path::new("/nonexistent"),
+            &graph(spec_only),
+            &index(&changed),
+            &spec_lock,
+            &cfg,
+        );
+        let strict_diag = strict_spec
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "W_BODY_DRIFT")
+            .expect("warn body drift");
+        assert_eq!(strict_diag.severity, Severity::Warning);
+        assert!(!strict_spec.passes(true));
+    }
+
+    #[test]
+    fn binding_body_drift_stays_warning_even_when_tested() {
+        let code = "pub fn charge(amount: u64) -> u64 { amount }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn rejects_duplicate_key() { assert!(true); }\n}\n";
+        let doc = "---\nid: inv/tested\nkind: invariant\n---\n# Tested\n\n[[sym:charge]] is enforced by [[test:tests::rejects_duplicate_key]].\n";
+        let docs: &[(&str, &str)] = &[("docs/invariants/tested.md", doc)];
+        let lock = acked(docs, code);
+        let changed = code.replace("{ amount }", "{ amount + 1 }");
+        let report = run(docs, &changed, &lock);
+
+        assert_eq!(report.binding_docs["inv/tested"], Evidence::Tested);
+        let drift: Vec<&Diagnostic> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "W_BODY_DRIFT")
+            .collect();
+        assert_eq!(drift.len(), 1, "{:?}", report.diagnostics);
+        assert_eq!(drift[0].severity, Severity::Warning);
+        assert_eq!(drift[0].anchor.as_deref(), Some("sym:charge"));
+        assert!(!report.passes(true));
     }
 }
