@@ -1377,12 +1377,146 @@ mod tests {
         assert_eq!(second, "[project]\nname = \"custom\"\n");
     }
 
+    /// A repository with `files`, one binding doc whose body is `doc`, and a
+    /// lock acknowledged by `ply ack`. Every directory in it is a code root.
+    fn drift_fixture(name: &str, files: &[(&str, &str)], doc: &str) -> PathBuf {
+        let root = env::temp_dir().join(format!("ply-cli-drift-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("docs/invariants")).unwrap();
+        fs::write(
+            root.join("ply.toml"),
+            "[project]\nname = \"fixture\"\ndocs = [\"docs\"]\ncode = [\".\"]\n",
+        )
+        .unwrap();
+        for (rel, src) in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, src).unwrap();
+        }
+        fs::write(
+            root.join("docs/invariants/rule.md"),
+            format!("---\nid: inv/rule\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# Rule\n\n{doc}\n"),
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        root
+    }
+
+    /// The diagnostic codes that `ply check` reports for `root`.
+    fn check_codes(root: &Path) -> Vec<&'static str> {
+        let cfg = PlyConfig::load_or_default(root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(root, &cfg.project.code).unwrap();
+        let lock = load_lock(root).unwrap();
+        let report = verify(root, &kg, &syms, &lock, &cfg);
+        report.diagnostics.iter().map(|d| d.code).collect()
+    }
+
+    /// Checks a language adapter end to end, through `ply ack` and
+    /// `ply check`: the acknowledged fixture is clean, and each edit, made
+    /// alone, reports exactly the expected codes. An edit with no expected
+    /// code is formatting, which must pass `ply check --strict`.
+    fn assert_drift_cases(name: &str, files: &[(&str, &str)], doc: &str, cases: &[DriftCase]) {
+        let root = drift_fixture(name, files, doc);
+        let clean = check_codes(&root);
+        let strict_clean = cmd_check(&root, true, false).unwrap();
+        let mut failures = Vec::new();
+        for (file, from, to, expected) in cases {
+            let original = files.iter().find(|(f, _)| f == file).unwrap().1;
+            assert!(original.contains(from), "{file} does not contain {from:?}");
+            fs::write(root.join(file), original.replacen(from, to, 1)).unwrap();
+            let codes = check_codes(&root);
+            let strict = cmd_check(&root, true, false).unwrap();
+            fs::write(root.join(file), original).unwrap();
+            let strict_expected = if expected.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+            if codes != *expected || strict != strict_expected {
+                failures.push(format!(
+                    "{file}: {from:?} -> {to:?} reported {codes:?}, expected {expected:?}"
+                ));
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(
+            clean.is_empty(),
+            "the acknowledged fixture reported {clean:?}"
+        );
+        assert_eq!(strict_clean, ExitCode::SUCCESS);
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// `(file, text, replacement, codes that ply check reports)`.
+    type DriftCase<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
+
+    /// Before the JavaScript adapter, a `[[sym:...]]` anchor into a `.js`
+    /// file could not resolve, and the file was reported as unindexed.
+    #[test]
+    fn ply_check_reports_javascript_drift_on_a_fixture() {
+        let files = &[
+            (
+                "src/billing.js",
+                "export function charge(amount) {\n  return amount + 1;\n}\nexports.refund = function (id) {\n  return id;\n};\n",
+            ),
+            (
+                "test/billing.test.js",
+                "describe(\"billing\", () => {\n  it(\"charges once\", () => {\n    expect(charge(1)).toBe(2);\n  });\n});\n",
+            ),
+        ];
+        let doc = "[[sym:billing::charge]] adds the fee, [[sym:refund]] returns the id, and [[test:billing::charges once]] enforces it.";
+        assert_drift_cases(
+            "javascript",
+            files,
+            doc,
+            &[
+                (
+                    "src/billing.js",
+                    "amount + 1",
+                    "amount + 2",
+                    &["W_BODY_DRIFT"],
+                ),
+                (
+                    "src/billing.js",
+                    "(id)",
+                    "(id, reason)",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    "test/billing.test.js",
+                    "it(\"charges",
+                    "it.skip(\"charges",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    "test/billing.test.js",
+                    "toBe(2)",
+                    "toBe(3)",
+                    &["W_BODY_DRIFT"],
+                ),
+                (
+                    "src/billing.js",
+                    "charge(amount) {\n  return amount + 1;\n}",
+                    "charge(\n  amount,\n) {\n  return (amount + 1) // fee\n}",
+                    &[],
+                ),
+                (
+                    "src/billing.js",
+                    "exports.refund",
+                    "exports.reimburse",
+                    &["E_BROKEN_ANCHOR"],
+                ),
+            ],
+        );
+    }
+
     #[test]
     fn cmd_check_passes_clean_fails_strict_on_drift_and_reports_index_notes() {
         let root = init_fixture_repo("check-notes");
         assert_eq!(cmd_check(&root, true, false).unwrap(), ExitCode::SUCCESS);
 
-        fs::write(root.join("src/extra.js"), "export function x() {}\n").unwrap();
+        fs::write(root.join("src/Extra.java"), "class Extra {}\n").unwrap();
         fs::write(root.join("src/bad.rs"), [0xff, 0xfe, 0x00, 0x61]).unwrap();
         fs::write(
             root.join("src/lib.rs"),

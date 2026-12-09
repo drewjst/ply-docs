@@ -24,6 +24,7 @@ use tree_sitter::Node;
 use crate::SymbolRecord;
 
 pub mod go;
+pub mod javascript;
 pub mod python;
 pub mod rust;
 pub mod typescript;
@@ -32,6 +33,7 @@ pub mod typescript;
 const LANGUAGES: &[&dyn Language] = &[
     &rust::Rust,
     &typescript::TypeScript,
+    &javascript::JavaScript,
     &python::Python,
     &go::Go,
 ];

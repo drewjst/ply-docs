@@ -1270,7 +1270,7 @@ mod tests {
             std::env::temp_dir().join(format!("ply-verify-index-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/app.js"), "export function ok() {}\n").unwrap();
+        std::fs::write(root.join("src/App.java"), "class App {}\n").unwrap();
         std::fs::write(root.join("src/bad.rs"), [0xff, 0xfe, 0x00, 0x61]).unwrap();
         std::fs::write(root.join("src/good.rs"), "pub fn good() {}\n").unwrap();
 

@@ -28,7 +28,7 @@ pub use lang::{supported_languages, Language};
 
 /// Source extensions that Ply recognizes but cannot index. Files with these
 /// extensions are counted and reported instead of being skipped silently.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "java", "proto"];
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["java", "proto"];
 
 /// Directory names skipped during repository symbol indexing.
 pub const SKIPPED_DIRS: &[&str] = &[
