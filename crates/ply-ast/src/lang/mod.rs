@@ -25,6 +25,7 @@ use crate::SymbolRecord;
 
 pub mod go;
 pub mod javascript;
+pub mod proto;
 pub mod python;
 pub mod rust;
 pub mod typescript;
@@ -36,6 +37,7 @@ const LANGUAGES: &[&dyn Language] = &[
     &javascript::JavaScript,
     &python::Python,
     &go::Go,
+    &proto::Proto,
 ];
 
 /// The adapter that owns files with extension `ext`, if any.

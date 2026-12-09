@@ -53,6 +53,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Language","symbol":"ply_ast::lang::Language","sig":"494ee73966613dd5","body":"112cf9c78aa466a0"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Manifests::nearest","symbol":"ply_ast::lang::Manifests::nearest","sig":"da8ed9fb99ab63c2","body":"840be1ce9938b251"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Normalization","symbol":"ply_ast::lang::Normalization","sig":"a26fac214b488d54","body":"66603cdf74997951"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:Proto","symbol":"ply_ast::lang::proto::Proto","sig":"e00b9f0924b51640","body":"e00b9f0924b51640"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Python","symbol":"ply_ast::lang::python::Python","sig":"e46a7a78fc77f045","body":"e46a7a78fc77f045"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Structure","symbol":"ply_ast::lang::Structure","sig":"4e6fb201e34e9f9f","body":"7ff5dc1b99b78ae7"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::build_from_repo","symbol":"ply_ast::SymbolIndex::build_from_repo","sig":"081cad5cb67b601b","body":"d851d53d868769b3"}
@@ -89,6 +90,11 @@
 {"bind":"spec/v0.2.x-languages","anchor":"test:javascript_precedence_and_statement_boundaries_are_not_formatting","symbol":"ply_ast::lang::javascript::tests::javascript_precedence_and_statement_boundaries_are_not_formatting","sig":"a8c9e6c215e31979","body":"993693492d0a3867"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:javascript_skipping_a_test_is_a_signature_change","symbol":"ply_ast::lang::javascript::tests::javascript_skipping_a_test_is_a_signature_change","sig":"b108b74e16ab5da9","body":"a838a4a3a9d99f27"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:javascript_test_anchors_resolve_only_to_tests","symbol":"ply_ast::lang::javascript::tests::javascript_test_anchors_resolve_only_to_tests","sig":"e3d2c2962f99a798","body":"03a23861da5d3e7d"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:proto_ambiguous_names_are_reported_and_resolved_by_qualifying","symbol":"ply_ast::lang::proto::tests::proto_ambiguous_names_are_reported_and_resolved_by_qualifying","sig":"87b24cff4bdbb9fa","body":"ee3d4544f18e6449"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:proto_declarations_are_named_by_package_and_message","symbol":"ply_ast::lang::proto::tests::proto_declarations_are_named_by_package_and_message","sig":"d6c9865db5754ef5","body":"fb8e7208899fce2e"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:proto_field_changes_are_signature_drift_on_the_field_and_its_message","symbol":"ply_ast::lang::proto::tests::proto_field_changes_are_signature_drift_on_the_field_and_its_message","sig":"56411260d4e4fff0","body":"d0c718bbae8719c1"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:proto_formatting_and_comments_do_not_change_hashes","symbol":"ply_ast::lang::proto::tests::proto_formatting_and_comments_do_not_change_hashes","sig":"3923a6c6db5dd827","body":"0888cfc3016e952b"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:proto_token_changes_are_drift","symbol":"ply_ast::lang::proto::tests::proto_token_changes_are_drift","sig":"5c691b145ce1c996","body":"f88ac5937cf76248"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_ambiguous_names_are_reported_and_resolved_by_qualifying","symbol":"ply_ast::lang::python::tests::python_ambiguous_names_are_reported_and_resolved_by_qualifying","sig":"f1b9a96f8209a8c5","body":"4f3b6d89211f4a0d"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_body_change_late_in_a_long_function_is_detected","symbol":"ply_ast::lang::python::tests::python_body_change_late_in_a_long_function_is_detected","sig":"278691c66812b42e","body":"24570776611faa1b"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_change_inside_a_string_is_detected","symbol":"ply_ast::lang::python::tests::python_change_inside_a_string_is_detected","sig":"7389e28f181b6e22","body":"f509dead9fbd7ba8"}
@@ -133,6 +139,6 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted","symbol":"ply_core::lock::tests::scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted","sig":"98187627c9cd8bf3","body":"7e91272421ff208b"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_errors_on_missing_or_v1_lock","symbol":"ply_core::lock::tests::scoped_ack_errors_on_missing_or_v1_lock","sig":"188f1436ee945430","body":"0dcde4d7254b8af8"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_rejects_unknown_doc_id_without_writing_lock","symbol":"ply_core::lock::tests::scoped_ack_rejects_unknown_doc_id_without_writing_lock","sig":"2a1865d98c33f50c","body":"8201838599ec73c0"}
-{"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"0c26c133c207d8ad"}
+{"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"38f3f2ecea1aea39"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"80e382ea3f2c2bac"}

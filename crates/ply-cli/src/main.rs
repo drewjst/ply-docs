@@ -1511,6 +1511,56 @@ mod tests {
         );
     }
 
+    /// Before the Proto adapter, a `.proto` file was reported as unindexed,
+    /// and only a `[[file:...]]` anchor could track it, which drifted on every
+    /// comment and formatter run.
+    #[test]
+    fn ply_check_reports_proto_drift_on_a_fixture() {
+        let files = &[(
+            "proto/billing/v1/billing.proto",
+            "syntax = \"proto3\";\npackage billing.v1;\n\nmessage Invoice {\n  int64 amount_cents = 1;\n  message Line { string sku = 1; }\n}\n\nservice BillingService {\n  rpc Charge(ChargeRequest) returns (ChargeResponse);\n}\n",
+        )];
+        let doc = "[[sym:Invoice::amount_cents]] is in cents, [[sym:billing::v1::Invoice]] is the wire contract, and [[sym:BillingService::Charge]] charges once.";
+        let file = "proto/billing/v1/billing.proto";
+        assert_drift_cases(
+            "proto",
+            files,
+            doc,
+            &[
+                (
+                    file,
+                    "amount_cents = 1",
+                    "amount_cents = 2",
+                    &["E_SIGNATURE_DRIFT", "E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    file,
+                    "string sku = 1;",
+                    "string sku = 1; int32 qty = 2;",
+                    &["W_BODY_DRIFT"],
+                ),
+                (
+                    file,
+                    "returns (ChargeResponse)",
+                    "returns (stream ChargeResponse)",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    file,
+                    "message Invoice {\n  int64 amount_cents = 1;",
+                    "// The invoice.\nmessage Invoice {\n    int64 amount_cents = 1; // cents",
+                    &[],
+                ),
+                (
+                    file,
+                    "amount_cents = 1",
+                    "amount = 1",
+                    &["E_BROKEN_ANCHOR", "E_SIGNATURE_DRIFT"],
+                ),
+            ],
+        );
+    }
+
     #[test]
     fn cmd_check_passes_clean_fails_strict_on_drift_and_reports_index_notes() {
         let root = init_fixture_repo("check-notes");
