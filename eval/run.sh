@@ -5,8 +5,11 @@
 #
 # For each repetition, task, and arm, in that order, run-one.sh prepares a fresh
 # clone at EVAL_PIN, installs the arm, runs `claude -p`, and grades the result.
-# Each run calls a paid model. The full pilot is 144 runs; see eval/README.md
+# Each run calls a paid model. The full pilot is 156 runs; see eval/README.md
 # for the cost estimate before you start it.
+#
+# Results go to $EVAL_RESULTS/<label>, by default eval/results/<label>. Set
+# EVAL_RESULTS to a folder outside any git worktree that might be removed.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/config.sh"
@@ -30,7 +33,7 @@ done
 
 command -v claude >/dev/null || { echo "claude is not on PATH" >&2; exit 2; }
 ply=$(sh "$here/lib/build-ply.sh")
-results="$here/results/$label"
+results="${EVAL_RESULTS:-$here/results}/$label"
 mkdir -p "$results"
 {
   echo "pin=$EVAL_PIN"
@@ -38,6 +41,11 @@ mkdir -p "$results"
   echo "effort=$EVAL_EFFORT"
   echo "reps=$EVAL_REPS"
   echo "claude=$(claude --version)"
+  echo "permission_mode=$EVAL_PERMISSION_MODE"
+  echo "run_budget_usd=$EVAL_RUN_BUDGET_USD"
+  # Which credential pays: with ANTHROPIC_API_KEY set, `claude -p` bills that
+  # key at API prices. Each transcript's init event names the source it used.
+  if [ -n "${ANTHROPIC_API_KEY:-}" ]; then echo "anthropic_api_key=set"; else echo "anthropic_api_key=unset"; fi
   echo "tasks=$tasks"
   echo "arms=$arms"
 } >"$results/run.env"

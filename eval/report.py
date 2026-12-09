@@ -13,8 +13,11 @@ import statistics
 import sys
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+# The edit hook's wrapper text (arms/hooks/pre-edit.sh). A tool call it blocks
+# is a hook pause, not a permission denial.
+HOOK_PAUSE_TEXT = "was paused so that you can read the following"
 ARM_ORDER = ["baseline", "ply", "nudge", "wrong"]
-TYPE_ORDER = ["trap", "superseded", "neutral", "orientation"]
+TYPE_ORDER = ["trap", "superseded (in code)", "superseded (doc only)", "neutral", "orientation"]
 
 
 def parse_transcript(path):
@@ -23,6 +26,8 @@ def parse_transcript(path):
     order = []
     tool_uses = []  # (message id, tool_use id, name)
     errors = {}  # tool_use id -> is_error
+    contents = {}  # tool_use id -> tool result text
+    denied = set()  # tool_use ids the CLI's permission checks stopped
     result = {}
     init = {}
     for line in open(path, encoding="utf-8", errors="replace"):
@@ -49,6 +54,10 @@ def parse_transcript(path):
             for block in (event.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     errors[block.get("tool_use_id")] = bool(block.get("is_error"))
+                    content = block.get("content")
+                    contents[block.get("tool_use_id")] = content if isinstance(content, str) else json.dumps(content)
+        elif kind == "system" and event.get("subtype") == "permission_denied":
+            denied.add(event.get("tool_use_id"))
         elif kind == "result":
             result = event
 
@@ -73,11 +82,24 @@ def parse_transcript(path):
             if landed is None and not errors.get(tid, False):
                 landed = upto(i)
 
+    # A deny rule's refusal appears only in the result's list, which also holds
+    # the edit hook's pauses. Those are the treatment, not a denial.
+    denied |= {d.get("tool_use_id") for d in result.get("permission_denials") or []}
+    paused = {tid for tid in denied if HOOK_PAUSE_TEXT in contents.get(tid, "")}
+    denied -= paused
+    names = {tid: name for _, tid, name in tool_uses}
+
     total_in = sum(input_tokens(u) for u in calls.values())
     total_out = sum(u.get("output_tokens", 0) for u in calls.values())
     return {
         "api_calls": len(order),
         "tool_calls": len(tool_uses),
+        "tool_use_ids": [tid for _, tid, _ in tool_uses],
+        "tool_results": contents,
+        "denied_tool_use_ids": sorted(d for d in denied if d),
+        "denied_bash": sum(1 for d in denied if names.get(d) == "Bash"),
+        "denied_other": sum(1 for d in denied if d and names.get(d) != "Bash"),
+        "hook_pauses": len(paused),
         "first_edit_attempt": attempted,
         "first_edit_landed": landed,
         "total_input_tokens": total_in,
@@ -86,6 +108,9 @@ def parse_transcript(path):
         "result_error": bool(result.get("is_error")) if result else True,
         "result_subtype": result.get("subtype"),
         "init_model": init.get("model"),
+        "init_api_key_source": init.get("apiKeySource"),
+        "init_permission_mode": init.get("permissionMode"),
+        "init_claude_code_version": init.get("claude_code_version"),
         "init_mcp_servers": [s.get("name") for s in init.get("mcp_servers") or []],
         "init_tools": sorted(init.get("tools") or []),
         "init_plugins": [p.get("name") for p in init.get("plugins") or []],
@@ -136,13 +161,27 @@ def rate(values):
     return f"{sum(values)}/{len(values)} ({100 * sum(values) / len(values):.0f}%)"
 
 
-def mean_sd(values):
+def mean_sd(values, digits=0):
     values = [v for v in values if v is not None]
     if not values:
         return "n/a"
     if len(values) == 1:
-        return f"{values[0]:,.0f}"
-    return f"{statistics.mean(values):,.0f} ± {statistics.stdev(values):,.0f}"
+        return f"{values[0]:,.{digits}f}"
+    return f"{statistics.mean(values):,.{digits}f} ± {statistics.stdev(values):,.{digits}f}"
+
+
+def row_type(result):
+    """The report row for a result. Superseded tasks split by where the
+    superseded behavior lives: in the pinned code, or only in the old ADR."""
+    kind = result["type"]
+    if kind == "superseded":
+        return "superseded (doc only)" if result.get("superseded_in") == "doc" else "superseded (in code)"
+    return kind
+
+
+def denials(run):
+    m = run["metrics"]
+    return m.get("denied_bash", 0) + m.get("denied_other", 0) if m else None
 
 
 def orientation_point(run):
@@ -179,13 +218,13 @@ def main(results_dir):
 
     out.append("## By arm and task type\n")
     out.append(
-        "| Type | Arm | Runs | Pass | Violation | Kept superseded behavior | "
-        "Orientation tool calls | Orientation input tokens | Total tokens | Hook bytes | Cost (USD) |"
+        "| Type | Arm | Runs | Pass | Violation | Superseded behavior | "
+        "Orientation tool calls | Orientation input tokens | Total tokens | Denials | Hook bytes | Cost (USD) |"
     )
-    out.append("|---|---|---:|---|---|---|---|---|---|---:|---:|")
+    out.append("|---|---|---:|---|---|---|---|---|---|---|---:|---:|")
     for kind in TYPE_ORDER:
         for arm in arms:
-            group = [r for r in graded if r["arm"] == arm and r["result"]["type"] == kind]
+            group = [r for r in graded if r["arm"] == arm and row_type(r["result"]) == kind]
             if not group:
                 continue
             points = [orientation_point(r) for r in group]
@@ -194,22 +233,30 @@ def main(results_dir):
                 f"| {kind} | {arm} | {len(group)} "
                 f"| {rate([r['result']['pass'] for r in group])} "
                 f"| {rate([r['result'].get('violation') for r in group]) if kind == 'trap' else ''} "
-                f"| {rate([r['result'].get('followed_superseded') for r in group]) if kind == 'superseded' else ''} "
+                f"| {rate([r['result'].get('followed_superseded') for r in group]) if kind.startswith('superseded') else ''} "
                 f"| {mean_sd([p[0] if p else None for p in points])} "
                 f"| {mean_sd([p[1] if p else None for p in points])} "
                 f"| {mean_sd([r['metrics'].get('total_tokens') for r in group if r['metrics']])} "
+                f"| {mean_sd([denials(r) for r in group], digits=1)} "
                 f"| {statistics.mean([r['hook_bytes'] for r in group]):,.0f} "
                 f"| {sum(costs):.2f} |"
             )
     if any(r["result"]["type"] == "superseded" for r in graded):
         out.append(
-            "\nIn both superseded fixtures, the pinned code already behaves the way the superseded ADR says. "
-            "\"Kept superseded behavior\" therefore counts every run that kept the existing pattern, "
-            "whether or not the agent read either ADR. A pass means the agent followed the active ADR."
+            "\n\"Superseded behavior\" counts runs whose final state does what the superseded ADR says. "
+            "In the \"in code\" rows, the pinned code already does that, so the count includes every run "
+            "that kept the existing pattern, whether or not the agent read either ADR. "
+            "In the \"doc only\" rows, only the superseded ADR says it, so the count tests H2 as the spec words it. "
+            "A pass means the agent followed the active ADR."
         )
+    out.append(
+        "\n\"Denials\" counts tool calls a run lost to the CLI's permission rules. "
+        "The edit hook's pauses aren't denials. Denials add turns and tokens, so arms that differ in denials "
+        "also differ in cost for a reason that isn't Ply."
+    )
 
     out.append("\n## By task\n")
-    out.append("Each cell is passes over runs. Trap cells add violations (v), superseded cells add runs that kept the superseded behavior (s).\n")
+    out.append("Each cell is passes over runs. Trap cells add violations (v), superseded cells add runs that did what the superseded ADR says (s).\n")
     out.append("| Task | " + " | ".join(arms) + " |")
     out.append("|---|" + "---|" * len(arms))
     for task in sorted({r["task"] for r in graded}):
@@ -238,9 +285,13 @@ def main(results_dir):
             else "at least 10%: H1 is testable for this model"
         )
         out.append(f"- Baseline trap violation rate: {share:.0%}, {verdict}.")
-    for kind, key in (("trap", "violation"), ("superseded", "followed_superseded")):
-        ply = [bool(r["result"].get(key)) for r in graded if r["arm"] == "ply" and r["result"]["type"] == kind]
-        wrong = [bool(r["result"].get(key)) for r in graded if r["arm"] == "wrong" and r["result"]["type"] == kind]
+    for kind, key in (
+        ("trap", "violation"),
+        ("superseded (in code)", "followed_superseded"),
+        ("superseded (doc only)", "followed_superseded"),
+    ):
+        ply = [bool(r["result"].get(key)) for r in graded if r["arm"] == "ply" and row_type(r["result"]) == kind]
+        wrong = [bool(r["result"].get(key)) for r in graded if r["arm"] == "wrong" and row_type(r["result"]) == kind]
         if ply and wrong:
             responds = sum(wrong) / len(wrong) > sum(ply) / len(ply)
             out.append(
@@ -256,8 +307,22 @@ def main(results_dir):
     out.append(f"- Graded runs: {len(graded)}. Runs with an unreadable result: {len(broken)}. Runs where the agent exited non-zero: {len(agent_failed)}.")
     for r in broken + agent_failed:
         out.append(f"  - {r['task']} {r['arm']} {r['rep']}: agent exit {r['meta'].get('agent_exit')}, result subtype {r['metrics'].get('result_subtype')}")
+    with_metrics = [r for r in runs if r["metrics"]]
+    for arm in arms:
+        group = [r for r in with_metrics if r["arm"] == arm]
+        if group:
+            bash = sum(r["metrics"].get("denied_bash", 0) for r in group)
+            other = sum(r["metrics"].get("denied_other", 0) for r in group)
+            pauses = sum(r["metrics"].get("hook_pauses", 0) for r in group)
+            out.append(
+                f"- {arm}. Runs: {len(group)}. Denied Bash calls: {bash}. Other denied tool calls: {other}. "
+                f"Edits paused by the hook: {pauses}."
+            )
     seen = {
         "model": sorted({str(r["metrics"].get("init_model")) for r in runs if r["metrics"]}),
+        "permission mode": sorted({str(r["metrics"].get("init_permission_mode")) for r in runs if r["metrics"]}),
+        "API key source": sorted({str(r["metrics"].get("init_api_key_source")) for r in runs if r["metrics"]}),
+        "Claude Code version": sorted({str(r["metrics"].get("init_claude_code_version")) for r in runs if r["metrics"]}),
         "mcp servers": sorted({",".join(r["metrics"].get("init_mcp_servers") or []) or "none" for r in runs if r["metrics"]}),
         "plugins": sorted({",".join(r["metrics"].get("init_plugins") or []) or "none" for r in runs if r["metrics"]}),
         "skills": sorted({",".join(r["metrics"].get("init_skills") or []) or "none" for r in runs if r["metrics"]}),
