@@ -18,7 +18,7 @@ When humans and AI coding agents move fast, two things break quietly:
 
 - **Link rules in plain `.md`:** Reference functions (`[[sym:BillingService::charge]]`), files (`[[file:...]]`), and tests (`[[test:...]]`) right inside normal Markdown.
 - **Give agents surgical context:** `ply context --for crates/ply-core/src/config.rs` compiles the active specs and ADRs anchored to that file, plus every active invariant and contract—automatically pruning superseded docs and scratchpads.
-- **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, Python, Go) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` prints a crisp drift summary that [`ply-report.yml`](./.github/workflows/ply-report.yml) posts on pull requests.
+- **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, JavaScript, Python, Go, Proto, SQL) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` prints a crisp drift summary that [`ply-report.yml`](./.github/workflows/ply-report.yml) posts on pull requests.
 
 ---
 
@@ -28,7 +28,7 @@ When humans and AI coding agents move fast, two things break quietly:
 ply-docs/
 ├── crates/
 │   ├── ply-core/         # Epistemic Markdown parser, [[anchor]] extractor, lock ledger, verifier, context compiler
-│   ├── ply-ast/          # Tree-sitter symbol index (Rust, TypeScript, Python, Go) & dual sig_hash / body_hash drift fingerprints
+│   ├── ply-ast/          # Tree-sitter symbol index (Rust, TypeScript, JavaScript, Python, Go, Proto, SQL) & dual sig_hash / body_hash drift fingerprints
 │   ├── ply-federation/   # ply-manifest.json export (ply.lock pinning and --can-i-deploy are v0.5)
 │   ├── ply-mcp/          # MCP tool manifest that `ply mcp` prints (the stdio server is not built)
 │   ├── ply-lsp/          # Hover-card data for a symbol, used by `ply hover` (the editor server is v0.4)
@@ -71,7 +71,7 @@ cargo run -p ply-docs -- manifest
 
 - [x] **v0.1 Workspace & Core Engine** — Epistemic frontmatter parser, `[[anchor]]` extraction, dual `sig_hash`/`body_hash` drift lockfile (`.ply/anchors.lock`), token-budgeted `ply context`, and self-dogfooding CI
 - [x] **v0.2 Verified Foundation** — Tree-sitter symbol index for Rust, suffix-resolved anchors with ambiguity errors, lock v2 as a ledger of acknowledged docs and code, `[[test:...]]` anchors and evidence tiers, `ply diff`, and a verifier that reports everything it cannot check ([spec](./docs/specs/v0.2-verified-foundation.md))
-- [ ] **v0.2.x More Languages & Incremental Index** — Done: content hashes for `[[file:...]]` anchors in any language (lock v3), a language adapter interface, TypeScript with prettier-stable hashes and `describe`/`it` tests, Python with formatter-stable, indentation-aware hashes and pytest tests, and Go with `gofmt -s`-stable hashes and `go test` tests and subtests ([spec](./docs/specs/v0.2.x-languages.md)). Next: JavaScript, Proto, and SQL, each with drift-detection tests, plus incremental recomputation
+- [ ] **v0.2.x More Languages & Incremental Index** — Done: content hashes for `[[file:...]]` anchors in any language (lock v3), a language adapter interface, TypeScript with prettier-stable hashes and `describe`/`it` tests, JavaScript and JSX through the TypeScript adapter, Python with formatter-stable, indentation-aware hashes and pytest tests, Go with `gofmt -s`-stable hashes and `go test` tests and subtests, Proto with clang-format-stable hashes for messages, fields, enums, services, and RPCs, and SQL with keyword-case-stable hashes for tables, columns, views, functions, types, and indexes ([spec](./docs/specs/v0.2.x-languages.md)). Next: incremental recomputation, whose design is proposed in the spec
 - [ ] **v0.3 Review Loop & Agent Integration** — Done: Step 0 scan precision measurement (0% non-changelog precision across 3 outside repos, so `ply scan` without history was dropped), Step 2 pull request report (`ply diff --format markdown`, paired prose + symbol-diff evidence in `--json`, and the `pull_request` GitHub Action), Step 3 scoped acknowledgment (`ply ack <doc-id>`, `--dry-run`), and Step 4 drift severity by authority ([ADR-003](./docs/adrs/003-drift-severity-by-authority.md): non-binding body drift as `note`, binding body drift as `warn`). Next: stdio MCP server (`ply mcp`) after the agent context eval pilot reports ([spec](./docs/specs/v0.3-first-run-and-review-loop.md))
 - [ ] **v0.4 Editor Server & Embedded Local UI** — `tower-lsp` editor server (`ply lsp`), an HTTP transport for `ply mcp`, and `ply ui`: Interactive Knowledge Graph, Linear-style Spec Board, Drift Heatmap, and static portal export (`ply build`)
 - [ ] **v0.5 Federated Org Graph (deferred)** — OCI/S3 manifest publishing (`ply publish`), `ply.lock` sync, `ply check --can-i-deploy`, and org-wide multi-repo graph aggregation. Federation stays on the roadmap, and it starts after the single-repo layers are complete. It also needs a signing and trust design first, because it places text from an upstream repo into the context of agents that work in a downstream repo.

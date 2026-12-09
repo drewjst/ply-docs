@@ -1,6 +1,6 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     Wait for the user to approve the "Incremental index" design in `docs/specs/v0.2.x-languages.md`, then build it. Meanwhile: sync README roadmap, spec intro and stale out-of-scope bullets, and ARCHITECTURE "Shipped today".
+Next:     Wait for the user to approve the "Incremental index" design in `docs/specs/v0.2.x-languages.md` (commit fcc812c), then build it to its acceptance criteria. Everything else in the v0.2.x brief is committed (fb33a48, 43cc897, 10bba80, bac413d); nothing is pushed.
 Blockers: incremental index build waits on the user's approval of the design (required by the task brief).
 Decisions this session (2026-12-09, v0.2.x languages, branch `claude/v02x-languages-737211`):
 - JavaScript reuses the TypeScript adapter's walk, names, tests, and normalization, with the TSX grammar for `.js`, `.jsx`, `.mjs`, and `.cjs`, because `.js` files hold JSX in React projects. Rejected: adding `tree-sitter-javascript` (a second grammar with the same node kinds), and the non-TSX grammar (fails on JSX).
