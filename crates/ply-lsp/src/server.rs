@@ -30,6 +30,7 @@ use lsp_types::{
     TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions, Uri,
 };
 use ply_ast::{is_skipped_dir_name, Resolution, SymbolIndex, SymbolRecord};
+use ply_core::graph::is_skipped_doc_dir_name;
 use ply_core::lock::{anchor_key, resolve_anchor};
 use ply_core::{
     load_lock, verify, AnchorKind, KnowledgeGraph, PlyConfig, Report, Severity, LOCK_PATH,
@@ -355,12 +356,14 @@ impl Server {
         if rel == Path::new(LOCK_PATH) || rel == Path::new("ply.toml") {
             return true;
         }
-        if rel.components().any(|c| match c {
-            Component::Normal(name) => is_skipped_dir_name(&name.to_string_lossy()),
-            _ => false,
-        }) {
-            return false;
-        }
+        // Docs and code skip different directories: the graph reads a doc
+        // under `docs/build/`, and the symbol index skips `build/`.
+        let in_skipped_dir = |skipped: fn(&str) -> bool| {
+            rel.components().any(|c| match c {
+                Component::Normal(name) => skipped(&name.to_string_lossy()),
+                _ => false,
+            })
+        };
         let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
         let under = |roots: &[String]| {
             roots.iter().any(|r| {
@@ -370,10 +373,12 @@ impl Server {
         };
         let (docs, code) = match &self.analysis {
             Some(a) => (a.cfg.project.docs.clone(), a.cfg.project.code.clone()),
-            None => return true,
+            None => return !in_skipped_dir(is_skipped_dir_name),
         };
-        (ext == "md" && under(&docs))
-            || (ply_ast::lang::for_extension(ext).is_some() && under(&code))
+        (ext == "md" && under(&docs) && !in_skipped_dir(is_skipped_doc_dir_name))
+            || (ply_ast::lang::for_extension(ext).is_some()
+                && under(&code)
+                && !in_skipped_dir(is_skipped_dir_name))
     }
 
     /// The card for the symbol declared on the hovered line, or nothing.
@@ -986,6 +991,27 @@ mod tests {
         assert!(!affects("src/target/debug/build/out.rs"));
         assert!(!affects("src/notes.txt"));
         assert!(!affects("README.md"), "outside the doc roots");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The graph reads a doc under `docs/build/`, so a change to it on disk,
+    /// such as a `git checkout`, must refresh its diagnostics. Only code under
+    /// `build/` is skipped.
+    #[test]
+    fn watched_doc_under_a_code_skipped_directory_triggers_a_rebuild() {
+        let root = fixture("watch-doc-build");
+        let mut server = Server::new(root.clone());
+        server.analysis = Some(analyze(&root).unwrap());
+        let affects = |rel: &str| server.affects_analysis(&root.join(rel));
+
+        for dir in ["build", "dist", "vendor"] {
+            assert!(
+                affects(&format!("docs/{dir}/release.md")),
+                "doc under {dir}/"
+            );
+            assert!(!affects(&format!("src/{dir}/gen.rs")), "code under {dir}/");
+        }
+        assert!(!affects("docs/node_modules/pkg/README.md"));
         fs::remove_dir_all(&root).unwrap();
     }
 
