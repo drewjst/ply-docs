@@ -381,6 +381,7 @@ dependencies = [
  "ply-federation",
  "ply-lsp",
  "ply-mcp",
+ "ply-ui",
  "serde_json",
  "toml",
 ]
@@ -426,6 +427,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "walkdir",
 ]
 
 [[package]]

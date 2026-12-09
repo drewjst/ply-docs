@@ -367,3 +367,336 @@ fn search_reads_paths_relative_to_a_ply_root_below_the_git_root() {
         "{diff}"
     );
 }
+
+// `ply ui` and `ply build`
+
+use std::io::{Read as _, Write as _};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+
+use crate::fingerprint::fingerprint;
+use crate::server::UiServer;
+use crate::site::{build_site, BUILD_MARKER, CSP_HEADER, CSP_META};
+
+struct Reply {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().skip(1).find_map(|line| {
+            let (n, v) = line.split_once(':')?;
+            n.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+}
+
+fn send(addr: SocketAddr, raw: &str) -> Reply {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.write_all(raw.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    Reply {
+        status,
+        head: head.to_string(),
+        body: body.to_string(),
+    }
+}
+
+fn get(addr: SocketAddr, method: &str, path: &str, host: Option<&str>) -> Reply {
+    let host = host.map(|h| format!("Host: {h}\r\n")).unwrap_or_default();
+    send(addr, &format!("{method} {path} HTTP/1.1\r\n{host}\r\n"))
+}
+
+/// A served fixture with a doc, code, and a lock.
+fn serve(name: &str) -> (Repo, SocketAddr) {
+    let repo = Repo::with_config(name);
+    repo.write("src/lib.rs", V1);
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/fee",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the fee.",
+        ),
+    );
+    repo.ack();
+    let server = UiServer::bind(&repo.root, 0).unwrap();
+    let addr = server.local_addr().unwrap();
+    std::thread::spawn(move || server.run());
+    (repo, addr)
+}
+
+const PATHS: &[&str] = &[
+    "/",
+    "/app.js",
+    "/app.css",
+    "/snapshot.js",
+    "/snapshot.json",
+    "/fingerprint",
+];
+
+/// `ply ui` serves every doc to whoever can reach the port. On any address
+/// but loopback, that is everyone on the network.
+#[test]
+fn ui_binds_only_to_loopback() {
+    let (_repo, addr) = serve("loopback");
+    assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+}
+
+/// A page on another site can point its own name at 127.0.0.1 and then read
+/// the docs through the reader's browser. The `Host` header is what gives
+/// that page away.
+#[test]
+fn ui_rejects_a_foreign_host_header() {
+    let (_repo, addr) = serve("host");
+    let port = addr.port();
+    for host in [
+        Some("attacker.example".to_string()),
+        Some(format!("attacker.example:{port}")),
+        Some(format!("localhost:{}", port.wrapping_add(1))),
+        None,
+    ] {
+        let reply = get(addr, "GET", "/snapshot.js", host.as_deref());
+        assert_eq!(reply.status, 403, "{host:?}");
+        assert!(!reply.body.contains("PLY_DATA"), "{host:?}");
+    }
+    for host in [
+        format!("localhost:{port}"),
+        format!("127.0.0.1:{port}"),
+        format!("[::1]:{port}"),
+        format!("LOCALHOST:{port}"),
+    ] {
+        let page = get(addr, "GET", "/", Some(&host));
+        assert_eq!(page.status, 200, "{host}");
+        assert!(page.body.contains("<title>Ply</title>"));
+    }
+    let snapshot = get(
+        addr,
+        "GET",
+        "/snapshot.js",
+        Some(&format!("localhost:{port}")),
+    );
+    assert!(snapshot
+        .body
+        .starts_with("window.PLY_DATA = {\"live\":true"));
+    assert!(snapshot.body.contains("inv/fee"));
+}
+
+/// ADR-002 makes `ply ack` the only writer of the lock. A UI that accepted a
+/// write would be a second, unreviewed way to acknowledge drift.
+#[test]
+fn ui_is_read_only() {
+    let (repo, addr) = serve("readonly");
+    let host = format!("127.0.0.1:{}", addr.port());
+    let lock = || fs::read(repo.root.join(ply_core::LOCK_PATH)).unwrap();
+    let before = lock();
+    for method in ["POST", "PUT", "DELETE", "PATCH"] {
+        for path in PATHS {
+            let reply = get(addr, method, path, Some(&host));
+            assert_eq!(reply.status, 405, "{method} {path}");
+            assert_eq!(reply.header("Allow"), Some("GET, HEAD"));
+        }
+    }
+    for path in PATHS {
+        assert_eq!(get(addr, "GET", path, Some(&host)).status, 200, "{path}");
+    }
+    assert_eq!(lock(), before);
+}
+
+/// The policy keeps a doc's text from running script in the page. One
+/// response without it, such as an error page, is a page without it.
+#[test]
+fn ui_responses_carry_a_content_security_policy() {
+    let (_repo, addr) = serve("csp");
+    let host = format!("localhost:{}", addr.port());
+    let mut replies: Vec<(String, Reply)> = PATHS
+        .iter()
+        .map(|p| (format!("GET {p}"), get(addr, "GET", p, Some(&host))))
+        .collect();
+    replies.push(("HEAD /".into(), get(addr, "HEAD", "/", Some(&host))));
+    replies.push(("404".into(), get(addr, "GET", "/missing", Some(&host))));
+    replies.push(("403".into(), get(addr, "GET", "/", Some("evil.example"))));
+    replies.push(("405".into(), get(addr, "POST", "/", Some(&host))));
+    replies.push(("400".into(), send(addr, "nonsense\r\n\r\n")));
+    for (what, reply) in &replies {
+        assert_eq!(
+            reply.header("Content-Security-Policy"),
+            Some(CSP_HEADER),
+            "{what}"
+        );
+        assert_eq!(
+            reply.header("X-Content-Type-Options"),
+            Some("nosniff"),
+            "{what}"
+        );
+        assert_eq!(reply.header("Access-Control-Allow-Origin"), None, "{what}");
+    }
+    let head = &replies[PATHS.len()].1;
+    assert!(head.body.is_empty());
+    assert_ne!(head.header("Content-Length"), Some("0"));
+}
+
+/// The page reloads when the fingerprint changes. If an edit to a doc, the
+/// code, or the lock did not change it, the page would show stale drift; if
+/// build output changed it, the page would reload all the time.
+#[test]
+fn ui_fingerprint_tracks_docs_code_and_lock() {
+    let repo = Repo::with_config("fingerprint");
+    repo.write("src/lib.rs", V1);
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/fee",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the fee.",
+        ),
+    );
+    repo.ack();
+    let start = fingerprint(&repo.root);
+    assert_eq!(fingerprint(&repo.root), start);
+
+    repo.write("src/target/generated.rs", "pub fn x() {}\n");
+    repo.write("notes.txt", "scratch\n");
+    repo.write("src/data.bin", "not source\n");
+    assert_eq!(fingerprint(&repo.root), start, "files Ply does not read");
+
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/fee",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the flat fee.",
+        ),
+    );
+    let after_doc = fingerprint(&repo.root);
+    assert_ne!(after_doc, start, "doc");
+
+    repo.write("src/lib.rs", V2);
+    let after_code = fingerprint(&repo.root);
+    assert_ne!(after_code, after_doc, "code");
+
+    repo.ack();
+    assert_ne!(fingerprint(&repo.root), after_code, "lock");
+}
+
+fn read_dir_bytes(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (
+                e.file_name().to_string_lossy().to_string(),
+                fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// A team that commits or publishes the export reviews it as a diff. If two
+/// builds of one tree differed, every build would look like a change.
+#[test]
+fn build_output_is_deterministic() {
+    let (repo, _) = three_commits("determinism");
+    let a = repo.root.join("out-a");
+    let b = repo.root.join("out-b");
+    build_site(&repo.root, &a).unwrap();
+    build_site(&repo.root, &b).unwrap();
+    let first = read_dir_bytes(&a);
+    assert_eq!(first, read_dir_bytes(&b));
+    build_site(&repo.root, &a).unwrap();
+    assert_eq!(first, read_dir_bytes(&a), "a rebuild in place");
+
+    let names: Vec<_> = first.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            BUILD_MARKER,
+            "app.css",
+            "app.js",
+            "index.html",
+            "snapshot.js"
+        ]
+    );
+    let script = String::from_utf8(first[4].1.clone()).unwrap();
+    assert!(script.starts_with("window.PLY_DATA = {\"live\":false,\"fingerprint\":null,"));
+    assert!(
+        script.contains("+    amount + 3"),
+        "the export carries the drift diff"
+    );
+}
+
+/// `--out` is a path someone types. A typo that names their docs folder must
+/// not replace its files.
+#[test]
+fn build_refuses_a_directory_it_did_not_create() {
+    let repo = Repo::with_config("refuse");
+    repo.write("docs/a.md", "# A\n");
+    repo.write("site/keep.txt", "mine\n");
+    let site = repo.root.join("site");
+    let before = read_dir_bytes(&site);
+
+    let err = build_site(&repo.root, &site).unwrap_err().to_string();
+    assert!(err.contains("did not write it"), "{err}");
+    assert_eq!(read_dir_bytes(&site), before);
+
+    let not_dir = repo.root.join("docs/a.md");
+    assert!(build_site(&repo.root, &not_dir).is_err());
+    assert_eq!(fs::read_to_string(&not_dir).unwrap(), "# A\n");
+
+    fs::create_dir_all(repo.root.join("empty")).unwrap();
+    build_site(&repo.root, &repo.root.join("empty")).unwrap();
+    build_site(&repo.root, &repo.root.join("new/nested")).unwrap();
+}
+
+/// A published export must not load anything from a network: a third-party
+/// script would run with the docs in reach, and a third-party request would
+/// tell someone else who reads them.
+#[test]
+fn build_output_loads_only_local_resources() {
+    let repo = Repo::with_config("local");
+    repo.write("docs/a.md", "# A\n");
+    let out = repo.root.join("site");
+    build_site(&repo.root, &out).unwrap();
+    let index = fs::read_to_string(out.join("index.html")).unwrap();
+
+    let mut refs = Vec::new();
+    for attr in ["src=\"", "href=\""] {
+        for (at, _) in index.match_indices(attr) {
+            let rest = &index[at + attr.len()..];
+            refs.push(rest[..rest.find('"').unwrap()].to_string());
+        }
+    }
+    // Navigation links stay inside the page; everything else is a resource.
+    let (fragments, mut resources): (Vec<_>, Vec<_>) =
+        refs.into_iter().partition(|r| r.starts_with('#'));
+    resources.sort();
+    assert_eq!(resources, ["app.css", "app.js", "snapshot.js"]);
+    assert_eq!(fragments, ["#graph", "#board", "#heatmap"]);
+    assert!(index.contains(&format!(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP_META}\">"
+    )));
+    assert!(CSP_META.starts_with("default-src 'none';"));
+    assert!(!CSP_META.contains("http") && !CSP_META.contains('*'));
+
+    let css = fs::read_to_string(out.join("app.css")).unwrap();
+    assert!(!css.contains("url(") && !css.contains("@import"));
+    let js = fs::read_to_string(out.join("app.js")).unwrap();
+    let fetched: Vec<_> = js
+        .match_indices("fetch(\"")
+        .map(|(at, _)| {
+            let rest = &js[at + 7..];
+            &rest[..rest.find('"').unwrap()]
+        })
+        .collect();
+    assert_eq!(fetched, ["fingerprint", "snapshot.json"]);
+}

@@ -100,6 +100,18 @@ enum Commands {
     Hover { symbol: String },
     /// Run the editor server (Language Server Protocol over standard input and output).
     Lsp,
+    /// Serve the read-only graph, spec board, and drift heatmap on 127.0.0.1.
+    Ui {
+        /// Port to listen on. Pass 0 to let the system pick a free port.
+        #[arg(long, default_value_t = ply_ui::DEFAULT_PORT)]
+        port: u16,
+    },
+    /// Write the UI and a snapshot of the repository to a directory, for publishing.
+    Build {
+        /// Output directory. It must be new, empty, or written by an earlier `ply build`.
+        #[arg(long, default_value = "ply-site")]
+        out: PathBuf,
+    },
     /// Inspect advertised MCP server tools for agent integration.
     Mcp,
 }
@@ -167,6 +179,8 @@ fn run() -> Result<ExitCode> {
             ply_lsp::server::run_stdio(&root)?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Ui { port } => cmd_ui(&root, port),
+        Commands::Build { out } => cmd_build(&root, &out),
         Commands::Mcp => cmd_mcp(),
     }
 }
@@ -1046,6 +1060,28 @@ fn cmd_hover(root: &Path, symbol: &str) -> Result<ExitCode> {
     let report = verify(root, &kg, &syms, &lock, &cfg);
     let card = ply_lsp::hover_for_symbol(&kg, &syms, &report, symbol)?;
     println!("{}", serde_json::to_string_pretty(&card)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ui(root: &Path, port: u16) -> Result<ExitCode> {
+    let server = ply_ui::UiServer::bind(root, port)?;
+    println!(
+        "ply ui: serving {} at {} (read-only; press Ctrl-C to stop)",
+        root.display(),
+        server.url()
+    );
+    server.run();
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_build(root: &Path, out: &Path) -> Result<ExitCode> {
+    let summary = ply_ui::build_site(root, out)?;
+    println!(
+        "ply build: wrote {} docs to {} ({}). Open index.html in a browser, or publish the directory.",
+        summary.docs,
+        summary.out.display(),
+        summary.files.join(", ")
+    );
     Ok(ExitCode::SUCCESS)
 }
 
