@@ -1,7 +1,7 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     Wait for the user to say whether to push `claude/v02x-languages-737211` and open a PR. v0.2.x is complete: JS, Proto, SQL, and the incremental index are committed on the branch; nothing is pushed.
-Blockers: none.
+Next:     Push `claude/v02x-languages-737211` and open one PR to `main` (the user approved "Open all four PRs" on 2026-12-09, relayed by the roadmap session). The auto-mode check denied the push here, so the user runs `git push -u origin claude/v02x-languages-737211` and `gh pr create` with the body in the session scratchpad (`pr-body.md`). Landing order: the PR report action PR, then this one, then v0.4 rebased on this. Don't rebase, merge, or enable auto-merge here.
+Blockers: none. v0.4 (`claude/v04-editor-ui-f3c562`) touches the same Cargo.toml, Cargo.lock, .ply/anchors.lock, crates/ply-cli/src/main.rs, README.md, docs/ARCHITECTURE.md, and HANDOFF.md, so it rebases after this lands.
 Decisions this session (2026-12-09, v0.2.x languages, branch `claude/v02x-languages-737211`):
 - JavaScript reuses the TypeScript adapter's walk, names, tests, and normalization, with the TSX grammar for `.js`, `.jsx`, `.mjs`, and `.cjs`, because `.js` files hold JSX in React projects. Rejected: adding `tree-sitter-javascript` (a second grammar with the same node kinds), and the non-TSX grammar (fails on JSX).
 - JavaScript corpus (4,154 npm files): prettier moved 17 bodies until three shared rewrites were added (left-nested `||`/`&&`/`??` chains, sorted regex flags, canonical numeric keys). Now 37,691 of 37,693 are unchanged; the 2 are in a file no grammar parses. The rewrites leave all 6,336 TypeScript corpus records identical. Rejected: JS-only rules, because TypeScript code hits the same prettier rewrites.
