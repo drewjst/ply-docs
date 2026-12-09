@@ -1,0 +1,21 @@
+[package]
+name = "ply-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Read-only local web UI and static export for Ply: knowledge graph, spec board, and drift heatmap."
+
+[dependencies]
+anyhow.workspace = true
+hex.workspace = true
+ply-ast.workspace = true
+ply-core.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

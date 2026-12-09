@@ -12,6 +12,7 @@ allowed_siblings() {
     ply-core) echo "ply-ast" ;; # the v0.2 verifier reads the symbol index
     ply-federation) echo "ply-core" ;;
     ply-lsp) echo "ply-core ply-ast" ;; # hover cards and diagnostics read the symbol index
+    ply-ui) echo "ply-core ply-ast" ;; # the snapshot resolves anchors and reads acknowledged versions
     ply-docs) echo "*" ;;
     *) return 1 ;;
   esac
