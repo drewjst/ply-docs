@@ -2,7 +2,7 @@
 
 > **Plain Markdown in git at rest. Incremental semantic graph, drift compiler, agent context engine, and cross-repo contract verifier in motion.**
 >
-> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4):** Rust, TypeScript, JavaScript, Python, Go, Proto, and SQL tree-sitter AST indexing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; `ply init`, `ply check`, `ply ack [DOC_ID...]` (with `--dry-run`), `ply diff` (including `--format markdown` PR report and JSON evidence), `ply context`, `ply graph`, `ply hover`, `ply manifest`, and the `ply mcp` tool-manifest command. **Design vision (v0.4–v0.5 / unimplemented):** incremental Salsa/SQLite caching, `ply lsp` editor server, `ply mcp` stdio/HTTP server, `ply ui` local web app, `ply build` static portal, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route`, `proto`, `table`, and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`).
+> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4):** Rust, TypeScript, JavaScript, Python, Go, Proto, and SQL tree-sitter AST indexing, with a content-keyed cache of each file's symbols and parallel parsing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; `ply init`, `ply check`, `ply ack [DOC_ID...]` (with `--dry-run`), `ply diff` (including `--format markdown` PR report and JSON evidence), `ply context`, `ply graph`, `ply hover`, `ply manifest`, and the `ply mcp` tool-manifest command. **Design vision (v0.4–v0.5 / unimplemented):** `ply lsp` editor server, `ply mcp` stdio/HTTP server, `ply ui` local web app, `ply build` static portal, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route`, `proto`, `table`, and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`).
 
 Think of **Ply** as **`rust-analyzer` + Obsidian + Linear + Pact (contract testing)**—compiled directly from your repository’s Markdown files and source-code AST into a single zero-runtime-dependency Rust binary.
 
@@ -155,9 +155,9 @@ Rust is the ideal foundation because Ply must run **sub-50ms incremental checks*
        └─────────────┴───────────────┼──────────────┴──────────────┘
                                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│               Incremental Query Engine (Salsa-inspired)                 │
-│  • Memoized dependency queries (only re-index touched files on save)    │
-│  • Petgraph in-memory Knowledge Graph + SQLite (.ply/index.db)      │
+│                        Incremental Query Engine                         │
+│  • Content-keyed symbol cache (only re-parse changed files)             │
+│  • Petgraph in-memory Knowledge Graph                                   │
 │  • Context Ranker (graph distance × authority weight × token budget)    │
 └──────────────────┬───────────────────────────────────┬──────────────────┘
                    ▼                                   ▼
@@ -172,7 +172,7 @@ Rust is the ideal foundation because Ply must run **sub-50ms incremental checks*
 ### Target Crate Stack (Current + Planned)
 - **`tree-sitter` + language grammars** *(shipped for Rust, TS, JS, Python, Go, Proto, SQL)*: Fast, error-tolerant AST parsing across polyglot repos without needing language-specific compilers installed.
 - **`serde_yaml` + `petgraph` + `walkdir`** *(shipped)*: Frontmatter parsing, anchor extraction, in-memory knowledge graph, and context ranking.
-- **`salsa` + `rusqlite` (FTS5)** *(planned)*: Incremental recomputation and full-text search persisted in `.ply/index.db` (gitignored).
+- **Content-keyed index cache** *(shipped)*: Each source file's symbols are cached outside the repository, keyed by the SHA-256 hash of the file and its module scope, and the files that the cache doesn't hold are parsed on every core. It uses `serde_json` and `std` threads, with no database ([spec](./specs/v0.2.x-languages.md#incremental-index)).
 - **`tower-lsp`** *(planned v0.4)*: Native Language Server Protocol support for VS Code, Cursor, Neovim, and Zed.
 - **Stdio / HTTP MCP (`ply-mcp`)** *(v0.3 Step 5 / v0.4)*: Zero-overhead Model Context Protocol server for coding agents.
 - **`axum` + `rust-embed` + `notify`** *(planned v0.4)*: Embeds the local-first web UI right inside the binary (`ply ui` opens `http://127.0.0.1:4173` with live WebSocket reloads).
