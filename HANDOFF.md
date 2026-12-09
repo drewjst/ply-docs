@@ -1,28 +1,29 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     Review and merge the Step 0b PR (https://github.com/drewjst/ply-docs/pull/11, branch `claude/step0b-implicit-anchors-b9ce9b`, results in the v0.3 spec). Then run Step 3 (scoped `ply ack <doc-id>...`) and build the eval pilot harness under `eval/` (12 tasks, 4 arms, 3 seeds) in parallel.
-Blockers: none
-Decisions this session:
-- Step 0b measured (500 first-parent commits per repo): replay precision axum 0/50, jj 0/20, typescript-sdk 12/61 (11/11 on removal/path breaks, 1/50 on signature changes); first-run blame variant found 1 missing-reference finding in three repos (false) and 0/150 sampled signature findings true — gate fails in 0 of 3 — signature hash covers whole type declarations and single-word spans match by accident. Recommendation: stop the first-run variant; retry the PR-time check only as removal/path breaks on qualified spans, measured on fresh repos (12/12 true here, but 12 events in 5,740 commits and chosen after seeing the data).
-- Breaking commit is named by first-parent bisection on whether the span resolves — the per-file `git log` walk named an axum commit that only moved the file; bisection named the control commit for 44 of 44 control findings — rejected: per-file walk.
-- Step 0b harness is a new throwaway Rust crate outside the repo (scratchpad `harness/`, source copied to the side-session notes folder); the Step 0 harness was not kept — rejected: rebuilding it under the repo.
-- Step 0b indexes by blob with a copy of `SymbolIndex::resolve`, checked against `build_from_repo` + `resolve` at each Step 0 commit — a full index per commit for 500 commits is too slow — rejected: a fresh `build_from_repo` per commit.
-- Eval design lives in the repo as a draft spec (`spec/eval-agent-context`) — dogfoods Ply and keeps it next to the code — rejected: a separate artifact or doc outside git.
-- Four eval arms: baseline, Ply hooks, nudge-only hooks, deliberately wrong Ply bundle — isolates Ply's selection from the reminder and proves the metrics respond to Ply's content — rejected: baseline versus Ply only.
-- Drop the "naive repo docs" token baseline as evidence — no agent loads every doc — rejected: reporting it as a reduction.
-- Multi-language drift work ran in a separate session (ply-multilang), one PR per stage — rejected: doing it in this session.
-- Python adapter hashes block structure, not just tokens — indentation is syntax, and a token hash missed 951 of 951 dedent edits — rejected: the Rust token-hash approach.
-- Accepted by Andrew on 2026-12-06: v0.3 order is scan measurement, `ply scan`, PR report Action, scoped `ply ack`, drift severity ADR, stdio MCP — `ply diff` exists, so the Action is cheap and needs no agent adoption — rejected: MCP server first (the earlier v0.3 roadmap entry). The LSP server moved to v0.4.
-- The MCP server step waits for the eval pilot — the server exists to deliver the context that the eval tests — rejected: building it before the result.
-- Scan findings are limited to missing paths and partial matches on qualified names — a bare span with no match cannot be told from a flag or a dependency symbol — rejected: reporting every unresolved code span.
-- Not decided: the step 0 gate of 8 true findings in 10, the step 4 drift severity design, and the other items under "Open questions" in the spec.
-- No path-inferred binding authority for AGENTS.md or CLAUDE.md — ADR-002 decision 6 — rejected: convention-based authority defaults.
-- No evidence-tier downgrade of body drift — Ply does not run tests — rejected: note-level drift when the test anchor is unchanged.
-- Step 0 scan precision measurement completed on `jj-vcs/jj`, `tokio-rs/axum`, and `modelcontextprotocol/typescript-sdk` (24,267 inline code spans across 317 tracked `.md` files): controls passed, but non-changelog precision was 0% on `PathMissing`, `PartialMatch`, and `CallNoMatch` (even under tightened filters) — Step 1 (`ply scan` without git history) dropped per the v0.3 gate rule.
-- Step 2 implemented: `ply diff <base> --format markdown` combines unacknowledged drift (`verify`), acknowledged lock changes (`diff_locks`), and binding doc additions/removals with acknowledgment counts on line 1; `--json` emits paired doc-section prose + unified symbol diffs for every drifted anchor; `.github/workflows/ply-report.yml` posts/updates one PR comment on `pull_request` and falls back to `$GITHUB_STEP_SUMMARY` on fork PRs without `pull_request_target`.
+Next:     Decide whether to add a superseded fixture that tests H2 as worded (open question in the eval spec), then merge PR #12 and run the pilot (`eval/run.sh --label pilot-1`, about 35 USD at the smoke run's cost). Separately, make the PR report usable by another repo: `ply-report.yml` builds Ply with `cargo run -p ply-docs`.
+Blockers: the pilot costs money per run, so it waits for the owner's go-ahead.
+Decisions this session (2026-12-08):
+- Sonnet smoke run (`sup-exit-codes`, one run per arm): 0.96 USD in total, all four runs graded. Both superseded fixtures make the old ADR's behavior the existing code's behavior, so "followed superseded" counts runs that never read the ADR. The report relabels it "Kept superseded behavior". Rejected: silently redesigning the fixtures, because the realistic case is worth measuring and the choice belongs to the owner.
+- Eval harness: runs start from `04c131a`, before the eval spec existed, in a clone holding only that history (a `git worktree` would expose the graders through shared refs). Every arm gets the same Ply-free `AGENTS.md`, so arms differ only in hooks. Rejected: removing the Ply instructions in arm A only, which confounds A versus B′. Full list in `docs/specs/eval-agent-context.md`, "Pilot harness decisions".
+- `eval/selftest.sh` must show every grader failing on a known-wrong final state before any paid run. Its controls caught a variable clash in the grader helpers that recorded failures under the wrong check name.
+- Step 0b failed its gate in 0 of 3 repos (PR #11). Zero-setup drift detection is stopped for first run. Signature hashes cover whole type declarations, and single-word spans match unrelated symbols. Only removal and path breaks on qualified spans were precise (12 of 12, chosen after seeing the data), and they fired about once in 480 commits.
+- In typescript-sdk, 73 of 90 removal and path breaks were fixed in the same commit that caused them. Broken code references are rarer than the landing page pitch assumes. The 11 that stayed broken lasted a median of 192 days, and 7 were paths in `CLAUDE.md`.
+- Open, for the step 4 ADR: an explicit anchor on a type drifts on any field, derive, or member change, so `--strict` is noisy on type anchors.
+- PR #10 flagged without fixing: the `v0.2` badge versus `ply --version` 0.1.0, the unmeasured "2 minutes" install, and a walkthrough grid that overflows by about 50 px at 1009 px.
+- The first-run goal is one command, on a repo with no Ply setup, that lists docs that went stale and the commit that broke each one. The PR report then flags the next one before merge. Rejected: "anchor your top 2 or 3 rules first" as the day-1 path, because it asks for work before any payoff.
+- Step 0b tests implicit anchors: a code span that resolved to one symbol or an existing path before a change, and that the change removed, renamed, or changed in signature without editing the doc line. It reuses the Step 0 repos and the 8-in-10 gate. Rejected: rerunning Step 0's "doesn't resolve now" test with tighter filters, which already scored 0%.
+- The landing page leads with the review loop and drops every naive-baseline token figure and guardrail claim. Rejected: keeping the agent-context story as the headline before the eval runs.
+- Move B from the Antigravity session is not done as written. `ply audit` is the dropped Step 1, stdio MCP waits for the eval, and the PR report already exists (#8).
+Earlier decisions (still in force):
+- v0.3 order: scan measurement, PR report Action, scoped ack, drift severity ADR, stdio MCP. LSP moves to v0.4. MCP waits for the eval pilot.
+- Step 0 (2026-12-07): 0% non-changelog precision on `jj-vcs/jj`, `tokio-rs/axum`, and `modelcontextprotocol/typescript-sdk`, so `ply scan` without history was dropped.
+- The naive "load every repo doc" token baseline is not evidence.
+- Binding authority is declared in frontmatter, never inferred from a path (ADR-002 decision 6). No evidence-tier downgrade of body drift, because Ply doesn't run tests.
+- Eval design: four arms (baseline, Ply hooks, nudge-only hooks, deliberately wrong bundle), in `docs/specs/eval-agent-context.md`.
 Pointers:
-- `origin/main` at `39c2ba0`: Rust, TypeScript, Python, and Go adapters, file-anchor hashes and fixes (#3, #9), eval design (#6), v0.3 plan (#7), Step 2 PR report and Step 0 results (#8), landing page update.
-- Step 0b harness source and results note: side-session notes folder `local_dc24cd86-5326-41a2-9ce3-8ff7cf2984b2/step0b/` (outside the repo, not in the PR).
-- Specs: `docs/specs/v0.2.x-languages.md` (languages, measured formatter stability, out-of-scope list), `docs/specs/eval-agent-context.md` (eval design, draft), `docs/specs/v0.3-first-run-and-review-loop.md` (Step 0 and Step 0b measured and failed the gate, Step 1 dropped, Step 2 implemented).
-- Known gaps for one-repo setup: `.venv` and Go `vendor` folders are indexed by default; one non-UTF-8 source file stops the whole index.
-- The main checkout at `~/Projects/ply-docs` has `claude/multi-language-drift-01c226` checked out, not `main`. Its local `main` ref is stale; compare against `origin/main`.
+- `origin/main` at `97013ab`. PRs #1 through #11 are merged, including the landing page claims (#10) and Step 0b results (#11).
+- The eval harness is on branch `claude/bold-joliot-aa7601`: `eval/README.md` explains how to run it, and `eval/selftest.sh` checks it without a model call.
+- The local `main` ref is stale at `05f2035`. Compare against `origin/main`. The Antigravity worktree at `~/.gemini/antigravity/worktrees/ply-docs/improve_landing_page_value` is also at `05f2035`.
+- Step 0b harness source and results note: side-session notes folder `local_dc24cd86-5326-41a2-9ce3-8ff7cf2984b2/step0b/` (outside the repo, not in a PR).
+- Specs: `docs/specs/v0.3-first-run-and-review-loop.md`, `docs/specs/eval-agent-context.md`, `docs/specs/v0.2.x-languages.md`.
+- Known gaps: `.venv` and Go `vendor` folders are indexed by default. A single non-UTF-8 source file stops the whole index.
