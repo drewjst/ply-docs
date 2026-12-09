@@ -131,8 +131,8 @@ fn anchor_html(raw: &str, cx: &RenderContext<'_>) -> String {
     if anchor.kind == AnchorKind::Doc {
         return if cx.doc_ids.contains(&anchor.target) {
             format!(
-                "<a class=\"anchor anchor-doc\" href=\"#doc={}\">{label}</a>",
-                escape(&anchor.target)
+                "<a class=\"anchor anchor-doc\" href=\"{}\">{label}</a>",
+                escape(&doc_route(&anchor.target))
             )
         } else {
             format!("<span class=\"anchor anchor-missing\" title=\"no doc with this ID\">{label}</span>")
@@ -167,9 +167,16 @@ fn safe_href(dest: &str, cx: &RenderContext<'_>) -> String {
     let base = Path::new(cx.doc_path).parent().unwrap_or(Path::new(""));
     let target = normalize(&base.join(path_part));
     match cx.doc_ids_by_path.get(&target) {
-        Some(id) => format!("#doc={id}"),
+        Some(id) => doc_route(id),
         None => "#".to_string(),
     }
+}
+
+/// The page route for a doc. The page reads the route with
+/// `decodeURIComponent`, which throws on a `%` that starts no escape, so a
+/// literal `%` in a doc ID is encoded.
+fn doc_route(id: &str) -> String {
+    format!("#doc={}", id.replace('%', "%25"))
 }
 
 /// An image source that the page may load: a relative path, which the
@@ -263,6 +270,76 @@ mod tests {
         assert!(!html.contains("<div"), "{html}");
         assert!(!html.contains("javascript:"), "{html}");
         assert!(!html.contains("tracker.example"), "{html}");
+    }
+
+    /// What `decodeURIComponent` returns, or `None` where it throws.
+    fn decode_uri_component(text: &str) -> Option<String> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = text.get(i + 1..i + 3)?;
+                if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+
+    /// The page decodes each route before it looks the doc up. A route that
+    /// does not decode back to the doc's ID leaves the reader on a blank view.
+    #[test]
+    fn doc_routes_decode_to_the_doc_id() {
+        let ids = ["spec/100%-coverage", "adr/%41", "adr/plain"];
+        let by_path = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (format!("docs/specs/{i}.md"), (*id).to_string()))
+            .collect();
+        let doc_ids = ids.iter().map(|id| (*id).to_string()).collect();
+        let body: String = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| format!("[[{id}]] and [link]({i}.md)\n\n"))
+            .collect();
+        let html = render_markdown(
+            &body,
+            &RenderContext {
+                doc_path: "docs/specs/a.md",
+                anchor_states: &HashMap::new(),
+                doc_ids_by_path: &by_path,
+                doc_ids: &doc_ids,
+            },
+        );
+
+        let routes: Vec<&str> = html
+            .split("href=\"#")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').unwrap()])
+            .collect();
+        assert_eq!(routes.len(), ids.len() * 2, "{html}");
+        let mut decoded: Vec<String> = routes
+            .iter()
+            .map(|route| {
+                let route = decode_uri_component(route)
+                    .unwrap_or_else(|| panic!("`{route}` does not decode: {html}"));
+                route.strip_prefix("doc=").unwrap().to_string()
+            })
+            .collect();
+        decoded.sort();
+        let mut expected: Vec<String> = ids
+            .iter()
+            .flat_map(|id| [id.to_string(), id.to_string()])
+            .collect();
+        expected.sort();
+        assert_eq!(decoded, expected);
     }
 
     #[test]
