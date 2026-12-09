@@ -2,10 +2,6 @@
 /target/
 **/*.rs.bk
 
-# Local Ply caches & ephemeral index (keep .ply/anchors.lock tracked!)
-.ply/index.db
-.ply/cache/
-
 # OS & editor files
 .DS_Store
 .idea/

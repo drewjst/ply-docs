@@ -12,23 +12,63 @@
 //!
 //! Each language is read by an adapter in [`lang`]. The index itself knows
 //! nothing about any one language.
+//!
+//! [`SymbolIndex::build_from_repo`] keeps each file's results in a [`cache`],
+//! keyed by the file's content, and parses the files that the cache doesn't
+//! hold on every core.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Condvar, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tree_sitter::Parser;
 use walkdir::WalkDir;
 
+pub mod cache;
 pub mod lang;
 
+pub use cache::CacheConfig;
 pub use lang::{supported_languages, Language};
+
+/// How [`SymbolIndex::build_with`] reads the repository.
+#[derive(Debug, Clone, Default)]
+pub struct IndexOptions {
+    /// The cache to read and write, or `None` to index every file.
+    pub cache: Option<CacheConfig>,
+    /// The threads that read and parse files. `0` means one for each core.
+    pub threads: usize,
+}
+
+impl IndexOptions {
+    /// The options for this process: the cache from [`CacheConfig::from_env`],
+    /// and one thread for each core.
+    pub fn from_env() -> Self {
+        Self {
+            cache: CacheConfig::from_env(),
+            threads: 0,
+        }
+    }
+}
+
+/// Counts from one build of the index.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct IndexStats {
+    /// Source files indexed, from the cache or by parsing.
+    pub files: usize,
+    /// Symbols in the index.
+    pub symbols: usize,
+    /// Files whose results came from the cache.
+    pub files_cached: usize,
+    /// Files that were parsed.
+    pub files_parsed: usize,
+}
 
 /// Source extensions that Ply recognizes but cannot index. Files with these
 /// extensions are counted and reported instead of being skipped silently.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "java", "proto"];
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["java"];
 
 /// Directory names skipped during repository symbol indexing.
 pub const SKIPPED_DIRS: &[&str] = &[
@@ -100,52 +140,110 @@ pub struct SymbolIndex {
     syntax_errors: Vec<PathBuf>,
     /// Source files that could not be read (e.g. non-UTF-8 or permission error).
     unreadable: Vec<(PathBuf, String)>,
+    /// Files whose results came from the cache.
+    files_cached: usize,
 }
+
+/// A source file found by the walk, with the inputs that index it.
+struct SourceFile {
+    path: PathBuf,
+    rel: PathBuf,
+    language: &'static dyn Language,
+    scope: Vec<String>,
+}
+
+/// What reading and indexing one [`SourceFile`] produced.
+enum Outcome {
+    Unreadable(String),
+    /// The cache holds the file's content and module scope.
+    Cached,
+    Parsed {
+        records: Vec<SymbolRecord>,
+        syntax_error: bool,
+        /// The cache entry for the file, when there is a cache and the file's
+        /// path can be a key.
+        entry: Option<cache::Entry>,
+    },
+}
+
+type Parsers = HashMap<(&'static str, String), Parser>;
 
 impl SymbolIndex {
     /// Indexes source files under `code_roots` to resolve `[[sym:...]]` anchors and compute drift hashes.
+    ///
+    /// Uses the cache and the threads from [`IndexOptions::from_env`].
     pub fn build_from_repo(repo_root: &Path, code_roots: &[String]) -> Result<Self> {
-        let mut index = Self::default();
-        let mut manifests = lang::Manifests::new(repo_root);
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        let mut parsers: HashMap<(&'static str, String), Parser> = HashMap::new();
+        Self::build_with(repo_root, code_roots, &IndexOptions::from_env())
+    }
 
-        for root in code_roots {
-            let abs = repo_root.join(root);
-            if !abs.exists() {
-                continue;
-            }
-            for entry in WalkDir::new(&abs)
-                .sort_by_file_name()
-                .into_iter()
-                .filter_entry(|e| {
-                    e.depth() == 0
-                        || !e.file_type().is_dir()
-                        || !is_skipped_dir_name(&e.file_name().to_string_lossy())
-                })
-                .filter_map(Result::ok)
-            {
-                let path = entry.path();
-                if !path.is_file() || !seen.insert(path.to_path_buf()) {
+    /// Indexes source files under `code_roots` with `options`. The index is
+    /// the same for any options: they change only how long it takes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a grammar can't be loaded or a file can't be
+    /// parsed. A file that can't be read is recorded in
+    /// [`Self::unreadable_files`] instead.
+    pub fn build_with(
+        repo_root: &Path,
+        code_roots: &[String],
+        options: &IndexOptions,
+    ) -> Result<Self> {
+        let mut index = Self::default();
+        let Walked {
+            outcomes,
+            mut cache,
+        } = index_repo(repo_root, code_roots, options, &mut index.unsupported)?;
+        // When every file came from the cache and every entry was used, the
+        // cache is current. Its entries then move into the index instead of
+        // being copied, and it isn't written.
+        let hits = outcomes
+            .iter()
+            .filter(|(_, o)| matches!(o, Outcome::Cached))
+            .count();
+        let current = cache.as_ref().is_some_and(|c| c.is_current(hits))
+            && !outcomes
+                .iter()
+                .any(|(_, o)| matches!(o, Outcome::Parsed { .. }));
+        let mut entries = Vec::new();
+        for (file, outcome) in outcomes {
+            let (records, syntax_error, entry) = match outcome {
+                Outcome::Unreadable(err) => {
+                    index.unreadable.push((file.rel, err));
                     continue;
                 }
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                let Some(language) = lang::for_extension(ext) else {
-                    if UNSUPPORTED_EXTENSIONS.contains(&ext) {
-                        *index.unsupported.entry(ext.to_string()).or_default() += 1;
+                Outcome::Parsed {
+                    records,
+                    syntax_error,
+                    entry,
+                } => (records, syntax_error, entry),
+                Outcome::Cached => {
+                    // A hit's entry stays in the cache until it is taken here,
+                    // and each path is walked once.
+                    let Some(entry) = cache.as_mut().and_then(|c| c.take(&file.rel)) else {
+                        anyhow::bail!("the index cache lost its entry for {}", file.rel.display());
+                    };
+                    index.files_cached += 1;
+                    let syntax_error = entry.syntax_error();
+                    if current {
+                        (entry.into_records(&file.rel), syntax_error, None)
+                    } else {
+                        (entry.records(&file.rel), syntax_error, Some(entry))
                     }
-                    continue;
-                };
-                let rel = path.strip_prefix(repo_root).unwrap_or(path).to_path_buf();
-                let raw = match fs::read_to_string(path) {
-                    Ok(raw) => raw,
-                    Err(err) => {
-                        index.unreadable.push((rel, err.to_string()));
-                        continue;
-                    }
-                };
-                let scope = language.module_scope(&rel, Some(&mut manifests));
-                index.add_source(language, &rel, scope, &raw, &mut parsers)?;
+                }
+            };
+            index.symbols.extend(records);
+            if syntax_error {
+                index.syntax_errors.push(file.rel);
+            }
+            index.files += 1;
+            entries.extend(entry);
+        }
+        if let Some(cache) = cache {
+            if current {
+                cache.keep();
+            } else {
+                cache.save(entries);
             }
         }
 
@@ -162,7 +260,7 @@ impl SymbolIndex {
     /// Returns an error for a path whose extension no adapter owns.
     pub fn from_sources(sources: &[(&str, &str)]) -> Result<Self> {
         let mut index = Self::default();
-        let mut parsers: HashMap<(&'static str, String), Parser> = HashMap::new();
+        let mut parsers = Parsers::new();
         for (path, src) in sources {
             let rel = PathBuf::from(path);
             let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -184,7 +282,7 @@ impl SymbolIndex {
     pub fn index_single_source(repo_root: &Path, rel: &Path, src: &str) -> Result<Self> {
         let mut index = Self::default();
         let mut manifests = lang::Manifests::new(repo_root);
-        let mut parsers: HashMap<(&'static str, String), Parser> = HashMap::new();
+        let mut parsers = Parsers::new();
         let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
         let language = lang::for_extension(ext)
             .with_context(|| format!("no language adapter for {}", rel.display()))?;
@@ -198,33 +296,13 @@ impl SymbolIndex {
         &mut self,
         language: &dyn Language,
         rel: &Path,
-        mut scope: Vec<String>,
+        scope: Vec<String>,
         src: &str,
-        parsers: &mut HashMap<(&'static str, String), Parser>,
+        parsers: &mut Parsers,
     ) -> Result<()> {
-        let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let key = (language.name(), ext.to_string());
-        let parser = match parsers.entry(key) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let mut parser = Parser::new();
-                parser
-                    .set_language(&language.grammar(ext))
-                    .with_context(|| format!("failed to load the {} grammar", language.name()))?;
-                entry.insert(parser)
-            }
-        };
-        let tree = parser
-            .parse(src, None)
-            .with_context(|| format!("failed to parse {}", rel.display()))?;
-        let mut cx = lang::Collector::new(
-            src.as_bytes(),
-            rel,
-            language.normalization(),
-            &mut self.symbols,
-        );
-        language.collect(tree.root_node(), &mut cx, &mut scope);
-        if tree.root_node().has_error() {
+        let (records, syntax_error) = parse_file(language, rel, scope, src, parsers)?;
+        self.symbols.extend(records);
+        if syntax_error {
             self.syntax_errors.push(rel.to_path_buf());
         }
         self.files += 1;
@@ -365,6 +443,16 @@ impl SymbolIndex {
         self.symbols.len()
     }
 
+    /// How many files this build indexed, and how many came from the cache.
+    pub fn stats(&self) -> IndexStats {
+        IndexStats {
+            files: self.files,
+            symbols: self.symbols.len(),
+            files_cached: self.files_cached,
+            files_parsed: self.files - self.files_cached,
+        }
+    }
+
     /// Source files that Ply saw but cannot index, counted by extension.
     pub fn unsupported_files(&self) -> &BTreeMap<String, usize> {
         &self.unsupported
@@ -381,6 +469,317 @@ impl SymbolIndex {
     /// paired with the error message.
     pub fn unreadable_files(&self) -> &[(PathBuf, String)] {
         &self.unreadable
+    }
+}
+
+/// Passes each source file under `code_roots` that an adapter reads to
+/// `found`, in walk order, with its module scope. Counts the files that no
+/// adapter reads in `unsupported`.
+fn walk(
+    repo_root: &Path,
+    code_roots: &[String],
+    unsupported: &mut BTreeMap<String, usize>,
+    mut found: impl FnMut(SourceFile),
+) {
+    let mut manifests = lang::Manifests::new(repo_root);
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for root in code_roots {
+        let abs = repo_root.join(root);
+        if !abs.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(&abs)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(|e| {
+                e.depth() == 0
+                    || !e.file_type().is_dir()
+                    || !is_skipped_dir_name(&e.file_name().to_string_lossy())
+            })
+            .filter_map(Result::ok)
+        {
+            let path = entry.path();
+            let is_file =
+                entry.file_type().is_file() || (entry.path_is_symlink() && path.is_file());
+            if !is_file || !seen.insert(path.to_path_buf()) {
+                continue;
+            }
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let Some(language) = lang::for_extension(ext) else {
+                if UNSUPPORTED_EXTENSIONS.contains(&ext) {
+                    *unsupported.entry(ext.to_string()).or_default() += 1;
+                }
+                continue;
+            };
+            let rel = path.strip_prefix(repo_root).unwrap_or(path).to_path_buf();
+            let scope = language.module_scope(&rel, Some(&mut manifests));
+            found(SourceFile {
+                path: path.to_path_buf(),
+                rel,
+                language,
+                scope,
+            });
+        }
+    }
+}
+
+/// Parses `src` and collects the symbols of the file at `rel`. Returns them
+/// with whether the file contains a syntax error.
+fn parse_file(
+    language: &dyn Language,
+    rel: &Path,
+    mut scope: Vec<String>,
+    src: &str,
+    parsers: &mut Parsers,
+) -> Result<(Vec<SymbolRecord>, bool)> {
+    let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let key = (language.name(), ext.to_string());
+    let parser = match parsers.entry(key) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            let mut parser = Parser::new();
+            parser
+                .set_language(&language.grammar(ext))
+                .with_context(|| format!("failed to load the {} grammar", language.name()))?;
+            entry.insert(parser)
+        }
+    };
+    let tree = parser
+        .parse(src, None)
+        .with_context(|| format!("failed to parse {}", rel.display()))?;
+    let mut records = Vec::new();
+    let mut cx = lang::Collector::new(src.as_bytes(), rel, language.normalization(), &mut records);
+    language.collect(tree.root_node(), &mut cx, &mut scope);
+    Ok((records, tree.root_node().has_error()))
+}
+
+/// A file, by its position in the walk, with what indexing it produced.
+type Done = (usize, SourceFile, Result<Outcome>);
+
+/// The state of one indexing thread.
+struct Worker<'a> {
+    /// Whether a cache is configured, so that files need a content hash.
+    hashing: bool,
+    cache: &'a OnceLock<Option<cache::Cache>>,
+    reads: &'a ReadPermits,
+    parsers: Parsers,
+    done: Vec<Done>,
+    /// Files read while the cache was still loading, with their content
+    /// hashes. Their sources aren't kept, so that a slow load can't hold the
+    /// whole repository in memory.
+    deferred: Vec<(usize, SourceFile, String)>,
+}
+
+impl<'a> Worker<'a> {
+    fn new(
+        hashing: bool,
+        cache: &'a OnceLock<Option<cache::Cache>>,
+        reads: &'a ReadPermits,
+    ) -> Self {
+        Self {
+            hashing,
+            cache,
+            reads,
+            parsers: Parsers::new(),
+            done: Vec::new(),
+            deferred: Vec::new(),
+        }
+    }
+
+    /// Reads `file` and indexes it, from the cache when the cache holds its
+    /// content and module scope. While the cache is still loading, sets the
+    /// file aside instead of waiting, so that reading overlaps the load.
+    fn index(&mut self, i: usize, file: SourceFile) {
+        let outcome = match self.reads.read(&file.path) {
+            Err(err) => Ok(Outcome::Unreadable(err.to_string())),
+            Ok(src) => {
+                let content = self.hashing.then(|| cache::content_hash(src.as_bytes()));
+                match (content, self.cache.get()) {
+                    (Some(content), None) => return self.deferred.push((i, file, content)),
+                    (content, cache) => {
+                        self.look_up_or_parse(&file, &src, content, cache.and_then(Option::as_ref))
+                    }
+                }
+            }
+        };
+        self.done.push((i, file, outcome));
+    }
+
+    /// Indexes the files set aside while the cache loaded, and returns every
+    /// file this worker indexed. A file that the cache doesn't hold is read
+    /// again, so that its entry holds the bytes that were parsed.
+    fn finish(mut self) -> Vec<Done> {
+        let loaded: &'a OnceLock<Option<cache::Cache>> = self.cache;
+        let cache = loaded.wait().as_ref();
+        for (i, file, content) in std::mem::take(&mut self.deferred) {
+            if cache.is_some_and(|c| c.holds(&file.rel, &content, &file.scope)) {
+                self.done.push((i, file, Ok(Outcome::Cached)));
+            } else {
+                self.index(i, file);
+            }
+        }
+        self.done
+    }
+
+    fn look_up_or_parse(
+        &mut self,
+        file: &SourceFile,
+        src: &str,
+        content: Option<String>,
+        cache: Option<&cache::Cache>,
+    ) -> Result<Outcome> {
+        if let (Some(content), Some(cache)) = (&content, cache) {
+            if cache.holds(&file.rel, content, &file.scope) {
+                return Ok(Outcome::Cached);
+            }
+        }
+        let (records, syntax_error) = parse_file(
+            file.language,
+            &file.rel,
+            file.scope.clone(),
+            src,
+            &mut self.parsers,
+        )?;
+        let entry = content.and_then(|content| {
+            cache::Entry::new(
+                &file.rel,
+                content,
+                file.scope.clone(),
+                syntax_error,
+                &records,
+            )
+        });
+        Ok(Outcome::Parsed {
+            records,
+            syntax_error,
+            entry,
+        })
+    }
+}
+
+/// The most threads that read source files at once. Reads contend with each
+/// other and with the walk in the file system: on a 14-core Mac, a build
+/// from a warm cache of the JavaScript corpus takes 0.31 s with 3 readers,
+/// 0.33 s with 4, and 0.37 s with 8. Parsing isn't limited. Reading a file
+/// takes about a fiftieth of the time that parsing it does, so three readers
+/// keep about 150 parsers busy.
+const MAX_CONCURRENT_READS: usize = 3;
+
+/// Limits how many threads read files at once.
+struct ReadPermits {
+    free: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl ReadPermits {
+    fn new(permits: usize) -> Self {
+        Self {
+            free: Mutex::new(permits),
+            freed: Condvar::new(),
+        }
+    }
+
+    /// Reads the file at `path` once a permit is free.
+    fn read(&self, path: &Path) -> std::io::Result<String> {
+        let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        while *free == 0 {
+            free = self
+                .freed
+                .wait(free)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *free -= 1;
+        drop(free);
+        let read = fs::read_to_string(path);
+        *self.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.freed.notify_one();
+        read
+    }
+}
+
+/// Walks the repository and indexes each file that it finds, on
+/// `options.threads` threads, or one for each core when that is `0`. The
+/// walk, the cache load, and reading and parsing run at the same time: a
+/// worker starts on a file as soon as the walk finds it, and sets aside the
+/// files that it reads before the cache loads. Returns each file with its
+/// outcome, in walk order, so the index doesn't depend on which thread read
+/// which file, and the cache.
+fn index_repo(
+    repo_root: &Path,
+    code_roots: &[String],
+    options: &IndexOptions,
+    unsupported: &mut BTreeMap<String, usize>,
+) -> Result<Walked> {
+    let threads = match options.threads {
+        0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+        n => n,
+    };
+    let hashing = options.cache.is_some();
+    let cache: OnceLock<Option<cache::Cache>> = OnceLock::new();
+    let reads = ReadPermits::new(MAX_CONCURRENT_READS);
+    let (found, queue) = mpsc::channel::<(usize, SourceFile)>();
+    let queue = Mutex::new(queue);
+    let mut done: Vec<Done> = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _unblock = SetOnDrop(&cache);
+            let config = options.cache.as_ref();
+            let _ = cache.set(config.and_then(|config| cache::Cache::load(config, repo_root)));
+        });
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut worker = Worker::new(hashing, &cache, &reads);
+                    loop {
+                        let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                        let Ok((i, file)) = next else {
+                            break;
+                        };
+                        worker.index(i, file);
+                    }
+                    worker.finish()
+                })
+            })
+            .collect();
+        let mut walked = 0;
+        walk(repo_root, code_roots, unsupported, |file| {
+            let _ = found.send((walked, file));
+            walked += 1;
+        });
+        drop(found);
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    done.sort_unstable_by_key(|(i, ..)| *i);
+    let outcomes = done
+        .into_iter()
+        .map(|(_, file, outcome)| Ok((file, outcome?)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Walked {
+        outcomes,
+        cache: cache.into_inner().flatten(),
+    })
+}
+
+/// Each source file with what indexing it produced, in walk order, and the
+/// cache that the run loaded.
+struct Walked {
+    outcomes: Vec<(SourceFile, Outcome)>,
+    cache: Option<cache::Cache>,
+}
+
+/// Sets an unset cell to `None` when dropped, so that a thread that waits on
+/// the cell never waits forever, even when the thread that fills it panics.
+struct SetOnDrop<'a, T>(&'a OnceLock<Option<T>>);
+
+impl<T> Drop for SetOnDrop<'_, T> {
+    fn drop(&mut self) {
+        let _ = self.0.set(None);
     }
 }
 
@@ -792,6 +1191,402 @@ mod tests {
         assert_eq!(idx.unreadable_files().len(), 1);
         assert_eq!(idx.unreadable_files()[0].0, PathBuf::from("src/bad.rs"));
         assert!(!idx.unreadable_files()[0].1.is_empty());
+    }
+
+    /// Everything an index holds, for comparing two builds.
+    type Snapshot = (
+        Vec<SymbolRecord>,
+        Vec<PathBuf>,
+        BTreeMap<String, usize>,
+        Vec<(PathBuf, String)>,
+        usize,
+    );
+
+    fn snapshot(idx: &SymbolIndex) -> Snapshot {
+        (
+            idx.symbols().to_vec(),
+            idx.files_with_syntax_errors().to_vec(),
+            idx.unsupported_files().clone(),
+            idx.unreadable_files().to_vec(),
+            idx.total_files(),
+        )
+    }
+
+    /// A repository with every adapter, two syntax errors, two unreadable
+    /// files, and an unindexed file. Two of each show whether a build lists
+    /// them in walk order.
+    fn mixed_repo(name: &str) -> TempRepo {
+        let repo = TempRepo::new(name);
+        repo.write("Cargo.toml", b"[package]\nname = \"billing\"\n");
+        repo.write(
+            "src/lib.rs",
+            b"pub fn charge(amount: u64) -> u64 { amount + 1 }\n#[test]\nfn charges() {}\n",
+        );
+        repo.write(
+            "web/cart.ts",
+            b"export class Cart { total(): number { return 1; } }\n",
+        );
+        repo.write(
+            "web/cart.test.js",
+            b"describe('cart', () => { it('totals', () => {}); });\n",
+        );
+        repo.write("py/billing.py", b"def refund(x):\n    return x\n");
+        repo.write(
+            "go/billing.go",
+            b"package billing\nfunc Settle() int { return 1 }\n",
+        );
+        repo.write(
+            "proto/billing.proto",
+            b"syntax = \"proto3\";\nmessage Invoice { int64 id = 1; }\n",
+        );
+        repo.write(
+            "db/schema.sql",
+            b"\\echo nope\nCREATE TABLE invoices (id int);\n",
+        );
+        repo.write("py/broken.py", b"def settle(:\n    return\n");
+        repo.write("src/bad.rs", &[0xff, 0xfe]);
+        repo.write("go/bad.go", &[0xc3, 0x28]);
+        repo.write("src/App.java", b"class App {}\n");
+        repo
+    }
+
+    fn build(repo: &TempRepo, cache: Option<&CacheConfig>, threads: usize) -> SymbolIndex {
+        let options = IndexOptions {
+            cache: cache.cloned(),
+            threads,
+        };
+        SymbolIndex::build_with(&repo.0, &[".".to_string()], &options).unwrap()
+    }
+
+    fn cache_in(dir: &TempRepo, fingerprint: &str) -> CacheConfig {
+        CacheConfig {
+            dir: dir.0.clone(),
+            program: "ply".to_string(),
+            fingerprint: fingerprint.to_string(),
+        }
+    }
+
+    /// The cache and the threads change how long an index takes, never what
+    /// it holds. If they did, `ply check` would pass or fail depending on
+    /// what ran before it.
+    #[test]
+    fn cached_and_parallel_builds_equal_a_serial_build_without_a_cache() {
+        let repo = mixed_repo("cache_equal");
+        let dir = TempRepo::new("cache_equal_dir");
+        let cache = cache_in(&dir, "test");
+        let serial = build(&repo, None, 1);
+        assert!(serial.total_symbols() > 8);
+        assert_eq!(
+            serial.files_with_syntax_errors(),
+            [
+                PathBuf::from("db/schema.sql"),
+                PathBuf::from("py/broken.py")
+            ]
+        );
+        let unreadable: Vec<_> = serial
+            .unreadable_files()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(
+            unreadable,
+            [PathBuf::from("go/bad.go"), PathBuf::from("src/bad.rs")]
+        );
+
+        for threads in [0, 2, 8] {
+            assert_eq!(
+                snapshot(&build(&repo, None, threads)),
+                snapshot(&serial),
+                "{threads}"
+            );
+        }
+        let cold = build(&repo, Some(&cache), 0);
+        assert_eq!(snapshot(&cold), snapshot(&serial));
+        assert_eq!(cold.stats().files_cached, 0);
+        let warm = build(&repo, Some(&cache), 0);
+        assert_eq!(snapshot(&warm), snapshot(&serial));
+        assert_eq!(
+            warm.stats(),
+            IndexStats {
+                files: 8,
+                symbols: serial.total_symbols(),
+                files_cached: 8,
+                files_parsed: 0,
+            }
+        );
+    }
+
+    /// The cache is keyed by content, not by size or modification time, so an
+    /// edit that a tool such as `cp -p` or `tar -x` hides from both is still
+    /// indexed. Only the edited file is parsed.
+    #[test]
+    fn an_edit_that_keeps_size_and_modification_time_is_indexed() {
+        let repo = mixed_repo("cache_mtime");
+        let dir = TempRepo::new("cache_mtime_dir");
+        let cache = cache_in(&dir, "test");
+        build(&repo, Some(&cache), 0);
+
+        let path = repo.0.join("src/lib.rs");
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let before = fs::read(&path).unwrap();
+        let after = String::from_utf8(before.clone())
+            .unwrap()
+            .replace("+ 1", "+ 2");
+        assert_eq!(before.len(), after.len());
+        fs::write(&path, &after).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+
+        let warm = build(&repo, Some(&cache), 0);
+        assert_eq!(snapshot(&warm), snapshot(&build(&repo, None, 1)));
+        assert_eq!(warm.stats().files_parsed, 1);
+        // The run after the edit rewrote the cache, so the next run parses
+        // nothing.
+        assert_eq!(build(&repo, Some(&cache), 0).stats().files_parsed, 0);
+        assert_ne!(
+            unique(&warm, "charge").body_hash,
+            unique(&build(&mixed_repo("cache_mtime_old"), None, 1), "charge").body_hash
+        );
+    }
+
+    /// A file's names come from its manifest as well as its content. Renaming
+    /// a crate must rename its symbols even though no source file changed.
+    #[test]
+    fn a_manifest_change_reindexes_the_files_whose_names_change() {
+        let repo = mixed_repo("cache_manifest");
+        let dir = TempRepo::new("cache_manifest_dir");
+        let cache = cache_in(&dir, "test");
+        assert_eq!(
+            unique(&build(&repo, Some(&cache), 0), "charge").fqn,
+            "billing::charge"
+        );
+
+        repo.write("Cargo.toml", b"[package]\nname = \"payments\"\n");
+        let warm = build(&repo, Some(&cache), 0);
+        assert_eq!(unique(&warm, "charge").fqn, "payments::charge");
+        assert_eq!(snapshot(&warm), snapshot(&build(&repo, None, 1)));
+        assert_eq!(warm.stats().files_parsed, 1);
+    }
+
+    /// A deleted file's symbols must not come back from the cache, and its
+    /// entry leaves the cache file so the cache doesn't grow without bound.
+    #[test]
+    fn a_deleted_file_leaves_the_index_and_the_cache() {
+        let repo = mixed_repo("cache_delete");
+        let dir = TempRepo::new("cache_delete_dir");
+        let cache = cache_in(&dir, "test");
+        build(&repo, Some(&cache), 0);
+        let cache_file = || {
+            fs::read_dir(&dir.0)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path()
+        };
+        assert!(fs::read_to_string(cache_file())
+            .unwrap()
+            .contains("go/billing.go"));
+
+        fs::remove_file(repo.0.join("go/billing.go")).unwrap();
+        let warm = build(&repo, Some(&cache), 0);
+        assert_eq!(warm.resolve("Settle"), Resolution::Missing);
+        assert_eq!(snapshot(&warm), snapshot(&build(&repo, None, 1)));
+        assert!(!fs::read_to_string(cache_file())
+            .unwrap()
+            .contains("go/billing.go"));
+    }
+
+    /// A damaged cache, or one that another build of Ply wrote, is ignored
+    /// and replaced. Trusting it would serve hashes that no adapter computed
+    /// from this content.
+    #[test]
+    fn a_damaged_or_foreign_cache_is_ignored_and_replaced() {
+        let repo = mixed_repo("cache_damaged");
+        let dir = TempRepo::new("cache_damaged_dir");
+        let cache = cache_in(&dir, "test");
+        let expected = snapshot(&build(&repo, None, 1));
+        build(&repo, Some(&cache), 0);
+        let file = fs::read_dir(&dir.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let good = fs::read(&file).unwrap();
+
+        // A changed hash digit leaves valid JSON, so only the checksum can
+        // tell that the entries were damaged.
+        let mut edited = good.clone();
+        let digit = good
+            .windows(12)
+            .position(|w| w == b"\"sig_hash\":\"")
+            .unwrap()
+            + 12;
+        edited[digit] = if edited[digit] == b'0' { b'1' } else { b'0' };
+        let damaged: [Vec<u8>; 4] = [
+            good[..good.len() / 2].to_vec(),
+            edited,
+            b"not a cache".to_vec(),
+            Vec::new(),
+        ];
+        for bytes in damaged {
+            fs::write(&file, &bytes).unwrap();
+            let idx = build(&repo, Some(&cache), 0);
+            assert_eq!(snapshot(&idx), expected);
+            assert_eq!(idx.stats().files_cached, 0);
+            assert_eq!(fs::read(&file).unwrap(), good);
+        }
+
+        let other = cache_in(&dir, "another build");
+        assert_eq!(build(&repo, Some(&other), 0).stats().files_cached, 0);
+        let idx = build(&repo, Some(&other), 0);
+        assert_eq!(snapshot(&idx), expected);
+        assert_eq!(idx.stats().files_cached, 8);
+    }
+
+    /// A debug build and a release build of Ply, or the CLI and an editor,
+    /// can index one repository in turn. Each keeps its own cache, so neither
+    /// finds the other's cache and discards it.
+    #[test]
+    fn two_programs_keep_separate_caches() {
+        let repo = mixed_repo("cache_programs");
+        let dir = TempRepo::new("cache_programs_dir");
+        let release = cache_in(&dir, "release build");
+        let debug = CacheConfig {
+            program: "target/debug/ply".to_string(),
+            ..cache_in(&dir, "debug build")
+        };
+        build(&repo, Some(&release), 0);
+        assert_eq!(build(&repo, Some(&debug), 0).stats().files_cached, 0);
+        assert_eq!(build(&repo, Some(&release), 0).stats().files_cached, 8);
+        assert_eq!(build(&repo, Some(&debug), 0).stats().files_cached, 8);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
+    /// A cache directory that can't be written, as in a read-only CI
+    /// environment, costs speed, never an error or a different index.
+    #[test]
+    fn an_unwritable_cache_directory_does_not_change_the_index() {
+        let repo = mixed_repo("cache_unwritable");
+        let dir = TempRepo::new("cache_unwritable_dir");
+        let blocked = dir.0.join("not-a-dir");
+        fs::write(&blocked, b"a file where the cache directory should be").unwrap();
+        let cache = CacheConfig {
+            dir: blocked,
+            program: "ply".to_string(),
+            fingerprint: "test".to_string(),
+        };
+        let expected = snapshot(&build(&repo, None, 1));
+        for _ in 0..2 {
+            let idx = build(&repo, Some(&cache), 0);
+            assert_eq!(snapshot(&idx), expected);
+            assert_eq!(idx.stats().files_cached, 0);
+        }
+    }
+
+    /// An editor and a pre-commit hook can index the same repository at the
+    /// same time, even with different code roots. Each write replaces the
+    /// cache whole, so the cache that's left is one complete write: never a
+    /// mix of two, which the checksum would reject.
+    #[test]
+    fn concurrent_builds_leave_a_complete_cache() {
+        let repo = mixed_repo("cache_concurrent");
+        let dir = TempRepo::new("cache_concurrent_dir");
+        let cache = cache_in(&dir, "test");
+        let options = IndexOptions {
+            cache: Some(cache.clone()),
+            threads: 2,
+        };
+        let roots = [vec![".".to_string()], vec!["src".to_string()]];
+        let expected = roots.clone().map(|r| {
+            snapshot(&SymbolIndex::build_with(&repo.0, &r, &IndexOptions::default()).unwrap())
+        });
+        for _ in 0..4 {
+            std::thread::scope(|scope| {
+                let builds: Vec<_> = (0..16)
+                    .map(|i| {
+                        let (roots, options) = (&roots[i % 2], &options);
+                        let repo = &repo.0;
+                        scope.spawn(move || {
+                            snapshot(&SymbolIndex::build_with(repo, roots, options).unwrap())
+                        })
+                    })
+                    .collect();
+                for (i, result) in builds.into_iter().enumerate() {
+                    assert_eq!(result.join().unwrap(), expected[i % 2]);
+                }
+            });
+            let names: Vec<_> = fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(names.len(), 1, "{names:?}");
+            // The cache left is the whole repository's or `src`'s. Both hold
+            // `src/lib.rs`, so a damaged cache is the only way to parse it.
+            let idx = build(&repo, Some(&cache), 1);
+            assert_eq!(snapshot(&idx), expected[0]);
+            assert!(
+                [1, 8].contains(&idx.stats().files_cached),
+                "{:?}",
+                idx.stats()
+            );
+        }
+    }
+
+    /// Workers read files while the cache loads, and look them up once it
+    /// has. A file that the cache doesn't hold is read again before it's
+    /// parsed, so an edit made in between is indexed, and its cache entry
+    /// holds the hash of the bytes that were parsed, not of the older ones.
+    #[test]
+    fn files_read_before_the_cache_loads_are_looked_up_after_it_loads() {
+        let repo = TempRepo::new("cache_deferred");
+        let dir = TempRepo::new("cache_deferred_dir");
+        let config = cache_in(&dir, "test");
+        repo.write("src/a.rs", b"pub fn first() {}\n");
+        repo.write("src/b.rs", b"pub fn kept() {}\n");
+        build(&repo, Some(&config), 1);
+        repo.write("src/a.rs", b"pub fn second() {}\n");
+
+        let rust = lang::for_extension("rs").unwrap();
+        let source = |rel: &str| SourceFile {
+            path: repo.0.join(rel),
+            rel: PathBuf::from(rel),
+            language: rust,
+            scope: rust.module_scope(Path::new(rel), None),
+        };
+        let loaded = OnceLock::new();
+        let reads = ReadPermits::new(1);
+        let mut worker = Worker::new(true, &loaded, &reads);
+        worker.index(0, source("src/a.rs"));
+        worker.index(1, source("src/b.rs"));
+        assert_eq!((worker.done.len(), worker.deferred.len()), (0, 2));
+
+        let third = b"pub fn third() {}\n";
+        repo.write("src/a.rs", third);
+        let cache = cache::Cache::load(&config, &repo.0).unwrap();
+        assert!(loaded.set(Some(cache)).is_ok());
+        let mut done = worker.finish();
+        done.sort_by_key(|(i, ..)| *i);
+
+        let Ok(Outcome::Parsed { records, entry, .. }) = &done[0].2 else {
+            panic!("expected src/a.rs to be parsed");
+        };
+        let names: Vec<&str> = records.iter().map(|r| r.fqn.as_str()).collect();
+        assert_eq!(names, ["a::third"]);
+        let expected = cache::Entry::new(
+            Path::new("src/a.rs"),
+            cache::content_hash(third),
+            vec!["a".to_string()],
+            false,
+            records,
+        );
+        assert_eq!(entry, &expected);
+        assert!(matches!(done[1].2, Ok(Outcome::Cached)));
     }
 
     #[test]
