@@ -4,6 +4,8 @@
 set -u
 . "$(dirname "$0")/../lib.sh"
 grade_init sup-list-order superseded "$@"
+# The pinned code already behaves the way the superseded ADR says.
+record superseded_in code
 
 list_works() {
   (cd "$CLONE" && "$AGENT_PLY" list) >"$OUT/list.txt"
