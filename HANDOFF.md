@@ -1,6 +1,6 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     Push `claude/v02x-languages-737211` and open one PR to `main` (the user approved "Open all four PRs" on 2026-12-09, relayed by the roadmap session). The auto-mode check denied the push here, so the user runs `git push -u origin claude/v02x-languages-737211` and `gh pr create` with the body in the session scratchpad (`pr-body.md`). Landing order: the PR report action PR, then this one, then v0.4 rebased on this. Don't rebase, merge, or enable auto-merge here.
+Next:     Wait for review and CI on https://github.com/drewjst/ply-docs/pull/19 (opened 2026-12-09 at the user's request). Landing order: the PR report action PR, then this one, then v0.4 rebased on this. Don't rebase, merge, or enable auto-merge here.
 Blockers: none. v0.4 (`claude/v04-editor-ui-f3c562`) touches the same Cargo.toml, Cargo.lock, .ply/anchors.lock, crates/ply-cli/src/main.rs, README.md, docs/ARCHITECTURE.md, and HANDOFF.md, so it rebases after this lands.
 Decisions this session (2026-12-09, v0.2.x languages, branch `claude/v02x-languages-737211`):
 - JavaScript reuses the TypeScript adapter's walk, names, tests, and normalization, with the TSX grammar for `.js`, `.jsx`, `.mjs`, and `.cjs`, because `.js` files hold JSX in React projects. Rejected: adding `tree-sitter-javascript` (a second grammar with the same node kinds), and the non-TSX grammar (fails on JSX).
