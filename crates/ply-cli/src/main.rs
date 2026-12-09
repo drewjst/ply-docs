@@ -577,10 +577,12 @@ fn collect_drift_evidence(
     let mut seen: HashSet<(String, String, bool)> = HashSet::new();
 
     for diag in &verify_report.diagnostics {
-        if !matches!(
-            diag.code,
-            "E_SIGNATURE_DRIFT" | "W_BODY_DRIFT" | "W_ANCHOR_RETARGETED" | "W_FILE_DRIFT"
-        ) {
+        if !matches!(diag.severity, Severity::Error | Severity::Warning)
+            || !matches!(
+                diag.code,
+                "E_SIGNATURE_DRIFT" | "W_BODY_DRIFT" | "W_ANCHOR_RETARGETED" | "W_FILE_DRIFT"
+            )
+        {
             continue;
         }
         if let (Some(doc), Some(anchor)) = (&diag.doc, &diag.anchor) {
@@ -1531,5 +1533,39 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join(LOCK_PATH)).unwrap(), legacy);
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn pr_report_excludes_note_severity_advisory_body_drift_from_evidence() {
+        let root = init_fixture_repo("pr-advisory-note");
+        fs::create_dir_all(root.join("docs/specs")).unwrap();
+        fs::write(
+            root.join("docs/specs/notes.md"),
+            "---\nid: spec/notes\nkind: spec\n---\n# Notes\n\nMentions [[sym:charge]].\n",
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "add advisory spec"]);
+
+        // Drop the binding doc so only the advisory spec remains anchored to `charge`.
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::remove_file(root.join("docs/invariants/charge.md")).unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "remove binding doc"]);
+
+        git(&root, &["checkout", "-b", "edit-body"]);
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 99\n}\n",
+        )
+        .unwrap();
+
+        let (_kg, report) = build_diff_report(&root, "feature", true).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(report.is_clean(), "{report:?}");
+        assert!(report.evidence.is_empty(), "{:?}", report.evidence);
     }
 }

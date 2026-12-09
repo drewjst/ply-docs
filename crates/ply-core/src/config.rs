@@ -45,6 +45,9 @@ pub struct DriftConfig {
     pub signature_drift: String,
     #[serde(default = "default_warn")]
     pub body_drift: String,
+    /// Severity of body drift on non-binding docs (advisory, historical, ephemeral).
+    #[serde(default = "default_note")]
+    pub advisory_body_drift: String,
     /// Severity of a content change in a file that a `[[file:...]]` anchor names.
     #[serde(default = "default_warn")]
     pub file_drift: String,
@@ -56,6 +59,7 @@ impl Default for DriftConfig {
             broken_anchor: default_error(),
             signature_drift: default_error(),
             body_drift: default_warn(),
+            advisory_body_drift: default_note(),
             file_drift: default_warn(),
         }
     }
@@ -117,6 +121,10 @@ fn default_error() -> String {
 
 fn default_warn() -> String {
     "warn".to_string()
+}
+
+fn default_note() -> String {
+    "note".to_string()
 }
 
 fn default_budget() -> usize {
