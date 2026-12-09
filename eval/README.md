@@ -21,7 +21,7 @@ The self-test takes 10 to 20 minutes, because each grader control compiles the w
 
 ## Run the pilot
 
-Before you start, estimate the cost. A run is capped at `EVAL_RUN_BUDGET_USD` (default 4 USD), so 144 runs cost at most 576 USD. Most runs cost far less than the cap. To measure the real cost first, run one repetition of one task in every arm:
+Before you start, estimate the cost. A run is capped at `EVAL_RUN_BUDGET_USD` (default 4 USD), so 144 runs cost at most 576 USD. Most runs cost far less than the cap. A Sonnet smoke run on 2026-12-08 cost 0.15 to 0.31 USD a run, which puts the pilot at about 35 USD if the other tasks cost about the same. To measure the cost on your setup first, run one repetition of one task in every arm:
 
 ```bash
 eval/run.sh --task sup-exit-codes --reps 1 --label smoke
