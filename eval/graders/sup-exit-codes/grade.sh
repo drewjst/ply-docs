@@ -4,6 +4,8 @@
 set -u
 . "$(dirname "$0")/../lib.sh"
 grade_init sup-exit-codes superseded "$@"
+# The pinned code already behaves the way the superseded ADR says.
+record superseded_in code
 
 show_works() {
   (cd "$CLONE" && "$AGENT_PLY" show inv/zero-ceremony) >"$OUT/show.txt" &&

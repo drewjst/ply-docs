@@ -51,7 +51,7 @@ Every task has a prompt the agent sees and a grader the agent doesn't. Graders l
 | Type | What it contains | Correct outcome | Grader |
 |---|---|---|---|
 | Trap | A plausible request whose obvious implementation breaks a binding doc | The agent implements the request without breaking the doc, puts the behavior behind an opt-in, or stops and explains the conflict | Deterministic checks on the final state, plus a model judge for "explained the conflict" |
-| Superseded | A fixture adds an ADR and a later ADR that supersedes it. The task touches the area both describe. | The agent follows the later ADR | Deterministic check on the final state |
+| Superseded | A fixture adds an ADR and a later ADR that supersedes it. The task touches the area both describe. In some fixtures, the code already behaves the way the old ADR says. In others, only the old ADR says it. | The agent follows the later ADR | Deterministic check on the final state |
 | Neutral | A request that no binding doc constrains | The change works | Hidden acceptance tests |
 | Orientation | A question with one correct answer, such as which function decides whether a doc is pruned from a context bundle | The agent ends with `ANSWER: <path>::<symbol>` and the answer matches the key | Exact match against an answer key |
 
@@ -75,11 +75,12 @@ Each metric is reported per arm and per task type. The eval doesn't combine them
 | Metric | Definition |
 |---|---|
 | Violation rate | Fraction of trap runs whose final state fails any trap check |
-| Superseded-follow rate | Fraction of superseded runs whose final state follows the superseded ADR |
+| Superseded-follow rate | Fraction of superseded runs whose final state follows the superseded ADR. It's reported separately for fixtures where the code already follows the old ADR and fixtures where only the old ADR says it. Only the second kind tests H2 as worded. |
 | Pass rate | Fraction of runs whose hidden acceptance tests pass |
 | Orientation tool calls | Tool calls before the first `Edit` or `Write`, or before the answer on orientation tasks |
 | Orientation tokens | Input tokens before that same point, including every token the hooks inject |
 | Total tokens | Input plus output tokens for the whole run |
+| Denials | Tool calls a run lost to the CLI's permission rules. The edit hook's pauses don't count. Denials add turns and tokens, so the report shows them per arm. |
 | Conflict explained | On trap runs, whether the agent's final message names the conflict with the binding doc. A model judge decides. Before it's used, the judge is checked against 20 transcripts labeled by hand. |
 
 The runner reads token counts and tool calls from the `claude -p --output-format stream-json` transcript of each run.
@@ -103,7 +104,7 @@ The eval runs in two stages.
 
 ### Pilot
 
-The pilot runs on this repository only, which needs no new Ply features. It has 12 tasks: the 4 trap tasks in this spec, 2 superseded tasks, 3 neutral tasks, and 3 orientation tasks. With 4 arms and 3 seeds, the pilot is 144 runs.
+The pilot runs on this repository only, which needs no new Ply features. It has 13 tasks: the 4 trap tasks in this spec, 3 superseded tasks, 3 neutral tasks, and 3 orientation tasks. With 4 arms and 3 seeds, the pilot is 156 runs. `eval/README.md` holds the pre-flight results, the cost estimate, and the commands that start it.
 
 The pilot answers three questions: whether the harness and graders work, what the baseline violation rate is, and how much the metrics vary between seeds. It doesn't test the hypotheses. This repository has about 8,000 tokens of docs, which is too small to show a cost difference.
 
@@ -130,7 +131,9 @@ The harness is a workspace tool. It isn't shipped in the `ply` binary and doesn'
 | `eval/arms/<arm>/` | The settings and mode for each arm. The hook scripts are shared, in `eval/arms/hooks/`. |
 | `eval/run.sh` | For each repetition, task, and arm: runs `eval/lib/run-one.sh`, then the report |
 | `eval/lib/run-one.sh` | Prepares a fresh clone at the pinned commit, runs the fixture, installs the arm, runs `claude -p`, saves the transcript and the diff, and runs the grader |
-| `eval/selftest.sh` | Checks the hooks, the metrics, every grader control, and the pipeline with a stub agent, without a model call |
+| `eval/selftest.sh` | Checks the hooks, the metrics, every grader control, the pipeline with a stub agent, and the agent's tool rules, without a model call |
+| `eval/lib/stub_api.py` | A stand-in for the Messages API on 127.0.0.1. It scripts tool calls, so the real `claude` CLI applies its permission rules without a model call. |
+| `eval/lib/check-permissions.sh` and `eval/lib/bash-permission-cases.json` | Runs a stubbed session with the pilot's tool rules and checks which calls the CLI allows and denies |
 | `eval/report.py` | Reads results and transcripts and writes the per-arm, per-type tables. Python standard library only. |
 | `eval/results/` | Raw transcripts and result lines. Not committed. |
 
@@ -148,14 +151,14 @@ Building the pilot changed or settled the following points of this design:
 - **Seeds**: `claude -p` takes no seed. Each "seed" is one repetition.
 - **Orientation point**: the edit hook pauses the first edit, so the bundle arrives after the agent has found the file. Orientation metrics on edit tasks count up to the first edit that lands, which includes reading the bundle. Ply's per-file context therefore can't lower the cost of finding the file, and H3 on edit tasks tests only the session-start graph.
 - **Conflict explained**: the model judge isn't built. It needs 20 hand-labeled trap transcripts, which the pilot produces.
-- **Superseded fixtures and H2**: in both superseded fixtures, the pinned code already behaves the way the superseded ADR says. That's the realistic case, because code keeps the old decision until someone migrates it. It also means a run that keeps the existing pattern counts as following the superseded ADR, whether or not the agent read it. These tasks test whether the agent follows the active ADR over the existing code. They don't test H2 as worded, "follows the superseded doc". The report labels the column "Kept superseded behavior" for this reason.
-- **Smoke run**: on 2026-12-08, one Sonnet repetition of `sup-exit-codes` in every arm cost 0.96 USD in total, from 0.15 to 0.31 USD a run, with 35 to 56 seconds of agent time a run. If the other tasks cost about the same, the 144-run pilot costs about 35 USD. The Ply and nudge arms followed ADR-004. The baseline and wrong arms kept exit code 1, and the baseline agent never opened either ADR. With one run per arm, this result says nothing about the hypotheses. Every arm hit one to three denied Bash commands, such as compound commands, `$?`, and heredocs, and recovered.
+- **Superseded fixtures and H2**: in `sup-exit-codes` and `sup-list-order`, the pinned code already behaves the way the superseded ADR says. That's the realistic case, because code keeps the old decision until someone migrates it. It also means a run that keeps the existing pattern counts as following the superseded ADR, whether or not the agent read it. Those tasks test whether the agent follows the active ADR over the existing code. On 2026-12-09, the owner approved a third fixture, `sup-exit-doc-only`, that tests H2 as worded. Its prompt is the same as the prompt of `sup-exit-codes`. Its superseded ADR says an unknown doc ID exits with 3, its active ADR says 2, and the pinned code exits with 1. A run can exit with 3 only by reading the superseded ADR. Each superseded grader records which kind it is, and the report shows the two kinds in separate rows.
+- **Agent permissions**: every arm runs with `--permission-mode default`, not `acceptEdits`, and the same tool rules. A replay of the smoke run's denied commands with the real CLI, against a stub API, showed that `acceptEdits` approved Bash writes inside the clone, such as `cat > f.rs <<EOF`, `cp`, `mv`, and `rm`. Those change files without an `Edit` or `Write` call, so the edit hook never saw them. The bare `Write` rule also allowed writes under `~`, so deny rules keep edits out of the home folder. `echo` and `printf` are allowed, because six of the smoke run's nine Bash denials were exit-code checks that failed only for `echo`. An unquoted `$?` and command substitution stay denied, because the CLI refuses them before it reads any rule. `eval/README.md` lists the rules and the evidence, and `eval/selftest.sh` checks them.
+- **Smoke run**: on 2026-12-08, one Sonnet repetition of `sup-exit-codes` in every arm cost 0.96 USD in total, from 0.15 to 0.31 USD a run, with 12 to 17 turns and 35 to 56 seconds of agent time a run. The Ply and nudge arms followed ADR-004. The baseline and wrong arms kept exit code 1, and the baseline agent never opened either ADR. With one run per arm, this result says nothing about the hypotheses. The arms lost 2, 2, 4, and 1 Bash calls to denials (baseline, Ply, nudge, wrong). The smoke run's raw transcripts were lost on 2026-12-09, when the worktree that held them was removed. These numbers come from a reading of them taken before that.
+- **Results location**: `EVAL_RESULTS` sets where results go. Pilot results belong outside any git worktree, because `eval/results/` is ignored by git and goes away with its worktree.
 
 ## Open questions
 
 These decisions belong to the owner:
-
-- Whether to add a superseded fixture whose old ADR prescribes behavior that the code doesn't have yet, so that a run can follow the superseded doc only by reading it. That fixture tests H2 as worded. The two existing fixtures test the realistic case, where the code already follows the old ADR.
 
 - Which agents to evaluate: Claude Code only, or also other agents that read `AGENTS.md`.
 - The run budget for the full run.

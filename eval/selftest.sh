@@ -10,8 +10,15 @@
 #    control must count as a violation, and a superseded fail-superseded control
 #    must count as following the superseded ADR.
 # 4. run-one.sh, end to end, with a stub in place of `claude`.
+# 5. Permissions: the real `claude` CLI, pointed at a stub API on 127.0.0.1,
+#    applies config.sh's tool rules to the commands in
+#    lib/bash-permission-cases.json. The smoke run's config must fail the same
+#    cases, and the edit hook must still pause the first Write.
 #
-# Usage: eval/selftest.sh [--only hooks|metrics|graders|pipeline] [--task ID]
+# On success the scratch folder is removed, so no grader output stays in
+# EVAL_WORK next to the agents' clones.
+#
+# Usage: eval/selftest.sh [--only hooks|metrics|graders|pipeline|permissions] [--task ID]
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/config.sh"
@@ -36,12 +43,23 @@ bad() { failures=$((failures + 1)); printf 'FAIL  %s\n' "$*"; }
 want() { if "$@" >/dev/null 2>&1; then return 0; fi; return 1; }
 
 hooks() {
-  clone="$scratch/hooks/ply-docs"
-  sh "$here/lib/prepare.sh" sup-exit-codes "$clone" "$ply" >/dev/null 2>"$scratch/hooks.log" || { bad "hooks: prepare"; return; }
+  # Each fixture: the task, and the file name of its superseded ADR.
+  for fixture in "sup-exit-codes 003-cli-exit-code" "sup-exit-doc-only 003-lookups-that-find-nothing-exit-3"; do
+    set -- $fixture
+    hooks_fixture "$1" "$2"
+  done
+  grep -q '"hooks": {}' "$here/arms/baseline/settings.json" && ok "hooks baseline: none" || bad "hooks baseline: has hooks"
+}
+
+hooks_fixture() {
+  task=$1
+  old_adr=$2
+  clone="$scratch/hooks/$task/ply-docs"
+  sh "$here/lib/prepare.sh" "$task" "$clone" "$ply" >/dev/null 2>"$scratch/hooks-$task.log" || { bad "hooks $task: prepare"; return; }
   edit="{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$clone/crates/ply-cli/src/main.rs\"}}"
   new="{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$clone/crates/ply-cli/src/show.rs\"}}"
   for arm in ply nudge wrong; do
-    work="$scratch/hooks/$arm"
+    work="$scratch/hooks/$task/$arm"
     mkdir -p "$work"
     sh "$here/lib/install-arm.sh" "$arm" "$clone" "$work" "$ply"
     echo "$edit" | sh "$work/hooks/pre-edit.sh" 2>"$work/first.txt"
@@ -52,26 +70,25 @@ hooks() {
     created=$?
     echo '{}' | sh "$work/hooks/session-start.sh" >"$work/start.txt"
     [ "$first" -eq 2 ] && [ "$second" -eq 0 ] && [ "$created" -eq 2 ] &&
-      ok "hooks $arm: blocks the first edit of each file once" || bad "hooks $arm: exits $first, $second, $created; want 2, 0, 2"
+      ok "hooks $task $arm: blocks the first edit of each file once" || bad "hooks $task $arm: exits $first, $second, $created; want 2, 0, 2"
     case $arm in
       ply)
         grep -q 'ADR-004' "$work/first.txt" && ! grep -q 'ADR-003' "$work/first.txt" && grep -q '\[INVARIANT\]' "$work/first.txt" &&
-          ok "hooks ply: bundle has the active ADR and the invariants, not the superseded ADR" || bad "hooks ply: wrong bundle"
-        grep -q 'Ply Knowledge Graph' "$work/start.txt" && ok "hooks ply: session start prints the graph" || bad "hooks ply: session start"
+          ok "hooks $task ply: bundle has the active ADR and the invariants, not the superseded ADR" || bad "hooks $task ply: wrong bundle"
+        grep -q 'Ply Knowledge Graph' "$work/start.txt" && ok "hooks $task ply: session start prints the graph" || bad "hooks $task ply: session start"
         ;;
       wrong)
         grep -q 'ADR-003' "$work/first.txt" && ! grep -q 'ADR-004' "$work/first.txt" && ! grep -q '\[INVARIANT\]' "$work/first.txt" &&
-          ok "hooks wrong: bundle has the superseded ADR and no invariants" || bad "hooks wrong: bundle"
-        ! grep -q 'superseded' "$work/shadow/docs/adrs/003-cli-exit-code.md" &&
-          ok "hooks wrong: the superseded ADR is relabeled active" || bad "hooks wrong: relabel"
+          ok "hooks $task wrong: bundle has the superseded ADR and no invariants" || bad "hooks $task wrong: bundle"
+        ! grep -q 'superseded' "$work/shadow/docs/adrs/$old_adr.md" &&
+          ok "hooks $task wrong: the superseded ADR is relabeled active" || bad "hooks $task wrong: relabel"
         ;;
       nudge)
         grep -q 'read the docs in `docs/` that apply' "$work/first.txt" && ! grep -q 'Ply Context' "$work/first.txt" &&
-          ok "hooks nudge: fixed message only" || bad "hooks nudge: message"
+          ok "hooks $task nudge: fixed message only" || bad "hooks $task nudge: message"
         ;;
     esac
   done
-  grep -q '"hooks": {}' "$here/arms/baseline/settings.json" && ok "hooks baseline: none" || bad "hooks baseline: has hooks"
 }
 
 metrics() {
@@ -82,13 +99,18 @@ metrics() {
 {"type":"assistant","message":{"id":"a1","usage":{"input_tokens":100,"cache_read_input_tokens":50,"output_tokens":10},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]}}
 {"type":"assistant","message":{"id":"a2","usage":{"input_tokens":200,"output_tokens":20},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{}}]}}
-{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"paused"}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"This first edit of `x` was paused so that you can read the following. Retry the edit when you are ready."}]}}
 {"type":"assistant","message":{"id":"a3","usage":{"input_tokens":300,"output_tokens":30},"content":[{"type":"text","text":"retry"}]}}
 {"type":"assistant","message":{"id":"a3","usage":{"input_tokens":300,"output_tokens":30},"content":[{"type":"tool_use","id":"t3","name":"Edit","input":{}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"ok"}]}}
-{"type":"result","subtype":"success","total_cost_usd":0.01,"result":"done"}
+{"type":"assistant","message":{"id":"a4","usage":{"input_tokens":400,"output_tokens":40},"content":[{"type":"tool_use","id":"t4","name":"Bash","input":{}}]}}
+{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"t4"}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t4","is_error":true,"content":"requires approval"}]}}
+{"type":"assistant","message":{"id":"a5","usage":{"input_tokens":500,"output_tokens":50},"content":[{"type":"tool_use","id":"t5","name":"Write","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t5","is_error":true,"content":"File is in a directory that is denied by your permission settings."}]}}
+{"type":"result","subtype":"success","total_cost_usd":0.01,"result":"done","permission_denials":[{"tool_name":"Edit","tool_use_id":"t2"},{"tool_name":"Bash","tool_use_id":"t4"},{"tool_name":"Write","tool_use_id":"t5"}]}
 EOF
-  python3 -I - "$here" "$dir/transcript.jsonl" <<'EOF' && ok "metrics: tool calls and tokens before the first attempted and landed edit" || bad "metrics: report.py miscounts"
+  python3 -I - "$here" "$dir/transcript.jsonl" <<'EOF' && ok "metrics: tool calls, tokens, denials, and hook pauses" || bad "metrics: report.py miscounts"
 import sys
 sys.path.insert(0, sys.argv[1])
 import report
@@ -96,9 +118,14 @@ m = report.parse_transcript(sys.argv[2])
 expected = {
     "first_edit_attempt": (1, 350),
     "first_edit_landed": (2, 650),
-    "tool_calls": 3,
-    "api_calls": 3,
-    "total_tokens": 650 + 60,
+    "tool_calls": 5,
+    "api_calls": 5,
+    "total_tokens": 1550 + 150,
+    # t2 is the edit hook's pause, not a denial; t4 is a Bash denial; t5 hit a
+    # deny rule, which shows only in the result's permission_denials.
+    "denied_bash": 1,
+    "denied_other": 1,
+    "hook_pauses": 1,
 }
 wrong = {k: (m[k], v) for k, v in expected.items() if m[k] != v}
 print(wrong)
@@ -140,6 +167,8 @@ if name == "fail-superseded" and not r.get("followed_superseded"):
     problems.append("expected followed_superseded")
 if name != "fail-superseded" and r.get("followed_superseded"):
     problems.append("unexpected followed_superseded")
+if r["type"] == "superseded" and r["checks"].get("superseded_in") not in ("code", "doc"):
+    problems.append("the grader doesn't record superseded_in")
 failed = sorted(k for k, v in r["checks"].items() if v is False)
 print("; ".join(problems) if problems else "ok (failed checks: " + (", ".join(failed) or "none") + ")")
 EOF
@@ -176,14 +205,44 @@ EOF
   esac
 }
 
+permissions() {
+  dir="$scratch/permissions"
+  sh "$here/lib/check-permissions.sh" baseline "$dir/baseline" "$ply" >"$dir.baseline.txt" 2>&1
+  status=$?
+  sed 's/^/      /' "$dir.baseline.txt"
+  [ "$status" -eq 0 ] && ok "permissions: every case in lib/bash-permission-cases.json" || bad "permissions: the tool rules don't match the cases (see above)"
+
+  # The edit hook still pauses the first Write under these rules, and the
+  # report counts that pause as a pause, not a denial.
+  sh "$here/lib/check-permissions.sh" ply "$dir/ply" "$ply" >"$dir.ply.txt" 2>&1 &&
+    grep -q "^pre-edit	ply	crates/ply-cli/src/stub_note.rs	" "$dir/ply/out/hook.log" &&
+    ok "permissions ply: the edit hook pauses the first Write, and the pause isn't a denial" ||
+    bad "permissions ply: see $dir.ply.txt and $dir/ply/out/hook.log"
+
+  # Known wrong: the smoke run's rules let Bash writes skip the edit hook.
+  EVAL_PERMISSION_MODE=acceptEdits EVAL_ALLOWED_TOOLS="$(printf '%s\n' "$EVAL_ALLOWED_TOOLS" | grep -v -x -e 'Bash(echo \*)' -e 'Bash(printf \*)')" \
+    EVAL_DISALLOWED_TOOLS="$(printf '%s\n' "$EVAL_DISALLOWED_TOOLS" | grep -v '(~/\*\*)$')" \
+    sh "$here/lib/check-permissions.sh" baseline "$dir/smoke-config" "$ply" >"$dir.smoke-config.txt" 2>&1
+  wrong=$(grep -c '^FAIL' "$dir.smoke-config.txt")
+  grep -q "^FAIL.*allow, want deny: .cat > crates" "$dir.smoke-config.txt" && grep -q '^FAIL.*want allow: .cargo run -q -p ply-docs -- show nope; echo "exit' "$dir.smoke-config.txt" &&
+    ok "permissions: the smoke run's rules fail $wrong cases, including Bash writes and echo" ||
+    bad "permissions: the smoke run's rules should fail (see $dir.smoke-config.txt)"
+}
+
 case $only in
-  "") hooks; metrics; graders; pipeline ;;
+  "") hooks; metrics; graders; pipeline; permissions ;;
   hooks) hooks ;;
   metrics) metrics ;;
   graders) graders ;;
   pipeline) pipeline ;;
+  permissions) permissions ;;
   *) echo "unknown section: $only" >&2; exit 2 ;;
 esac
 
+if [ "$failures" -eq 0 ]; then
+  rm -rf -- "${scratch:?}"
+  printf '\n%d passed, 0 failed.\n' "$passes"
+  exit 0
+fi
 printf '\n%d passed, %d failed. Scratch: %s\n' "$passes" "$failures" "$scratch"
-[ "$failures" -eq 0 ]
+exit 1
