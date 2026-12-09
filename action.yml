@@ -1,0 +1,93 @@
+name: Ply PR report
+description: Comment on a pull request with the docs whose anchored code changed without an acknowledgment, and the acknowledgments the change made.
+author: drewjst
+branding:
+  icon: file-text
+  color: blue
+
+inputs:
+  base:
+    description: Git ref to compare against. The default is the pull request's base branch. Set it for events other than pull_request.
+    required: false
+    default: origin/${{ github.base_ref }}
+  working-directory:
+    description: Directory to run ply in. Ply looks for ply.toml from there up to the repository root.
+    required: false
+    default: .
+  comment:
+    description: Set to false to skip the pull request comment. The report always goes to the job summary.
+    required: false
+    default: 'true'
+  install:
+    description: How to get the ply binary. auto downloads the release binary when the action is pinned to a release tag and builds from source otherwise. release only downloads. source only builds.
+    required: false
+    default: auto
+  github-token:
+    description: Token that writes the comment. It needs the pull-requests write permission.
+    required: false
+    default: ${{ github.token }}
+  comment-author:
+    description: Login that posts the comment, used to find and update the previous report. Change it only when github-token is not the default GITHUB_TOKEN.
+    required: false
+    default: github-actions[bot]
+
+outputs:
+  report-path:
+    description: Path to the Markdown report.
+    value: ${{ steps.report.outputs.report-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Locate the action and compute the ply cache key
+      id: key
+      shell: bash
+      run: sh "$GITHUB_ACTION_PATH/scripts/action/source-key.sh"
+
+    - name: Restore ply from the cache
+      id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/ply-bin
+        key: ${{ steps.key.outputs.key }}
+
+    - name: Install ply
+      shell: bash
+      env:
+        PLY_INSTALL: ${{ inputs.install }}
+        PLY_BIN_DIR: ${{ runner.temp }}/ply-bin
+        PLY_ACTION_REPO: ${{ github.action_repository }}
+        PLY_ACTION_REF: ${{ github.action_ref }}
+      run: sh "$GITHUB_ACTION_PATH/scripts/action/install-ply.sh"
+
+    - name: Save ply to the cache
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/ply-bin
+        key: ${{ steps.key.outputs.key }}
+
+    - name: Generate the report
+      id: report
+      shell: bash
+      env:
+        PLY_BASE: ${{ inputs.base }}
+        PLY_WORKDIR: ${{ inputs.working-directory }}
+      run: sh "$GITHUB_ACTION_PATH/scripts/action/pr-report.sh"
+
+    - name: Create or update the pull request comment
+      if: inputs.comment == 'true'
+      uses: actions/github-script@v7
+      env:
+        PLY_ACTION_PATH: ${{ steps.key.outputs.action-path }}
+        PLY_REPORT_PATH: ${{ steps.report.outputs.report-path }}
+        PLY_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const postComment = require(`${process.env.PLY_ACTION_PATH}/scripts/action/post-comment.js`);
+          const result = await postComment({ github, context, core }, {
+            reportPath: process.env.PLY_REPORT_PATH,
+            author: process.env.PLY_COMMENT_AUTHOR,
+          });
+          core.info(`Ply report comment: ${result}`);

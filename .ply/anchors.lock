@@ -165,4 +165,6 @@
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"test:watched_build_output_does_not_trigger_a_rebuild","symbol":"ply_lsp::server::tests::watched_build_output_does_not_trigger_a_rebuild","sig":"ed46ab1331649a10","body":"340397549b2fb64f"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"4834b7ca1306cd22"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"80e382ea3f2c2bac"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"598258569bc779e2"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"db384965649a12da"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"99e00a6d840f33b6"}
