@@ -179,7 +179,7 @@ def main(results_dir):
 
     out.append("## By arm and task type\n")
     out.append(
-        "| Type | Arm | Runs | Pass | Violation | Kept superseded behavior | "
+        "| Type | Arm | Runs | Pass | Violation | Superseded behavior | "
         "Orientation tool calls | Orientation input tokens | Total tokens | Hook bytes | Cost (USD) |"
     )
     out.append("|---|---|---:|---|---|---|---|---|---|---:|---:|")
@@ -203,13 +203,14 @@ def main(results_dir):
             )
     if any(r["result"]["type"] == "superseded" for r in graded):
         out.append(
-            "\nIn both superseded fixtures, the pinned code already behaves the way the superseded ADR says. "
-            "\"Kept superseded behavior\" therefore counts every run that kept the existing pattern, "
-            "whether or not the agent read either ADR. A pass means the agent followed the active ADR."
+            "\nIn `sup-exit-codes` and `sup-list-order`, the pinned code already behaves the way the superseded ADR says, "
+            "so \"Superseded behavior\" there counts every run that kept the existing pattern, whether or not the agent "
+            "read either ADR. In `sup-ids-header`, no code does what the superseded ADR says, so a run shows that behavior "
+            "only by following the superseded doc. The by-task table separates the two."
         )
 
     out.append("\n## By task\n")
-    out.append("Each cell is passes over runs. Trap cells add violations (v), superseded cells add runs that kept the superseded behavior (s).\n")
+    out.append("Each cell is passes over runs. Trap cells add violations (v), superseded cells add runs that showed the superseded behavior (s).\n")
     out.append("| Task | " + " | ".join(arms) + " |")
     out.append("|---|" + "---|" * len(arms))
     for task in sorted({r["task"] for r in graded}):

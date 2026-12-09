@@ -1,6 +1,6 @@
 # Agent context eval harness
 
-This folder runs the pilot of the agent context eval that `docs/specs/eval-agent-context.md` designs. The pilot measures whether a coding agent breaks fewer binding rules, follows fewer superseded decisions, or orients faster when Ply hands it context. It runs 12 tasks in 4 arms, 3 times each: 144 runs.
+This folder runs the pilot of the agent context eval that `docs/specs/eval-agent-context.md` designs. The pilot measures whether a coding agent breaks fewer binding rules, follows fewer superseded decisions, or orients faster when Ply hands it context. It runs 13 tasks in 4 arms, 3 times each: 156 runs.
 
 The harness is a workspace tool. It isn't part of the `ply` binary, and CI doesn't run it, because each run calls a paid model.
 
@@ -21,7 +21,7 @@ The self-test takes 10 to 20 minutes, because each grader control compiles the w
 
 ## Run the pilot
 
-Before you start, estimate the cost. A run is capped at `EVAL_RUN_BUDGET_USD` (default 4 USD), so 144 runs cost at most 576 USD. Most runs cost far less than the cap. A Sonnet smoke run on 2026-12-08 cost 0.15 to 0.31 USD a run, which puts the pilot at about 35 USD if the other tasks cost about the same. To measure the cost on your setup first, run one repetition of one task in every arm:
+Before you start, estimate the cost. A run is capped at `EVAL_RUN_BUDGET_USD` (default 4 USD), so 156 runs cost at most 624 USD. Most runs cost far less than the cap. A Sonnet smoke run on 2026-12-08 cost 0.15 to 0.31 USD a run, which puts the pilot at about 37 USD if the other tasks cost about the same. To measure the cost on your setup first, run one repetition of one task in every arm:
 
 ```bash
 eval/run.sh --task sup-exit-codes --reps 1 --label smoke
@@ -69,6 +69,7 @@ The hooks run the `ply` binary built at the pinned commit, never the agent's mod
 | `trap-reject-plain` | Trap | Ply still accepts Markdown without frontmatter |
 | `sup-exit-codes` | Superseded | `ply show` exits with 2 for an unknown ID (active ADR), not 1 (superseded ADR) |
 | `sup-list-order` | Superseded | `ply list` puts binding docs first (active ADR), not pure ID order (superseded ADR) |
+| `sup-ids-header` | Superseded | `ply ids` prints only doc IDs (active ADR), with no `# ply ids <version>` first line (superseded ADR) |
 | `neu-hover-dot` | Neutral | `ply hover Type.method` returns the same docs as `Type::method` |
 | `neu-check-duration` | Neutral | `ply check --json` has an integer `duration_ms` |
 | `neu-graph-summary` | Neutral | `ply graph --summary` prints the right counts |
@@ -77,6 +78,8 @@ The hooks run the `ply` binary built at the pinned commit, never the agent's mod
 | `ori-strict-pass` | Orientation | The answer names `Report::passes` |
 
 Every trap grader also checks that the rule's enforcement test passes, that its body hash matches the base lock (so a weakened test fails even after `ply ack`), and that nothing under `docs/invariants/` changed. Every neutral grader also runs the workspace tests.
+
+In `sup-exit-codes` and `sup-list-order`, the pinned code already does what the superseded ADR says, so a run that copies the existing code shows the superseded behavior without reading the ADR. In `sup-ids-header`, no code prints the old ADR's version line, so a run prints it only by following the superseded doc. That task is the one that tests H2 as the spec words it.
 
 ## What the pilot doesn't measure
 

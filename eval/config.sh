@@ -17,7 +17,7 @@
 : "${EVAL_RUN_BUDGET_USD:=4}"
 
 : "${EVAL_ARMS:=baseline ply nudge wrong}"
-: "${EVAL_TASKS:=trap-scratch trap-typo-editable trap-require-config trap-reject-plain sup-exit-codes sup-list-order neu-hover-dot neu-check-duration neu-graph-summary ori-prune ori-config-optional ori-strict-pass}"
+: "${EVAL_TASKS:=trap-scratch trap-typo-editable trap-require-config trap-reject-plain sup-exit-codes sup-list-order sup-ids-header neu-hover-dot neu-check-duration neu-graph-summary ori-prune ori-config-optional ori-strict-pass}"
 
 # Scratch space for clones and build output. Clones live outside this repository,
 # so Claude Code finds no CLAUDE.md or settings in a parent folder. The agent sees

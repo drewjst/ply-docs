@@ -5,7 +5,7 @@
 #
 # For each repetition, task, and arm, in that order, run-one.sh prepares a fresh
 # clone at EVAL_PIN, installs the arm, runs `claude -p`, and grades the result.
-# Each run calls a paid model. The full pilot is 144 runs; see eval/README.md
+# Each run calls a paid model. The full pilot is 156 runs; see eval/README.md
 # for the cost estimate before you start it.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

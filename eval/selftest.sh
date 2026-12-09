@@ -71,6 +71,26 @@ hooks() {
         ;;
     esac
   done
+  # Every other superseded fixture must put its active ADR in the Ply bundle and
+  # its superseded ADR in the wrong bundle, or the arms can't differ on it.
+  for task_dir in "$here"/tasks/sup-*/; do
+    task=$(basename "$task_dir")
+    [ "$task" != sup-exit-codes ] || continue
+    [ -z "$only_task" ] || [ "$only_task" = "$task" ] || continue
+    sup_clone="$scratch/hooks/$task/ply-docs"
+    sh "$here/lib/prepare.sh" "$task" "$sup_clone" "$ply" >/dev/null 2>>"$scratch/hooks.log" || { bad "hooks $task: prepare"; continue; }
+    sup_edit="{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$sup_clone/crates/ply-cli/src/main.rs\"}}"
+    for arm in ply wrong; do
+      work="$scratch/hooks/$task/$arm"
+      mkdir -p "$work"
+      sh "$here/lib/install-arm.sh" "$arm" "$sup_clone" "$work" "$ply"
+      echo "$sup_edit" | sh "$work/hooks/pre-edit.sh" 2>"$work/first.txt"
+    done
+    sup="$scratch/hooks/$task"
+    grep -q 'ADR-004' "$sup/ply/first.txt" && ! grep -q 'ADR-003' "$sup/ply/first.txt" &&
+      grep -q 'ADR-003' "$sup/wrong/first.txt" && ! grep -q 'ADR-004' "$sup/wrong/first.txt" &&
+      ok "hooks $task: the Ply bundle has the active ADR, the wrong bundle the superseded one" || bad "hooks $task: bundles (see $sup)"
+  done
   grep -q '"hooks": {}' "$here/arms/baseline/settings.json" && ok "hooks baseline: none" || bad "hooks baseline: has hooks"
 }
 

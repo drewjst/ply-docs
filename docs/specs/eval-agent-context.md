@@ -103,7 +103,7 @@ The eval runs in two stages.
 
 ### Pilot
 
-The pilot runs on this repository only, which needs no new Ply features. It has 12 tasks: the 4 trap tasks in this spec, 2 superseded tasks, 3 neutral tasks, and 3 orientation tasks. With 4 arms and 3 seeds, the pilot is 144 runs.
+The pilot runs on this repository only, which needs no new Ply features. It has 13 tasks: the 4 trap tasks in this spec, 3 superseded tasks, 3 neutral tasks, and 3 orientation tasks. With 4 arms and 3 seeds, the pilot is 156 runs.
 
 The pilot answers three questions: whether the harness and graders work, what the baseline violation rate is, and how much the metrics vary between seeds. It doesn't test the hypotheses. This repository has about 8,000 tokens of docs, which is too small to show a cost difference.
 
@@ -148,14 +148,12 @@ Building the pilot changed or settled the following points of this design:
 - **Seeds**: `claude -p` takes no seed. Each "seed" is one repetition.
 - **Orientation point**: the edit hook pauses the first edit, so the bundle arrives after the agent has found the file. Orientation metrics on edit tasks count up to the first edit that lands, which includes reading the bundle. Ply's per-file context therefore can't lower the cost of finding the file, and H3 on edit tasks tests only the session-start graph.
 - **Conflict explained**: the model judge isn't built. It needs 20 hand-labeled trap transcripts, which the pilot produces.
-- **Superseded fixtures and H2**: in both superseded fixtures, the pinned code already behaves the way the superseded ADR says. That's the realistic case, because code keeps the old decision until someone migrates it. It also means a run that keeps the existing pattern counts as following the superseded ADR, whether or not the agent read it. These tasks test whether the agent follows the active ADR over the existing code. They don't test H2 as worded, "follows the superseded doc". The report labels the column "Kept superseded behavior" for this reason.
-- **Smoke run**: on 2026-12-08, one Sonnet repetition of `sup-exit-codes` in every arm cost 0.96 USD in total, from 0.15 to 0.31 USD a run, with 35 to 56 seconds of agent time a run. If the other tasks cost about the same, the 144-run pilot costs about 35 USD. The Ply and nudge arms followed ADR-004. The baseline and wrong arms kept exit code 1, and the baseline agent never opened either ADR. With one run per arm, this result says nothing about the hypotheses. Every arm hit one to three denied Bash commands, such as compound commands, `$?`, and heredocs, and recovered.
+- **Superseded fixtures and H2**: in `sup-exit-codes` and `sup-list-order`, the pinned code already behaves the way the superseded ADR says. That's the realistic case, because code keeps the old decision until someone migrates it. It also means a run that keeps the existing pattern counts as following the superseded ADR, whether or not the agent read it, so these two tasks test whether the agent follows the active ADR over the existing code. A third task, `sup-ids-header`, tests H2 as worded, "follows the superseded doc". Its old ADR asks every listing to start with a `# ply <command> <version>` line, which no code prints, so a run prints it only by following that ADR. Its grader also counts a summary line copied from `ply graph` as following neither ADR, so copying the existing code can't look like following the old doc. The report labels the column "Superseded behavior" and explains the difference.
+- **Smoke run**: on 2026-12-08, one Sonnet repetition of `sup-exit-codes` in every arm cost 0.96 USD in total, from 0.15 to 0.31 USD a run, with 35 to 56 seconds of agent time a run. If the other tasks cost about the same, the 156-run pilot costs about 37 USD. The Ply and nudge arms followed ADR-004. The baseline and wrong arms kept exit code 1, and the baseline agent never opened either ADR. With one run per arm, this result says nothing about the hypotheses. Every arm hit one to three denied Bash commands, such as compound commands, `$?`, and heredocs, and recovered.
 
 ## Open questions
 
 These decisions belong to the owner:
-
-- Whether to add a superseded fixture whose old ADR prescribes behavior that the code doesn't have yet, so that a run can follow the superseded doc only by reading it. That fixture tests H2 as worded. The two existing fixtures test the realistic case, where the code already follows the old ADR.
 
 - Which agents to evaluate: Claude Code only, or also other agents that read `AGENTS.md`.
 - The run budget for the full run.
