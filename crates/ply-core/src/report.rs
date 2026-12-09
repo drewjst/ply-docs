@@ -191,34 +191,31 @@ fn plural(n: usize, singular: &str, plural: &str) -> String {
     }
 }
 
+fn format_anchor_label(anchor: &str) -> String {
+    if let Some(rest) = anchor.strip_prefix("sym:") {
+        format!("code `{rest}`")
+    } else if let Some(rest) = anchor.strip_prefix("test:") {
+        format!("test `{rest}`")
+    } else if let Some(rest) = anchor.strip_prefix("file:") {
+        format!("file `{rest}`")
+    } else {
+        format!("`{anchor}`")
+    }
+}
+
 /// Renders a [`PrReport`] as a single Markdown pull request comment body.
 ///
 /// When nothing was touched, the output is a single line. Otherwise, the first
-/// line gives the counts and is followed by up to three sections in order:
-/// `Unacknowledged`, `Acknowledged in this change`, and `Binding docs added or removed`.
+/// line summarizes the status in plain language and is followed by up to three
+/// sections in order: `Needs attention before merge`, `Marked as reviewed in
+/// this PR`, and `Required rules added or removed`.
 pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
     if report.is_clean() {
         return format!(
-            "Ply (`{}`): no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments).",
+            "Ply (`{}`): No linked rules or docs were affected by this PR.",
             report.base
         );
     }
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "Ply (`{}`): **{} unacknowledged**, **{}** ({} drift), **{} binding added**, **{} binding removed**.",
-        report.base,
-        report.counts.unacknowledged,
-        plural(
-            report.counts.acknowledgments,
-            "acknowledgment",
-            "acknowledgments"
-        ),
-        report.counts.drift_acknowledged,
-        report.counts.binding_added,
-        report.counts.binding_removed,
-    );
 
     let removed_bindings: BTreeSet<&str> = report
         .binding_removed
@@ -226,23 +223,147 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
         .chain(report.acknowledged.binding_removed.iter())
         .map(String::as_str)
         .collect();
-    let binding_tag = |doc: &str| {
-        if kg.docs.get(doc).is_some_and(Document::is_binding) || removed_bindings.contains(doc) {
-            " `[binding]`"
-        } else {
-            ""
-        }
+    let is_binding_doc = |doc: &str| {
+        kg.docs.get(doc).is_some_and(Document::is_binding) || removed_bindings.contains(doc)
     };
 
+    let unack_total = report.counts.unacknowledged;
+    let unack_binding = report
+        .unacknowledged
+        .iter()
+        .filter(|i| i.is_binding)
+        .count();
+
+    let mut ack_binding = report.acknowledged.binding_added.len()
+        + report.acknowledged.binding_removed.len()
+        + report.acknowledged.intent_changed.len();
+    let mut ack_reference = 0usize;
+    for r in &report.acknowledged.reacked {
+        if is_binding_doc(&r.doc) {
+            ack_binding += 1;
+        } else {
+            ack_reference += 1;
+        }
+    }
+    for (doc, _) in report
+        .acknowledged
+        .files_reacked
+        .iter()
+        .chain(report.acknowledged.anchors_added.iter())
+        .chain(report.acknowledged.anchors_removed.iter())
+    {
+        if is_binding_doc(doc) {
+            ack_binding += 1;
+        } else {
+            ack_reference += 1;
+        }
+    }
+
+    let mut parts = Vec::new();
+    if report.counts.acknowledgments > 0 {
+        let mut breakdown = Vec::new();
+        if ack_binding > 0 {
+            breakdown.push(plural(ack_binding, "required rule", "required rules"));
+        }
+        if ack_reference > 0 {
+            breakdown.push(plural(ack_reference, "reference doc", "reference docs"));
+        }
+        let detail = if breakdown.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", breakdown.join(", "))
+        };
+        let label = if unack_total == 0 {
+            plural(
+                report.counts.acknowledgments,
+                "doc link updated",
+                "doc links updated",
+            )
+        } else {
+            plural(
+                report.counts.acknowledgments,
+                "doc link signed off",
+                "doc links signed off",
+            )
+        };
+        parts.push(format!("**{label}**{detail}"));
+    }
+    if report.counts.binding_added > 0 {
+        parts.push(format!(
+            "**{}**",
+            plural(
+                report.counts.binding_added,
+                "required rule added",
+                "required rules added"
+            )
+        ));
+    }
+    if report.counts.binding_removed > 0 {
+        parts.push(format!(
+            "**{}**",
+            plural(
+                report.counts.binding_removed,
+                "required rule removed",
+                "required rules removed"
+            )
+        ));
+    }
+
+    let mut out = String::new();
+    if unack_total == 0 {
+        if parts.is_empty() {
+            let _ = writeln!(
+                out,
+                "Ply (`{}`): All linked code changes are signed off (**0 unresolved**).",
+                report.base
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Ply (`{}`): All linked code changes are signed off (**0 unresolved** · {}).",
+                report.base,
+                parts.join(" · ")
+            );
+        }
+    } else {
+        let head = plural(
+            unack_total,
+            "doc check needs attention",
+            "doc checks need attention",
+        );
+        let rule_note = match unack_binding {
+            0 => String::new(),
+            1 => " (1 on a required rule)".to_string(),
+            n => format!(" ({n} on required rules)"),
+        };
+        if parts.is_empty() {
+            let _ = writeln!(out, "Ply (`{}`): **{head}**{rule_note}.", report.base);
+        } else {
+            let _ = writeln!(
+                out,
+                "Ply (`{}`): **{head}**{rule_note} · {}.",
+                report.base,
+                parts.join(" · ")
+            );
+        }
+    }
+
     if !report.unacknowledged.is_empty() {
-        out.push_str("\n### Unacknowledged\n\n");
+        out.push_str("\n### Needs attention before merge\n\n");
+        out.push_str(
+            "> Code or linked docs changed without updating `.ply/anchors.lock`. Confirm the docs still match the code, then run `ply ack`.\n\n",
+        );
         for item in &report.unacknowledged {
             let sev = match item.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-                Severity::Note => "note",
+                Severity::Error => "Error",
+                Severity::Warning => "Warning",
+                Severity::Note => "Note",
             };
-            let tag = if item.is_binding { " `[binding]`" } else { "" };
+            let tag = if item.is_binding {
+                "**[Required rule]** "
+            } else {
+                ""
+            };
             let loc = if item.line > 0 {
                 format!("`{}:{}`", item.path, item.line)
             } else {
@@ -251,19 +372,14 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
             let _ = match (&item.doc, &item.anchor) {
                 (Some(doc), Some(anchor)) => writeln!(
                     out,
-                    "- **{sev}** `{}`: `{doc}` <-> `{anchor}`{tag} ({loc}) — {}",
-                    item.code, item.message
+                    "- {tag}`{doc}` — {} ({loc}, {sev}): {}",
+                    format_anchor_label(anchor),
+                    item.message
                 ),
-                (Some(doc), None) => writeln!(
-                    out,
-                    "- **{sev}** `{}`: `{doc}`{tag} ({loc}) — {}",
-                    item.code, item.message
-                ),
-                _ => writeln!(
-                    out,
-                    "- **{sev}** `{}` ({loc}) — {}",
-                    item.code, item.message
-                ),
+                (Some(doc), None) => {
+                    writeln!(out, "- {tag}`{doc}` ({loc}, {sev}): {}", item.message)
+                }
+                _ => writeln!(out, "- **{sev}** ({loc}): {}", item.message),
             };
         }
     }
@@ -277,70 +393,144 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
         || !report.acknowledged.binding_removed.is_empty();
 
     if has_ack_section {
-        out.push_str("\n### Acknowledged in this change\n\n");
+        out.push_str("\n### Marked as reviewed in this PR\n\n");
+        out.push_str(
+            "> The PR author updated `.ply/anchors.lock` to sign off on these doc links. Reviewers: confirm the docs still match the code.\n\n",
+        );
+        let mut binding_lines = Vec::new();
+        let mut reference_lines = Vec::new();
+
         for doc in &report.acknowledged.binding_added {
-            let _ = writeln!(out, "- **binding doc added**: `{doc}` `[binding]`");
+            binding_lines.push(format!(
+                "- **[Required rule]** `{doc}` — added to required rules"
+            ));
         }
         for doc in &report.acknowledged.binding_removed {
-            let _ = writeln!(
-                out,
-                "- **binding doc removed or downgraded**: `{doc}` `[binding]`"
-            );
+            binding_lines.push(format!(
+                "- **[Required rule]** `{doc}` — removed or downgraded from required rules"
+            ));
         }
         for doc in &report.acknowledged.intent_changed {
-            let _ = writeln!(out, "- **binding doc edited**: `{doc}` `[binding]`");
+            binding_lines.push(format!("- **[Required rule]** `{doc}` — rule text edited"));
         }
         for r in &report.acknowledged.reacked {
             let summary = match (r.signature_changed, r.body_changed, &r.retargeted_from) {
                 (true, true, Some(prev)) => {
-                    format!("signature and body changed, moved from `{prev}`")
+                    format!("function signature and code changed, moved from `{prev}`")
                 }
-                (true, true, None) => "signature and body changed".to_string(),
-                (true, false, Some(prev)) => format!("signature changed, moved from `{prev}`"),
-                (true, false, None) => "signature changed".to_string(),
-                (false, true, Some(prev)) => format!("body changed, moved from `{prev}`"),
-                (false, true, None) => "body changed".to_string(),
-                (false, false, Some(prev)) => format!("moved from `{prev}`, code identical"),
-                (false, false, None) => "moved, code identical".to_string(),
+                (true, true, None) => "function signature and code changed".to_string(),
+                (true, false, Some(prev)) => {
+                    format!("function signature changed, moved from `{prev}`")
+                }
+                (true, false, None) => "function signature changed".to_string(),
+                (false, true, Some(prev)) => {
+                    format!("code inside function changed, moved from `{prev}`")
+                }
+                (false, true, None) => "code inside function changed".to_string(),
+                (false, false, Some(prev)) => format!("moved from `{prev}`, code unchanged"),
+                (false, false, None) => "moved to another file, code unchanged".to_string(),
             };
-            let _ = writeln!(
-                out,
-                "- **drift acknowledged**: `{}` <-> `{}` ({summary}){}",
+            let is_binding = is_binding_doc(&r.doc);
+            let tag = if is_binding {
+                "**[Required rule]** "
+            } else {
+                ""
+            };
+            let line = format!(
+                "- {tag}`{}` — {}: {summary}",
                 r.doc,
-                r.anchor,
-                binding_tag(&r.doc)
+                format_anchor_label(&r.anchor)
             );
+            if is_binding {
+                binding_lines.push(line);
+            } else {
+                reference_lines.push(line);
+            }
         }
         for (doc, anchor) in &report.acknowledged.files_reacked {
-            let _ = writeln!(
-                out,
-                "- **drift acknowledged**: `{doc}` <-> `{anchor}` (file content changed){}",
-                binding_tag(doc)
+            let is_binding = is_binding_doc(doc);
+            let tag = if is_binding {
+                "**[Required rule]** "
+            } else {
+                ""
+            };
+            let line = format!(
+                "- {tag}`{doc}` — {}: linked file edited",
+                format_anchor_label(anchor)
             );
+            if is_binding {
+                binding_lines.push(line);
+            } else {
+                reference_lines.push(line);
+            }
         }
         for (doc, anchor) in &report.acknowledged.anchors_added {
-            let _ = writeln!(
-                out,
-                "- **anchor added**: `{doc}` <-> `{anchor}`{}",
-                binding_tag(doc)
+            let is_binding = is_binding_doc(doc);
+            let tag = if is_binding {
+                "**[Required rule]** "
+            } else {
+                ""
+            };
+            let line = format!(
+                "- {tag}`{doc}` — {}: link added",
+                format_anchor_label(anchor)
             );
+            if is_binding {
+                binding_lines.push(line);
+            } else {
+                reference_lines.push(line);
+            }
         }
         for (doc, anchor) in &report.acknowledged.anchors_removed {
-            let _ = writeln!(
-                out,
-                "- **anchor removed**: `{doc}` <-> `{anchor}`{}",
-                binding_tag(doc)
+            let is_binding = is_binding_doc(doc);
+            let tag = if is_binding {
+                "**[Required rule]** "
+            } else {
+                ""
+            };
+            let line = format!(
+                "- {tag}`{doc}` — {}: link removed",
+                format_anchor_label(anchor)
             );
+            if is_binding {
+                binding_lines.push(line);
+            } else {
+                reference_lines.push(line);
+            }
+        }
+
+        for line in &binding_lines {
+            let _ = writeln!(out, "{line}");
+        }
+        if !reference_lines.is_empty() {
+            if reference_lines.len() > 5 {
+                if !binding_lines.is_empty() {
+                    out.push('\n');
+                }
+                let _ = writeln!(
+                    out,
+                    "<details>\n<summary>Reference docs updated ({})</summary>\n",
+                    reference_lines.len()
+                );
+                for line in &reference_lines {
+                    let _ = writeln!(out, "{line}");
+                }
+                out.push_str("</details>\n");
+            } else {
+                for line in &reference_lines {
+                    let _ = writeln!(out, "{line}");
+                }
+            }
         }
     }
 
     if !report.binding_added.is_empty() || !report.binding_removed.is_empty() {
-        out.push_str("\n### Binding docs added or removed\n\n");
+        out.push_str("\n### Required rules added or removed\n\n");
         for doc in &report.binding_added {
-            let _ = writeln!(out, "- **added**: `{doc}`");
+            let _ = writeln!(out, "- **Added**: `{doc}`");
         }
         for doc in &report.binding_removed {
-            let _ = writeln!(out, "- **removed or downgraded**: `{doc}`");
+            let _ = writeln!(out, "- **Removed or downgraded**: `{doc}`");
         }
     }
 
@@ -664,7 +854,7 @@ mod tests {
             1,
             "clean report must be one line:\n{md}"
         );
-        assert!(md.contains("no binding docs or anchored symbols were touched"));
+        assert!(md.contains("No linked rules or docs were affected by this PR"));
     }
 
     #[test]
@@ -721,12 +911,18 @@ mod tests {
 
         let md = render_pr_markdown(&report, &kg);
         let first_line = md.lines().next().unwrap();
-        assert!(first_line.contains("1 unacknowledged"), "{first_line}");
-        assert!(first_line.contains("1 acknowledgment"), "{first_line}");
+        assert!(
+            first_line.contains("1 doc check needs attention"),
+            "{first_line}"
+        );
+        assert!(
+            first_line.contains("**1 doc link signed off** (1 required rule)"),
+            "{first_line}"
+        );
 
-        let pos_unack = md.find("### Unacknowledged").unwrap();
-        let pos_ack = md.find("### Acknowledged in this change").unwrap();
-        let pos_bind = md.find("### Binding docs added or removed").unwrap();
+        let pos_unack = md.find("### Needs attention before merge").unwrap();
+        let pos_ack = md.find("### Marked as reviewed in this PR").unwrap();
+        let pos_bind = md.find("### Required rules added or removed").unwrap();
         assert!(pos_unack < pos_ack && pos_ack < pos_bind);
     }
 
@@ -810,9 +1006,9 @@ mod tests {
         );
         assert!(report.unacknowledged[0].is_binding);
         let md = render_pr_markdown(&report, &kg);
-        assert!(md.contains("`inv/charge` `[binding]`"), "{md}");
+        assert!(md.contains("**[Required rule]** `inv/charge`"), "{md}");
         assert!(
-            md.contains("`inv/charge` <-> `sym:charge` `[binding]`"),
+            md.contains("**[Required rule]** `inv/charge` — code `charge`: link removed"),
             "{md}"
         );
     }
@@ -849,13 +1045,15 @@ mod tests {
         );
         assert_eq!(report.counts.acknowledgments, 2);
         let md = render_pr_markdown(&report, &kg);
-        assert!(md.contains("### Acknowledged in this change"), "{md}");
+        assert!(md.contains("### Marked as reviewed in this PR"), "{md}");
         assert!(
-            md.contains("- **binding doc added**: `inv/new` `[binding]`"),
+            md.contains("- **[Required rule]** `inv/new` — added to required rules"),
             "{md}"
         );
         assert!(
-            md.contains("- **binding doc removed or downgraded**: `inv/old` `[binding]`"),
+            md.contains(
+                "- **[Required rule]** `inv/old` — removed or downgraded from required rules"
+            ),
             "{md}"
         );
     }
@@ -883,7 +1081,64 @@ mod tests {
         );
         let md = render_pr_markdown(&report, &kg);
         assert!(
-            md.contains("(body changed, moved from `old::charge`)"),
+            md.contains(
+                "`spec/a` — code `charge`: code inside function changed, moved from `old::charge`"
+            ),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn reference_doc_acknowledgments_collapse_when_more_than_five() {
+        let inv = parse_document_str(
+            Path::new("docs/invariants/rule.md"),
+            "---\nid: inv/rule\nkind: invariant\nauthority: binding\n---\n\n# Rule\n",
+        )
+        .unwrap();
+        let kg = KnowledgeGraph::from_documents(vec![inv]).unwrap();
+
+        let mut reacked = vec![Reack {
+            doc: "inv/rule".into(),
+            anchor: "sym:charge".into(),
+            signature_changed: false,
+            body_changed: true,
+            retargeted_from: None,
+        }];
+        for i in 1..=6 {
+            reacked.push(Reack {
+                doc: format!("spec/doc-{i}"),
+                anchor: format!("sym:fn_{i}"),
+                signature_changed: false,
+                body_changed: true,
+                retargeted_from: None,
+            });
+        }
+        let lock_diff = LockDiff {
+            reacked,
+            ..LockDiff::default()
+        };
+        let report = build_pr_report(
+            "origin/main",
+            &kg,
+            &Report {
+                binding_docs: [("inv/rule".to_string(), crate::Evidence::Anchored)]
+                    .into_iter()
+                    .collect(),
+                ..Report::default()
+            },
+            lock_diff,
+            &["inv/rule".to_string()].into_iter().collect(),
+            Vec::new(),
+        );
+        let md = render_pr_markdown(&report, &kg);
+        let first_line = md.lines().next().unwrap();
+        assert!(
+            first_line.contains("All linked code changes are signed off (**0 unresolved** · **7 doc links updated** (1 required rule, 6 reference docs))"),
+            "{first_line}"
+        );
+        assert!(md.contains("**[Required rule]** `inv/rule`"), "{md}");
+        assert!(
+            md.contains("<summary>Reference docs updated (6)</summary>"),
             "{md}"
         );
     }
