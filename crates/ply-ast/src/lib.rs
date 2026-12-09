@@ -30,6 +30,30 @@ pub use lang::{supported_languages, Language};
 /// extensions are counted and reported instead of being skipped silently.
 const UNSUPPORTED_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "java", "proto"];
 
+/// Directory names skipped during repository symbol indexing.
+pub const SKIPPED_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    "vendor",
+    "dist",
+    "build",
+    ".next",
+    ".turbo",
+];
+
+/// Returns `true` when `name` is a directory skipped during repository walks.
+pub fn is_skipped_dir_name(name: &str) -> bool {
+    SKIPPED_DIRS.contains(&name)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolRecord {
     /// Fully qualified name, for example `ply_core::graph::KnowledgeGraph::compile_context`.
@@ -74,6 +98,8 @@ pub struct SymbolIndex {
     unsupported: BTreeMap<String, usize>,
     /// Indexed files that the grammar could not parse cleanly, in index order.
     syntax_errors: Vec<PathBuf>,
+    /// Source files that could not be read (e.g. non-UTF-8 or permission error).
+    unreadable: Vec<(PathBuf, String)>,
 }
 
 impl SymbolIndex {
@@ -82,6 +108,7 @@ impl SymbolIndex {
         let mut index = Self::default();
         let mut manifests = lang::Manifests::new(repo_root);
         let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut parsers: HashMap<(&'static str, String), Parser> = HashMap::new();
 
         for root in code_roots {
             let abs = repo_root.join(root);
@@ -92,8 +119,9 @@ impl SymbolIndex {
                 .sort_by_file_name()
                 .into_iter()
                 .filter_entry(|e| {
-                    let name = e.file_name().to_string_lossy();
-                    name != "target" && name != "node_modules" && name != ".git"
+                    e.depth() == 0
+                        || !e.file_type().is_dir()
+                        || !is_skipped_dir_name(&e.file_name().to_string_lossy())
                 })
                 .filter_map(Result::ok)
             {
@@ -108,11 +136,16 @@ impl SymbolIndex {
                     }
                     continue;
                 };
-                let raw = fs::read_to_string(path)
-                    .with_context(|| format!("failed to read source file {}", path.display()))?;
                 let rel = path.strip_prefix(repo_root).unwrap_or(path).to_path_buf();
+                let raw = match fs::read_to_string(path) {
+                    Ok(raw) => raw,
+                    Err(err) => {
+                        index.unreadable.push((rel, err.to_string()));
+                        continue;
+                    }
+                };
                 let scope = language.module_scope(&rel, Some(&mut manifests));
-                index.add_source(language, &rel, scope, &raw)?;
+                index.add_source(language, &rel, scope, &raw, &mut parsers)?;
             }
         }
 
@@ -129,13 +162,14 @@ impl SymbolIndex {
     /// Returns an error for a path whose extension no adapter owns.
     pub fn from_sources(sources: &[(&str, &str)]) -> Result<Self> {
         let mut index = Self::default();
+        let mut parsers: HashMap<(&'static str, String), Parser> = HashMap::new();
         for (path, src) in sources {
             let rel = PathBuf::from(path);
             let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
             let language = lang::for_extension(ext)
                 .with_context(|| format!("no language adapter for {path}"))?;
             let scope = language.module_scope(&rel, None);
-            index.add_source(language, &rel, scope, src)?;
+            index.add_source(language, &rel, scope, src, &mut parsers)?;
         }
         index.finish();
         Ok(index)
@@ -150,11 +184,12 @@ impl SymbolIndex {
     pub fn index_single_source(repo_root: &Path, rel: &Path, src: &str) -> Result<Self> {
         let mut index = Self::default();
         let mut manifests = lang::Manifests::new(repo_root);
+        let mut parsers: HashMap<(&'static str, String), Parser> = HashMap::new();
         let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
         let language = lang::for_extension(ext)
             .with_context(|| format!("no language adapter for {}", rel.display()))?;
         let scope = language.module_scope(rel, Some(&mut manifests));
-        index.add_source(language, rel, scope, src)?;
+        index.add_source(language, rel, scope, src, &mut parsers)?;
         index.finish();
         Ok(index)
     }
@@ -165,12 +200,20 @@ impl SymbolIndex {
         rel: &Path,
         mut scope: Vec<String>,
         src: &str,
+        parsers: &mut HashMap<(&'static str, String), Parser>,
     ) -> Result<()> {
         let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let mut parser = Parser::new();
-        parser
-            .set_language(&language.grammar(ext))
-            .with_context(|| format!("failed to load the {} grammar", language.name()))?;
+        let key = (language.name(), ext.to_string());
+        let parser = match parsers.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let mut parser = Parser::new();
+                parser
+                    .set_language(&language.grammar(ext))
+                    .with_context(|| format!("failed to load the {} grammar", language.name()))?;
+                entry.insert(parser)
+            }
+        };
         let tree = parser
             .parse(src, None)
             .with_context(|| format!("failed to parse {}", rel.display()))?;
@@ -219,21 +262,40 @@ impl SymbolIndex {
         target: &str,
         keep: impl Fn(&SymbolRecord) -> bool,
     ) -> Resolution<'_> {
-        let mut parts: Vec<&str> = target.split("::").map(str::trim).collect();
+        let parts: Vec<&str> = target.split("::").map(str::trim).collect();
         if parts.iter().any(|p| p.is_empty()) {
             return Resolution::Missing;
         }
-        let file_filter = if parts.len() > 1 && (parts[0].contains('/') || parts[0].contains('.')) {
-            Some(parts.remove(0).replace('\\', "/"))
+
+        let matches = if parts.len() > 1 && (parts[0].contains('/') || parts[0].contains('.')) {
+            let file_filter = parts[0].replace('\\', "/");
+            let filtered = self.match_segments(&parts[1..], Some(&file_filter), &keep);
+            if filtered.is_empty() {
+                self.match_segments(&parts, None, &keep)
+            } else {
+                filtered
+            }
         } else {
-            None
-        };
-        let Some(last) = parts.last() else {
-            return Resolution::Missing;
+            self.match_segments(&parts, None, &keep)
         };
 
-        let matches: Vec<&SymbolRecord> = self
-            .by_short_name
+        match matches.len() {
+            0 => Resolution::Missing,
+            1 => Resolution::Unique(matches[0]),
+            _ => Resolution::Ambiguous(matches),
+        }
+    }
+
+    fn match_segments(
+        &self,
+        parts: &[&str],
+        file_filter: Option<&str>,
+        keep: &impl Fn(&SymbolRecord) -> bool,
+    ) -> Vec<&SymbolRecord> {
+        let Some(last) = parts.last() else {
+            return Vec::new();
+        };
+        self.by_short_name
             .get(*last)
             .into_iter()
             .flatten()
@@ -242,21 +304,31 @@ impl SymbolIndex {
                 s.segments.len() >= parts.len()
                     && s.segments[s.segments.len() - parts.len()..]
                         .iter()
-                        .zip(&parts)
+                        .zip(parts)
                         .all(|(a, b)| a == b)
             })
-            .filter(|s| match &file_filter {
+            .filter(|s| match file_filter {
                 Some(f) => path_matches(&s.file, f),
                 None => true,
             })
             .filter(|s| keep(s))
-            .collect();
+            .collect()
+    }
 
-        match matches.len() {
-            0 => Resolution::Missing,
-            1 => Resolution::Unique(matches[0]),
-            _ => Resolution::Ambiguous(matches),
-        }
+    /// Returns the innermost symbol in `file` whose line range encloses `line`.
+    pub fn symbol_at(&self, file: &Path, line: usize) -> Option<&SymbolRecord> {
+        let target = normalize_rel_path(file);
+        self.symbols
+            .iter()
+            .filter(|s| {
+                s.start_line <= line && line <= s.end_line && normalize_rel_path(&s.file) == target
+            })
+            .min_by_key(|s| {
+                (
+                    s.end_line.saturating_sub(s.start_line),
+                    std::cmp::Reverse(s.segments.len()),
+                )
+            })
     }
 
     /// Returns every symbol declared in the given repo-relative files or directories.
@@ -304,14 +376,37 @@ impl SymbolIndex {
     pub fn files_with_syntax_errors(&self) -> &[PathBuf] {
         &self.syntax_errors
     }
+
+    /// Source files that could not be read during [`Self::build_from_repo`],
+    /// paired with the error message.
+    pub fn unreadable_files(&self) -> &[(PathBuf, String)] {
+        &self.unreadable
+    }
+}
+
+fn normalize_rel_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
 }
 
 /// True when `file` is `query`, or when `query` is a directory that contains `file`.
 /// Both paths are repo-relative. A leading `./` on the query is ignored.
 pub fn path_matches(file: &Path, query: &str) -> bool {
     let file = file.to_string_lossy().replace('\\', "/");
-    let query = query.replace('\\', "/");
-    let query = query.trim_start_matches("./").trim_end_matches('/');
+    let normalized = query.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut query = trimmed;
+    while let Some(rest) = query.strip_prefix("./") {
+        query = rest;
+    }
+    if query == "." {
+        return true;
+    }
     if query.is_empty() {
         return false;
     }
@@ -645,5 +740,119 @@ mod tests {
         ));
         assert!(!path_matches(Path::new("crates/a/src/lib.rs"), "lib.rs"));
         assert!(!path_matches(Path::new("crates/ab/src/lib.rs"), "crates/a"));
+    }
+
+    struct TempRepo(PathBuf);
+
+    impl TempRepo {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("ply_ast_test_{name}_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, rel: &str, bytes: &[u8]) {
+            let path = self.0.join(rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, bytes).unwrap();
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn build_from_repo_skips_venv_and_vendor_dirs() {
+        let repo = TempRepo::new("skips_dirs");
+        repo.write("src/main.py", b"def live():\n    return 1\n");
+        repo.write(".venv/lib/site.py", b"def vendored_venv():\n    return 2\n");
+        repo.write("vendor/pkg/mod.go", b"package pkg\nfunc VendoredGo() {}\n");
+        repo.write("dist/bundle.ts", b"export function bundled() {}\n");
+
+        let idx = SymbolIndex::build_from_repo(&repo.0, &[".".to_string()]).unwrap();
+        let fqns: Vec<&str> = idx.symbols().iter().map(|s| s.fqn.as_str()).collect();
+        assert_eq!(fqns, vec!["src::main::live"]);
+    }
+
+    #[test]
+    fn build_from_repo_records_non_utf8_files_without_aborting() {
+        let repo = TempRepo::new("non_utf8");
+        repo.write("src/ok.rs", b"pub fn fine() {}\n");
+        repo.write("src/bad.rs", &[0xff, 0xfe, 0x00, 0x80]);
+
+        let idx = SymbolIndex::build_from_repo(&repo.0, &["src".to_string()]).unwrap();
+        assert_eq!(unique(&idx, "fine").fqn, "ok::fine");
+        assert_eq!(idx.unreadable_files().len(), 1);
+        assert_eq!(idx.unreadable_files()[0].0, PathBuf::from("src/bad.rs"));
+        assert!(!idx.unreadable_files()[0].1.is_empty());
+    }
+
+    #[test]
+    fn resolve_handles_dotted_and_slash_module_segments_as_fallback() {
+        let idx = SymbolIndex::from_sources(&[
+            (
+                "src/billing.ts",
+                r#"declare module "./styles.css" {
+  export const classes: Record<string, string>;
+}
+"#,
+            ),
+            (
+                "src/a.rs",
+                "pub struct Config; impl Config { pub fn load() {} }",
+            ),
+            (
+                "src/b.rs",
+                "pub struct Config; impl Config { pub fn load() {} }",
+            ),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            unique(&idx, "./styles.css::classes").fqn,
+            "src::billing::./styles.css::classes"
+        );
+        assert_eq!(
+            unique(&idx, "src/b.rs::Config::load").fqn,
+            "b::Config::load"
+        );
+    }
+
+    #[test]
+    fn symbol_at_returns_innermost_enclosing_symbol() {
+        let idx = SymbolIndex::from_sources(&[(
+            "src/mod.ts",
+            r#"export class Service {
+  handle(): number {
+    return 42;
+  }
+}
+"#,
+        )])
+        .unwrap();
+
+        let method = idx.symbol_at(Path::new("./src/mod.ts"), 3).unwrap();
+        assert_eq!(method.fqn, "src::mod::Service::handle");
+
+        let class_only = idx.symbol_at(Path::new("src/mod.ts"), 1).unwrap();
+        assert_eq!(class_only.fqn, "src::mod::Service");
+
+        assert!(idx.symbol_at(Path::new("src/mod.ts"), 99).is_none());
+        assert!(idx.symbol_at(Path::new("src/other.ts"), 3).is_none());
+    }
+
+    #[test]
+    fn path_matches_accepts_dot_for_repo_root() {
+        assert!(path_matches(Path::new("crates/a/src/lib.rs"), "."));
+        assert!(path_matches(Path::new("crates/a/src/lib.rs"), "./"));
+        assert!(path_matches(Path::new("crates/a/src/lib.rs"), "./."));
+        assert!(!path_matches(Path::new("crates/a/src/lib.rs"), ""));
     }
 }

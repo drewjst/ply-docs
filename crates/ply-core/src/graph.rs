@@ -4,11 +4,22 @@ use std::path::Path;
 use anyhow::{bail, Result};
 use petgraph::graph::{DiGraph, NodeIndex};
 use ply_ast::{path_matches, Resolution, SymbolIndex};
+
+/// Directories skipped when walking documentation roots (keeps `docs/build/` or `docs/vendor/` intact
+/// unless walking from `.`).
+const DOC_SKIPPED_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+];
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::config::PlyConfig;
-use crate::lock::{resolve_anchor, resolved_evidence};
+use crate::lock::{anchor_key, resolve_anchor, resolved_evidence};
 use crate::model::{AnchorKind, Authority, DocKind, Document, Evidence};
 use crate::parser::parse_document;
 
@@ -88,6 +99,11 @@ impl KnowledgeGraph {
             for entry in WalkDir::new(&abs_root)
                 .sort_by_file_name()
                 .into_iter()
+                .filter_entry(|e| {
+                    e.depth() == 0
+                        || !e.file_type().is_dir()
+                        || !DOC_SKIPPED_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
+                })
                 .filter_map(Result::ok)
             {
                 let path = entry.path();
@@ -223,11 +239,23 @@ impl KnowledgeGraph {
             required: bool,
         }
 
+        let mut superseded_by_other: HashSet<&str> = HashSet::new();
+        for other in self.docs.values() {
+            for target_id in &other.supersedes {
+                if let Some(target_doc) = self.docs.get(target_id) {
+                    if target_doc.is_binding() && !other.is_binding() {
+                        continue;
+                    }
+                }
+                superseded_by_other.insert(target_id.as_str());
+            }
+        }
+
         let mut pruned_inactive_docs = 0usize;
         let mut candidates: Vec<Candidate> = Vec::new();
 
         for doc in self.sorted_docs() {
-            if doc.status.is_inactive() || doc.superseded_by.is_some() {
+            if doc.is_inactive() || superseded_by_other.contains(doc.id.as_str()) {
                 pruned_inactive_docs += 1;
                 continue;
             }
@@ -243,11 +271,12 @@ impl KnowledgeGraph {
 
             let mut score = 0u32;
             let mut reasons = Vec::new();
-            let mut seen: HashSet<&str> = HashSet::new();
+            let mut seen: HashSet<String> = HashSet::new();
 
             // Anchors into the target files are the strongest relevance signal.
             for anchor in &doc.anchors {
-                if !seen.insert(anchor.raw.as_str()) {
+                let key = anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone());
+                if !seen.insert(key) {
                     continue;
                 }
                 match anchor.kind {
@@ -548,5 +577,42 @@ mod tests {
             .err()
             .expect("must fail");
         assert!(err.to_string().contains("duplicate doc id `inv/a`"));
+    }
+
+    #[test]
+    fn one_way_supersedes_prunes_non_binding_target_only() {
+        let old_spec = doc("spec/old", "spec", "", "[[sym:Billing::charge]]");
+        let new_adr = doc(
+            "adr/new",
+            "adr",
+            "supersedes:\n  - spec/old\n  - inv/live\n",
+            "[[sym:Billing::charge]]",
+        );
+        let live_inv = doc("inv/live", "invariant", "", "[[sym:Billing::charge]]");
+        let ctx = compile(
+            &[
+                ("docs/specs/old.md", &old_spec),
+                ("docs/adrs/new.md", &new_adr),
+                ("docs/invariants/live.md", &live_inv),
+            ],
+            6000,
+        );
+        // `spec/old` is non-binding, so `adr/new` prunes it; `inv/live` is binding,
+        // so non-binding `adr/new` cannot silently suppress it.
+        assert_eq!(ids(&ctx), vec!["inv/live", "adr/new"]);
+        assert_eq!(ctx.pruned_inactive_docs, 1);
+    }
+
+    #[test]
+    fn canonical_anchor_dedup_prevents_double_scoring_and_duplicate_reasons() {
+        let s = doc(
+            "spec/dup",
+            "spec",
+            "",
+            "First [[sym:Billing::charge]] and second [[sym: Billing::charge ]].",
+        );
+        let ctx = compile(&[("docs/specs/dup.md", &s)], 6000);
+        assert_eq!(ctx.slices.len(), 1);
+        assert_eq!(ctx.slices[0].reason, "anchors `Billing::charge`");
     }
 }

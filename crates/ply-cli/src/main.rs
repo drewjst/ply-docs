@@ -17,8 +17,9 @@ use ply_ast::{Resolution, SymbolIndex};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
 use ply_core::{
     build_lock, build_pr_report, diff_locks, extract_doc_section, load_lock, parse_lock,
-    render_pr_markdown, unified_diff, verify, AnchorKind, DriftEvidence, DriftStatus, Evidence,
-    KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport, Severity, LOCK_PATH,
+    render_pr_markdown, unified_diff, unified_diff_paths, verify, AnchorKind, DriftEvidence,
+    DriftStatus, Evidence, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport,
+    Severity, LOCK_PATH,
 };
 
 #[derive(Parser)]
@@ -104,11 +105,33 @@ fn main() -> ExitCode {
     }
 }
 
+fn discover_repo_root(start: &Path) -> PathBuf {
+    let abs = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    for dir in abs.ancestors() {
+        if dir.join("ply.toml").is_file() {
+            return dir.to_path_buf();
+        }
+    }
+    for dir in abs.ancestors() {
+        if dir.join(LOCK_PATH).is_file() || dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+    }
+    start.to_path_buf()
+}
+
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     let root = match cli.root {
         Some(p) => p,
-        None => env::current_dir().context("failed to determine current directory")?,
+        None => {
+            let cwd = env::current_dir().context("failed to determine current directory")?;
+            if matches!(cli.command, Commands::Init) {
+                cwd
+            } else {
+                discover_repo_root(&cwd)
+            }
+        }
     };
 
     match cli.command {
@@ -171,52 +194,13 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
         eprintln!("{label}[{}]: {}", diag.code, diag.message);
         if diag.line > 0 {
             eprintln!("  --> {}:{}", diag.path, diag.line);
-        } else {
+        } else if !diag.path.is_empty() {
             eprintln!("  --> {}", diag.path);
         }
         if let Some(help) = &diag.help {
             eprintln!("  help: {help}");
         }
         eprintln!();
-    }
-
-    let unsupported = syms.unsupported_files();
-    if !unsupported.is_empty() {
-        let total: usize = unsupported.values().sum();
-        let by_ext: Vec<String> = unsupported
-            .iter()
-            .map(|(ext, n)| format!("{n} .{ext}"))
-            .collect();
-        eprintln!(
-            "note[N_UNINDEXED_SOURCES]: {total} source files are not indexed ({}); this build indexes {}, so `sym` and `test` anchors into those files cannot resolve, and `file` anchors still track them\n",
-            by_ext.join(", "),
-            ply_ast::supported_languages().join(", ")
-        );
-    }
-
-    let syntax_errors = syms.files_with_syntax_errors();
-    if !syntax_errors.is_empty() {
-        let shown: Vec<String> = syntax_errors
-            .iter()
-            .take(5)
-            .map(|p| p.display().to_string())
-            .collect();
-        let more = syntax_errors.len().saturating_sub(shown.len());
-        let more = if more > 0 {
-            format!(", and {more} more")
-        } else {
-            String::new()
-        };
-        let noun = if syntax_errors.len() == 1 {
-            "file contains"
-        } else {
-            "files contain"
-        };
-        eprintln!(
-            "note[N_SYNTAX_ERRORS]: {} indexed {noun} a syntax error ({}{more}); a symbol near an error can be missing or hash differently\n",
-            syntax_errors.len(),
-            shown.join(", ")
-        );
     }
 
     println!(
@@ -319,14 +303,18 @@ fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
         println!("  binding doc added:      {doc}");
     }
     for r in &diff.reacked {
-        let what = match (r.signature_changed, r.body_changed) {
-            (true, true) => "signature and body changed",
-            (true, false) => "signature changed",
-            (false, true) => "body changed",
-            (false, false) => "moved, code identical",
+        let summary = match (r.signature_changed, r.body_changed, &r.retargeted_from) {
+            (true, true, Some(prev)) => format!("signature and body changed, moved from `{prev}`"),
+            (true, true, None) => "signature and body changed".to_string(),
+            (true, false, Some(prev)) => format!("signature changed, moved from `{prev}`"),
+            (true, false, None) => "signature changed".to_string(),
+            (false, true, Some(prev)) => format!("body changed, moved from `{prev}`"),
+            (false, true, None) => "body changed".to_string(),
+            (false, false, Some(prev)) => format!("moved from `{prev}`, code identical"),
+            (false, false, None) => "moved, code identical".to_string(),
         };
         println!(
-            "  drift acknowledged:     {} <-> {} ({what}){}",
+            "  drift acknowledged:     {} <-> {} ({summary}){}",
             r.doc,
             r.anchor,
             tag(&r.doc)
@@ -438,7 +426,16 @@ fn changed_base_paths(root: &Path, commit: &str) -> Vec<String> {
     let Ok(out) = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["diff", "-M", "--name-status", "--relative", commit, "--"])
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "-M",
+            "--name-status",
+            "--relative",
+            commit,
+            "--",
+        ])
         .output()
     else {
         return Vec::new();
@@ -727,7 +724,8 @@ fn compute_anchor_diff(
                     prev_record.map(|p| p.symbol.as_str()),
                     base_file_cache,
                 )? {
-                    return Ok(unified_diff(
+                    return Ok(unified_diff_paths(
+                        &cand,
                         &rel_str,
                         base_start,
                         &base_snippet,
@@ -839,6 +837,15 @@ fn cmd_diff(root: &Path, base: &str, format: DiffFormat) -> Result<ExitCode> {
                     println!("acknowledged since `{base}`:");
                     print_lock_diff(&report.acknowledged, &kg);
                 }
+                if !report.binding_added.is_empty() || !report.binding_removed.is_empty() {
+                    println!("binding docs added or removed:");
+                    for doc in &report.binding_added {
+                        println!("  added:                 {doc}");
+                    }
+                    for doc in &report.binding_removed {
+                        println!("  removed or downgraded: {doc}");
+                    }
+                }
             }
         }
     }
@@ -910,35 +917,42 @@ fn cmd_context(
 }
 
 /// Converts `--for` arguments to repo-relative paths. A path that does not
-/// exist is an error: it would match no symbol, and the bundle would look
-/// complete while missing every doc that governs the intended file.
+/// exist or escapes the repository root is an error: it would match no symbol,
+/// and the bundle would look complete while missing every doc that governs the
+/// intended file.
 fn target_paths(root: &Path, args: &[String]) -> Result<Vec<String>> {
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     args.iter()
         .map(|arg| {
-            let rel = repo_relative(root, arg);
-            if !root.join(&rel).exists() {
+            let p = Path::new(arg);
+            let candidate = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            };
+            if !candidate.exists() {
                 bail!(
                     "`--for {arg}` does not exist under {}; pass an existing file or directory, relative to the repository root",
                     root.display()
                 );
             }
-            Ok(rel)
+            let canon_target = candidate
+                .canonicalize()
+                .with_context(|| format!("failed to resolve `--for {arg}`"))?;
+            let Ok(stripped) = canon_target.strip_prefix(&canon_root) else {
+                bail!(
+                    "`--for {arg}` is outside the repository root {}; pass a path inside the repository",
+                    root.display()
+                );
+            };
+            let rel = stripped.to_string_lossy().replace('\\', "/");
+            if rel.is_empty() {
+                Ok(".".to_string())
+            } else {
+                Ok(rel)
+            }
         })
         .collect()
-}
-
-/// Converts a `--for` argument to a repo-relative path with forward slashes.
-fn repo_relative(root: &Path, arg: &str) -> String {
-    let path = Path::new(arg);
-    let rel = if path.is_absolute() {
-        path.strip_prefix(root).unwrap_or(path)
-    } else {
-        path
-    };
-    rel.to_string_lossy()
-        .replace('\\', "/")
-        .trim_start_matches("./")
-        .to_string()
 }
 
 fn cmd_graph(root: &Path, json_out: bool) -> Result<ExitCode> {
@@ -1263,5 +1277,112 @@ mod tests {
             "code-identical move across files should have no line diff, got: {:?}",
             report.evidence[0].symbol_diff
         );
+    }
+
+    #[test]
+    fn discover_repo_root_walks_up_to_ply_toml() {
+        let base = env::temp_dir().join(format!("ply-cli-discover-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let nested = base.join("crates/sub/deep");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(base.join("ply.toml"), "[project]\nname = \"demo\"\n").unwrap();
+
+        let found = discover_repo_root(&nested);
+        let expected = base.canonicalize().unwrap();
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn target_paths_normalizes_dot_relative_root_and_rejects_outside() {
+        let base = env::temp_dir().join(format!("ply-cli-paths-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let outside = base.join("outside.rs");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/graph.rs"), "").unwrap();
+        fs::write(&outside, "").unwrap();
+
+        let abs_inside = repo
+            .join("src/graph.rs")
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let dot_res = target_paths(&repo, &[".".to_string()]).unwrap();
+        assert_eq!(dot_res, vec!["."]);
+
+        let abs_res = target_paths(&repo, &[abs_inside]).unwrap();
+        assert_eq!(abs_res, vec!["src/graph.rs"]);
+
+        let esc = target_paths(&repo, &["../outside.rs".to_string()]);
+        fs::remove_dir_all(&base).unwrap();
+        assert!(esc.is_err());
+        assert!(esc.unwrap_err().to_string().contains("outside"));
+    }
+
+    #[test]
+    fn cmd_init_creates_ply_toml_and_is_idempotent() {
+        let root = env::temp_dir().join(format!("ply-cli-init-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
+        let first = fs::read_to_string(root.join("ply.toml")).unwrap();
+        assert!(first.contains("[project]"));
+
+        fs::write(root.join("ply.toml"), "[project]\nname = \"custom\"\n").unwrap();
+        assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
+        let second = fs::read_to_string(root.join("ply.toml")).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(second, "[project]\nname = \"custom\"\n");
+    }
+
+    #[test]
+    fn cmd_check_passes_clean_fails_strict_on_drift_and_reports_index_notes() {
+        let root = init_fixture_repo("check-notes");
+        assert_eq!(cmd_check(&root, true, false).unwrap(), ExitCode::SUCCESS);
+
+        fs::write(root.join("src/extra.js"), "export function x() {}\n").unwrap();
+        fs::write(root.join("src/bad.rs"), [0xff, 0xfe, 0x00, 0x61]).unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 9\n}\n",
+        )
+        .unwrap();
+
+        assert_eq!(cmd_check(&root, false, false).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(cmd_check(&root, true, true).unwrap(), ExitCode::FAILURE);
+
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let lock = load_lock(&root).unwrap();
+        let report = verify(&root, &kg, &syms, &lock, &cfg);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(report.has("N_UNINDEXED_SOURCES"));
+        assert!(report.has("N_UNREADABLE_SOURCES"));
+        assert!(report.has("W_BODY_DRIFT"));
+    }
+
+    #[test]
+    fn pr_report_cross_file_move_with_edit_uses_old_and_new_paths() {
+        let root = init_fixture_repo("pr-cross-file-edit");
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(root.join("src/lib.rs"), "pub mod billing;\n").unwrap();
+        fs::write(
+            root.join("src/billing.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 99\n}\n",
+        )
+        .unwrap();
+
+        let (_kg, report) = build_diff_report(&root, "main", true).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.evidence.len(), 1);
+        let diff = report.evidence[0].symbol_diff.as_deref().unwrap();
+        assert!(diff.contains("--- a/src/lib.rs"), "{diff}");
+        assert!(diff.contains("+++ b/src/billing.rs"), "{diff}");
     }
 }

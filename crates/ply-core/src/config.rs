@@ -137,8 +137,18 @@ impl PlyConfig {
         let path = repo_root.join("ply.toml");
         if !path.exists() {
             let mut cfg = Self::default();
-            if let Some(name) = repo_root.file_name().and_then(|n| n.to_str()) {
-                cfg.project.name = name.to_string();
+            if let Some(name) = repo_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .or_else(|| {
+                    repo_root
+                        .canonicalize()
+                        .ok()
+                        .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+                })
+            {
+                cfg.project.name = name;
             }
             return Ok(cfg);
         }
@@ -167,5 +177,16 @@ mod tests {
         assert!(cfg.project.code.contains(&"src".to_string()));
         assert_eq!(cfg.drift.signature_drift, "error");
         assert_eq!(cfg.agent.exclude_kinds, vec!["scratch"]);
+    }
+
+    #[test]
+    fn loads_repo_name_from_canonical_dot_path_when_ply_toml_is_absent() {
+        let dir = std::env::temp_dir().join(format!("ply-cfg-dot-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dot = dir.join(".");
+        let cfg = PlyConfig::load_or_default(&dot).unwrap();
+        let expected = dir.file_name().unwrap().to_str().unwrap().to_string();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(cfg.project.name, expected);
     }
 }

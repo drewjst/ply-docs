@@ -172,4 +172,9 @@ impl Document {
     pub fn is_binding(&self) -> bool {
         self.authority == Authority::Binding
     }
+
+    /// True when the document is superseded or deprecated and must be pruned from agent context.
+    pub fn is_inactive(&self) -> bool {
+        self.status.is_inactive() || self.superseded_by.is_some()
+    }
 }

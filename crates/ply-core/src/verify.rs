@@ -128,235 +128,188 @@ pub fn verify(
             }
         };
 
-        for anchor in &doc.anchors {
-            if !seen.insert(anchor.raw.clone()) {
-                continue;
+        for sup in &doc.supersedes {
+            if !kg.docs.contains_key(sup) {
+                emit(
+                    &mut report,
+                    broken,
+                    "E_BROKEN_DOC_LINK",
+                    1,
+                    Some(sup.clone()),
+                    format!("referenced doc `{sup}` not found"),
+                    None,
+                );
+            } else if let Some(target) = kg.docs.get(sup) {
+                if target.is_binding() && !doc.is_binding() {
+                    emit(
+                        &mut report,
+                        Some(Severity::Warning),
+                        "W_UNAPPROVED_SUPERSESSION",
+                        1,
+                        Some(sup.clone()),
+                        format!(
+                            "non-binding doc `{}` declares `supersedes: [{sup}]` targeting binding doc `{sup}`",
+                            doc.id
+                        ),
+                        Some(
+                            "retiring a binding doc requires updating the binding doc itself with human approval"
+                                .to_string(),
+                        ),
+                    );
+                }
             }
-            match anchor.kind {
-                AnchorKind::Sym | AnchorKind::Test => {
-                    // `anchor_key` returns a key for every `sym` and `test` anchor, so
-                    // this arm never skips. The `else` replaces a panic.
-                    let Some(key) = anchor_key(anchor) else {
-                        continue;
-                    };
-                    let lock_key = (doc.id.clone(), key.clone());
-                    declared.insert(lock_key.clone());
-                    lockable += 1;
-                    let prev = locked.binds.get(&lock_key);
-                    let noun = if anchor.kind == AnchorKind::Test {
-                        "test"
-                    } else {
-                        "symbol"
-                    };
+        }
+        if let Some(sup) = &doc.superseded_by {
+            if !kg.docs.contains_key(sup) {
+                emit(
+                    &mut report,
+                    broken,
+                    "E_BROKEN_DOC_LINK",
+                    1,
+                    Some(sup.clone()),
+                    format!("referenced doc `{sup}` not found"),
+                    None,
+                );
+            }
+        }
 
-                    match resolve_anchor(syms, anchor) {
-                        Resolution::Missing => {
-                            let help = prev
-                                .and_then(|p| syms.find_by_body_hash(&p.body))
-                                .map(|c| {
-                                    format!(
-                                        "the acknowledged body matches `{}` ({}:{}); the {noun} might have been renamed",
-                                        c.fqn,
-                                        c.file.display(),
-                                        c.line
-                                    )
-                                })
-                                .or_else(|| {
-                                    (anchor.kind == AnchorKind::Test
-                                        && !matches!(syms.resolve(&anchor.target), Resolution::Missing))
-                                    .then(|| {
+        if !doc.is_inactive() {
+            for anchor in &doc.anchors {
+                let dedup_key = anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone());
+                if !seen.insert(dedup_key) {
+                    continue;
+                }
+                match anchor.kind {
+                    AnchorKind::Sym | AnchorKind::Test => {
+                        // `anchor_key` returns a key for every `sym` and `test` anchor, so
+                        // this arm never skips. The `else` replaces a panic.
+                        let Some(key) = anchor_key(anchor) else {
+                            continue;
+                        };
+                        let lock_key = (doc.id.clone(), key.clone());
+                        declared.insert(lock_key.clone());
+                        lockable += 1;
+                        let prev = locked.binds.get(&lock_key);
+                        let noun = if anchor.kind == AnchorKind::Test {
+                            "test"
+                        } else {
+                            "symbol"
+                        };
+
+                        match resolve_anchor(syms, anchor) {
+                            Resolution::Missing => {
+                                let help = prev
+                                    .and_then(|p| syms.find_by_body_hash(&p.body))
+                                    .map(|c| {
                                         format!(
-                                            "`{}` exists but is not a test function",
-                                            anchor.target
+                                            "the acknowledged body matches `{}` ({}:{}); the {noun} might have been renamed",
+                                            c.fqn,
+                                            c.file.display(),
+                                            c.line
                                         )
                                     })
-                                });
-                            emit(
-                                &mut report,
-                                broken,
-                                "E_BROKEN_ANCHOR",
-                                anchor.line,
-                                Some(key.clone()),
-                                format!("{noun} `{}` not found", anchor.target),
-                                help,
-                            );
-                        }
-                        Resolution::Ambiguous(candidates) => {
-                            let names: Vec<String> = candidates
-                                .iter()
-                                .map(|c| format!("`{}` ({}:{})", c.fqn, c.file.display(), c.line))
-                                .collect();
-                            emit(
-                                &mut report,
-                                broken,
-                                "E_AMBIGUOUS_ANCHOR",
-                                anchor.line,
-                                Some(key.clone()),
-                                format!("`{}` matches {} {noun}s", anchor.target, candidates.len()),
-                                Some(format!(
-                                    "add leading path segments to pick one of: {}",
-                                    names.join(", ")
-                                )),
-                            );
-                        }
-                        Resolution::Unique(sym) => {
-                            report.verified_anchors += 1;
-                            if !have_lock {
-                                continue;
-                            }
-                            let Some(prev) = prev else {
+                                    .or_else(|| {
+                                        (anchor.kind == AnchorKind::Test
+                                            && !matches!(
+                                                syms.resolve(&anchor.target),
+                                                Resolution::Missing
+                                            ))
+                                        .then(|| {
+                                            format!(
+                                                "`{}` exists but is not a test function",
+                                                anchor.target
+                                            )
+                                        })
+                                    });
                                 emit(
                                     &mut report,
-                                    Some(Severity::Warning),
-                                    "W_UNLOCKED_ANCHOR",
+                                    broken,
+                                    "E_BROKEN_ANCHOR",
                                     anchor.line,
                                     Some(key.clone()),
-                                    format!(
-                                        "`{}` has no lock record, so drift on it is not tracked",
-                                        anchor.raw
-                                    ),
-                                    Some("run `ply ack` to record it".to_string()),
+                                    format!("{noun} `{}` not found", anchor.target),
+                                    help,
                                 );
-                                continue;
-                            };
-                            let retargeted = (prev.symbol != sym.fqn)
-                                .then(|| format!(" (was `{}`, is `{}`)", prev.symbol, sym.fqn));
-                            if prev.sig != sym.sig_hash {
-                                code_drifted = true;
+                            }
+                            Resolution::Ambiguous(candidates) => {
+                                let names: Vec<String> = candidates
+                                    .iter()
+                                    .map(|c| {
+                                        format!("`{}` ({}:{})", c.fqn, c.file.display(), c.line)
+                                    })
+                                    .collect();
                                 emit(
                                     &mut report,
-                                    sig_drift,
-                                    "E_SIGNATURE_DRIFT",
+                                    broken,
+                                    "E_AMBIGUOUS_ANCHOR",
                                     anchor.line,
                                     Some(key.clone()),
                                     format!(
-                                        "signature of `{}` changed since it was acknowledged{}",
+                                        "`{}` matches {} {noun}s",
                                         anchor.target,
-                                        retargeted.unwrap_or_default()
+                                        candidates.len()
                                     ),
                                     Some(format!(
-                                        "confirm `{}` still holds, then run `ply ack`",
-                                        doc.id
+                                        "add leading path segments to pick one of: {}",
+                                        names.join(", ")
                                     )),
                                 );
-                            } else if prev.body != sym.body_hash {
-                                code_drifted = true;
-                                emit(
-                                    &mut report,
-                                    body_drift,
-                                    "W_BODY_DRIFT",
-                                    anchor.line,
-                                    Some(key.clone()),
-                                    format!(
-                                        "implementation of `{}` changed since it was acknowledged{}",
-                                        anchor.target,
-                                        retargeted.unwrap_or_default()
-                                    ),
-                                    Some(format!(
-                                        "review section {} of `{}`, then run `ply ack`",
-                                        anchor.section.as_deref().unwrap_or("(top)"),
-                                        doc.id
-                                    )),
-                                );
-                            } else if let Some(note) = retargeted {
-                                emit(
-                                    &mut report,
-                                    Some(Severity::Warning),
-                                    "W_ANCHOR_RETARGETED",
-                                    anchor.line,
-                                    Some(key.clone()),
-                                    format!(
-                                        "`{}` resolves to a different {noun} with identical code{note}",
-                                        anchor.target
-                                    ),
-                                    Some("run `ply ack` to record the move".to_string()),
-                                );
                             }
-                        }
-                    }
-                }
-                AnchorKind::File => {
-                    let Some(key) = anchor_key(anchor) else {
-                        continue;
-                    };
-                    let lock_key = (doc.id.clone(), key.clone());
-                    declared.insert(lock_key.clone());
-                    match file_target(repo_root, &anchor.target) {
-                        FileTarget::Outside => emit(
-                            &mut report,
-                            broken,
-                            "E_BROKEN_ANCHOR",
-                            anchor.line,
-                            Some(key.clone()),
-                            format!("file `{}` is outside the repository", anchor.target),
-                            Some(
-                                "use a path relative to the repository root, with no `..` and no symbolic link that leads out of the repository"
-                                    .to_string(),
-                            ),
-                        ),
-                        FileTarget::Missing => emit(
-                            &mut report,
-                            broken,
-                            "E_BROKEN_ANCHOR",
-                            anchor.line,
-                            Some(key.clone()),
-                            format!("file `{}` does not exist", anchor.target),
-                            None,
-                        ),
-                        FileTarget::Unreadable(reason) => emit(
-                            &mut report,
-                            broken,
-                            "E_BROKEN_ANCHOR",
-                            anchor.line,
-                            Some(key.clone()),
-                            format!("file `{}` could not be read: {reason}", anchor.target),
-                            None,
-                        ),
-                        FileTarget::Directory => {
-                            report.verified_anchors += 1;
-                            emit(
-                                &mut report,
-                                Some(Severity::Note),
-                                "N_DIRECTORY_NOT_HASHED",
-                                anchor.line,
-                                Some(key.clone()),
-                                format!(
-                                    "`{}` names a directory: it is checked for existence, and changes inside it are not tracked",
-                                    anchor.raw
-                                ),
-                                Some("anchor the files or symbols that the doc depends on".to_string()),
-                            );
-                        }
-                        FileTarget::File(content) => {
-                            report.verified_anchors += 1;
-                            lockable += 1;
-                            if !have_lock {
-                                continue;
-                            }
-                            match locked.files.get(&lock_key) {
-                                None => emit(
-                                    &mut report,
-                                    Some(Severity::Warning),
-                                    "W_UNLOCKED_ANCHOR",
-                                    anchor.line,
-                                    Some(key.clone()),
-                                    format!(
-                                        "`{}` has no lock record, so drift on it is not tracked",
-                                        anchor.raw
-                                    ),
-                                    Some("run `ply ack` to record it".to_string()),
-                                ),
-                                Some(prev) if prev.content != content => {
-                                    code_drifted = true;
+                            Resolution::Unique(sym) => {
+                                report.verified_anchors += 1;
+                                if !have_lock {
+                                    continue;
+                                }
+                                let Some(prev) = prev else {
                                     emit(
                                         &mut report,
-                                        file_drift,
-                                        "W_FILE_DRIFT",
+                                        Some(Severity::Warning),
+                                        "W_UNLOCKED_ANCHOR",
                                         anchor.line,
                                         Some(key.clone()),
                                         format!(
-                                            "content of `{}` changed since it was acknowledged",
-                                            anchor.target
+                                            "`{}` has no lock record, so drift on it is not tracked",
+                                            anchor.raw
+                                        ),
+                                        Some("run `ply ack` to record it".to_string()),
+                                    );
+                                    continue;
+                                };
+                                let retargeted = (prev.symbol != sym.fqn)
+                                    .then(|| format!(" (was `{}`, is `{}`)", prev.symbol, sym.fqn));
+                                let sig_changed = prev.sig != sym.sig_hash;
+                                let body_changed = prev.body != sym.body_hash;
+                                if sig_changed || body_changed {
+                                    code_drifted = true;
+                                }
+                                if sig_changed && sig_drift.is_some() {
+                                    emit(
+                                        &mut report,
+                                        sig_drift,
+                                        "E_SIGNATURE_DRIFT",
+                                        anchor.line,
+                                        Some(key.clone()),
+                                        format!(
+                                            "signature of `{}` changed since it was acknowledged{}",
+                                            anchor.target,
+                                            retargeted.unwrap_or_default()
+                                        ),
+                                        Some(format!(
+                                            "confirm `{}` still holds, then run `ply ack`",
+                                            doc.id
+                                        )),
+                                    );
+                                } else if body_changed {
+                                    emit(
+                                        &mut report,
+                                        body_drift,
+                                        "W_BODY_DRIFT",
+                                        anchor.line,
+                                        Some(key.clone()),
+                                        format!(
+                                            "implementation of `{}` changed since it was acknowledged{}",
+                                            anchor.target,
+                                            retargeted.unwrap_or_default()
                                         ),
                                         Some(format!(
                                             "review section {} of `{}`, then run `ply ack`",
@@ -364,41 +317,162 @@ pub fn verify(
                                             doc.id
                                         )),
                                     );
+                                } else if let Some(note) = retargeted {
+                                    let detail = if sig_changed {
+                                        "whose signature changed"
+                                    } else {
+                                        "with identical code"
+                                    };
+                                    emit(
+                                        &mut report,
+                                        Some(Severity::Warning),
+                                        "W_ANCHOR_RETARGETED",
+                                        anchor.line,
+                                        Some(key.clone()),
+                                        format!(
+                                            "`{}` resolves to a different {noun} {detail}{note}",
+                                            anchor.target
+                                        ),
+                                        Some("run `ply ack` to record the move".to_string()),
+                                    );
                                 }
-                                Some(_) => {}
                             }
                         }
                     }
-                }
-                AnchorKind::Doc => {
-                    if kg.docs.contains_key(&anchor.target) {
-                        report.verified_anchors += 1;
-                    } else {
+                    AnchorKind::File => {
+                        let Some(key) = anchor_key(anchor) else {
+                            continue;
+                        };
+                        let lock_key = (doc.id.clone(), key.clone());
+                        match file_target(repo_root, &anchor.target) {
+                            FileTarget::Outside => {
+                                declared.insert(lock_key.clone());
+                                emit(
+                                    &mut report,
+                                    broken,
+                                    "E_BROKEN_ANCHOR",
+                                    anchor.line,
+                                    Some(key.clone()),
+                                    format!("file `{}` is outside the repository", anchor.target),
+                                    Some(
+                                        "use a path relative to the repository root, with no `..` and no symbolic link that leads out of the repository"
+                                            .to_string(),
+                                    ),
+                                );
+                            }
+                            FileTarget::Missing => {
+                                declared.insert(lock_key.clone());
+                                emit(
+                                    &mut report,
+                                    broken,
+                                    "E_BROKEN_ANCHOR",
+                                    anchor.line,
+                                    Some(key.clone()),
+                                    format!("file `{}` does not exist", anchor.target),
+                                    None,
+                                );
+                            }
+                            FileTarget::Unreadable(reason) => {
+                                declared.insert(lock_key.clone());
+                                emit(
+                                    &mut report,
+                                    broken,
+                                    "E_BROKEN_ANCHOR",
+                                    anchor.line,
+                                    Some(key.clone()),
+                                    format!("file `{}` could not be read: {reason}", anchor.target),
+                                    None,
+                                );
+                            }
+                            FileTarget::Directory => {
+                                report.verified_anchors += 1;
+                                emit(
+                                    &mut report,
+                                    Some(Severity::Note),
+                                    "N_DIRECTORY_NOT_HASHED",
+                                    anchor.line,
+                                    Some(key.clone()),
+                                    format!(
+                                        "`{}` names a directory: it is checked for existence, and changes inside it are not tracked",
+                                        anchor.raw
+                                    ),
+                                    Some("anchor the files or symbols that the doc depends on".to_string()),
+                                );
+                            }
+                            FileTarget::File(content) => {
+                                declared.insert(lock_key.clone());
+                                report.verified_anchors += 1;
+                                lockable += 1;
+                                if !have_lock {
+                                    continue;
+                                }
+                                match locked.files.get(&lock_key) {
+                                    None => emit(
+                                        &mut report,
+                                        Some(Severity::Warning),
+                                        "W_UNLOCKED_ANCHOR",
+                                        anchor.line,
+                                        Some(key.clone()),
+                                        format!(
+                                            "`{}` has no lock record, so drift on it is not tracked",
+                                            anchor.raw
+                                        ),
+                                        Some("run `ply ack` to record it".to_string()),
+                                    ),
+                                    Some(prev) if prev.content != content => {
+                                        code_drifted = true;
+                                        emit(
+                                            &mut report,
+                                            file_drift,
+                                            "W_FILE_DRIFT",
+                                            anchor.line,
+                                            Some(key.clone()),
+                                            format!(
+                                                "content of `{}` changed since it was acknowledged",
+                                                anchor.target
+                                            ),
+                                            Some(format!(
+                                                "review section {} of `{}`, then run `ply ack`",
+                                                anchor.section.as_deref().unwrap_or("(top)"),
+                                                doc.id
+                                            )),
+                                        );
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                    }
+                    AnchorKind::Doc => {
+                        if kg.docs.contains_key(&anchor.target) {
+                            report.verified_anchors += 1;
+                        } else {
+                            emit(
+                                &mut report,
+                                broken,
+                                "E_BROKEN_DOC_LINK",
+                                anchor.line,
+                                Some(anchor.raw.clone()),
+                                format!("referenced doc `{}` not found", anchor.target),
+                                None,
+                            );
+                        }
+                    }
+                    AnchorKind::Route | AnchorKind::Proto | AnchorKind::Table | AnchorKind::Ext => {
+                        report.unverifiable_anchors += 1;
                         emit(
                             &mut report,
-                            broken,
-                            "E_BROKEN_DOC_LINK",
+                            Some(Severity::Note),
+                            "N_UNVERIFIED_ANCHOR",
                             anchor.line,
                             Some(anchor.raw.clone()),
-                            format!("referenced doc `{}` not found", anchor.target),
+                            format!(
+                                "`{}` is not checked: this build has no resolver for that anchor kind",
+                                anchor.raw
+                            ),
                             None,
                         );
                     }
-                }
-                AnchorKind::Route | AnchorKind::Proto | AnchorKind::Table | AnchorKind::Ext => {
-                    report.unverifiable_anchors += 1;
-                    emit(
-                        &mut report,
-                        Some(Severity::Note),
-                        "N_UNVERIFIED_ANCHOR",
-                        anchor.line,
-                        Some(anchor.raw.clone()),
-                        format!(
-                            "`{}` is not checked: this build has no resolver for that anchor kind",
-                            anchor.raw
-                        ),
-                        None,
-                    );
                 }
             }
         }
@@ -523,7 +597,102 @@ pub fn verify(
         }
     }
 
+    push_index_notes(&mut report, syms);
+
     report
+}
+
+fn push_index_notes(report: &mut Report, syms: &SymbolIndex) {
+    let unsupported = syms.unsupported_files();
+    if !unsupported.is_empty() {
+        let total: usize = unsupported.values().sum();
+        let by_ext: Vec<String> = unsupported
+            .iter()
+            .map(|(ext, n)| format!("{n} .{ext}"))
+            .collect();
+        report.diagnostics.push(Diagnostic {
+            severity: Severity::Note,
+            code: "N_UNINDEXED_SOURCES",
+            message: format!(
+                "{total} source files are not indexed ({}); this build indexes {}, so `sym` and `test` anchors into those files cannot resolve, and `file` anchors still track them",
+                by_ext.join(", "),
+                ply_ast::supported_languages().join(", ")
+            ),
+            path: String::new(),
+            line: 0,
+            help: None,
+            doc: None,
+            anchor: None,
+        });
+    }
+
+    let syntax_errors = syms.files_with_syntax_errors();
+    if !syntax_errors.is_empty() {
+        let shown: Vec<String> = syntax_errors
+            .iter()
+            .take(5)
+            .map(|p| p.display().to_string())
+            .collect();
+        let more = syntax_errors.len().saturating_sub(shown.len());
+        let more = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        let noun = if syntax_errors.len() == 1 {
+            "file contains"
+        } else {
+            "files contain"
+        };
+        report.diagnostics.push(Diagnostic {
+            severity: Severity::Note,
+            code: "N_SYNTAX_ERRORS",
+            message: format!(
+                "{} indexed {noun} a syntax error ({}{more}); a symbol near an error can be missing or hash differently",
+                syntax_errors.len(),
+                shown.join(", ")
+            ),
+            path: String::new(),
+            line: 0,
+            help: None,
+            doc: None,
+            anchor: None,
+        });
+    }
+
+    let unreadable = syms.unreadable_files();
+    if !unreadable.is_empty() {
+        let shown: Vec<String> = unreadable
+            .iter()
+            .take(5)
+            .map(|(p, reason)| format!("{} ({reason})", p.display()))
+            .collect();
+        let more = unreadable.len().saturating_sub(shown.len());
+        let more = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        let noun = if unreadable.len() == 1 {
+            "file could"
+        } else {
+            "files could"
+        };
+        report.diagnostics.push(Diagnostic {
+            severity: Severity::Note,
+            code: "N_UNREADABLE_SOURCES",
+            message: format!(
+                "{} source {noun} not be read ({}{more}); `sym` and `test` anchors into those files cannot resolve, and `file` anchors still track them",
+                unreadable.len(),
+                shown.join(", ")
+            ),
+            path: String::new(),
+            line: 0,
+            help: None,
+            doc: None,
+            anchor: None,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -982,5 +1151,140 @@ mod tests {
             &cfg,
         );
         assert_eq!(typo.count(Severity::Error), 1);
+    }
+
+    #[test]
+    fn signature_drift_off_still_reports_body_drift() {
+        let changed = CODE
+            .replace("amount: u64", "amount: u32")
+            .replace("{ amount }", "{ amount + 1 }");
+        let mut cfg = PlyConfig::default();
+        cfg.drift.signature_drift = "off".into();
+        let report = verify(
+            Path::new("/nonexistent"),
+            &graph(DOCS),
+            &index(&changed),
+            &acked(DOCS, CODE),
+            &cfg,
+        );
+        assert!(!report.has("E_SIGNATURE_DRIFT"));
+        assert!(report.has("W_BODY_DRIFT"), "{:?}", report.diagnostics);
+        assert!(!report.passes(true));
+    }
+
+    #[test]
+    fn locked_file_replaced_by_directory_emits_stale_lock_entry() {
+        let root = std::env::temp_dir().join(format!("ply-file-to-dir-{}", std::process::id()));
+        let target = root.join("artifact");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&target, "v1\n").unwrap();
+
+        let doc = "---\nid: inv/f\nkind: invariant\n---\n# F\n\n[[file:artifact]]\n";
+        let docs: &[(&str, &str)] = &[("docs/invariants/f.md", doc)];
+        let lock = LockState::Loaded(build_lock(&root, &graph(docs), &index(CODE)));
+
+        std::fs::remove_file(&target).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let report = verify(
+            &root,
+            &graph(docs),
+            &index(CODE),
+            &lock,
+            &PlyConfig::default(),
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(
+            report.has("N_DIRECTORY_NOT_HASHED"),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(report.has("W_STALE_LOCK_ENTRY"), "{:?}", report.diagnostics);
+    }
+
+    #[test]
+    fn inactive_doc_skips_anchor_verification_once_acked() {
+        let retired = "---\nid: inv/retired\nkind: invariant\nstatus: superseded\nsuperseded_by: adr/new\n---\n# Retired\n\n[[sym:MissingSymbol]]\n";
+        let replacement = "---\nid: adr/new\nkind: adr\n---\n# New\n";
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/retired.md", retired),
+            ("docs/adrs/new.md", replacement),
+        ];
+        let lock = LockState::Loaded(build_lock(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &index(CODE),
+        ));
+        let report = verify(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &index(CODE),
+            &lock,
+            &PlyConfig::default(),
+        );
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert!(report.binding_docs.contains_key("inv/retired"));
+    }
+
+    #[test]
+    fn dangling_supersedes_or_superseded_by_emits_broken_doc_link() {
+        let adr_a = "---\nid: adr/a\nkind: adr\nsupersedes:\n  - adr/missing\n---\n# A\n";
+        let adr_b = "---\nid: adr/b\nkind: adr\nsuperseded_by: adr/ghost\n---\n# B\n";
+        let docs: &[(&str, &str)] = &[("docs/adrs/a.md", adr_a), ("docs/adrs/b.md", adr_b)];
+        let report = run(docs, CODE, &LockState::Missing);
+        let broken: Vec<&Diagnostic> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E_BROKEN_DOC_LINK")
+            .collect();
+        assert_eq!(broken.len(), 2, "{:?}", report.diagnostics);
+    }
+
+    #[test]
+    fn non_binding_supersedes_targeting_binding_doc_emits_unapproved_supersession() {
+        let inv = "---\nid: inv/rule\nkind: invariant\n---\n# Rule\n";
+        let adr = "---\nid: adr/override\nkind: adr\nsupersedes:\n  - inv/rule\n---\n# Override\n";
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/rule.md", inv),
+            ("docs/adrs/override.md", adr),
+        ];
+        let lock = acked(docs, CODE);
+        let report = run(docs, CODE, &lock);
+        assert!(
+            report.has("W_UNAPPROVED_SUPERSESSION"),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(!report.passes(true));
+    }
+
+    #[test]
+    fn unindexed_and_unreadable_source_files_are_reported_as_notes() {
+        let root =
+            std::env::temp_dir().join(format!("ply-verify-index-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/app.js"), "export function ok() {}\n").unwrap();
+        std::fs::write(root.join("src/bad.rs"), [0xff, 0xfe, 0x00, 0x61]).unwrap();
+        std::fs::write(root.join("src/good.rs"), "pub fn good() {}\n").unwrap();
+
+        let syms = SymbolIndex::build_from_repo(&root, &["src".to_string()]).unwrap();
+        let doc = "---\nid: spec/notes\nkind: spec\n---\n# Notes\n\n[[sym:good]]\n";
+        let docs: &[(&str, &str)] = &[("docs/specs/notes.md", doc)];
+        let lock = LockState::Loaded(build_lock(&root, &graph(docs), &syms));
+        let report = verify(&root, &graph(docs), &syms, &lock, &PlyConfig::default());
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(
+            report.has("N_UNINDEXED_SOURCES"),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(
+            report.has("N_UNREADABLE_SOURCES"),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(report.passes(true), "{:?}", report.diagnostics);
     }
 }

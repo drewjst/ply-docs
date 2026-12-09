@@ -187,15 +187,59 @@ fn collect_items(node: Node, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
 
 /// Reduces an impl target such as `fmt::Wrapper<'a, T>` or `&mut Foo` to `Wrapper` or `Foo`.
 fn impl_type_name(text: &str) -> Option<String> {
-    let head = text.split('<').next().unwrap_or(text);
-    let last = head.rsplit("::").next().unwrap_or(head);
-    let word = last.split_whitespace().last().unwrap_or(last);
-    let ident: String = word
-        .trim_start_matches(|c: char| !(c.is_alphanumeric() || c == '_'))
+    let mut s = text.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix('&') {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix('\'') {
+            let ident_len: usize = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .map(char::len_utf8)
+                .sum();
+            if ident_len == 0 {
+                break;
+            }
+            s = rest[ident_len..].trim_start();
+        } else if let Some(rest) = strip_keyword_prefix(s, "*const")
+            .or_else(|| strip_keyword_prefix(s, "*mut"))
+            .or_else(|| strip_keyword_prefix(s, "mut"))
+            .or_else(|| strip_keyword_prefix(s, "dyn"))
+            .or_else(|| strip_keyword_prefix(s, "impl"))
+        {
+            s = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+
+    if s.starts_with('(')
+        || s.starts_with('[')
+        || s.strip_prefix("fn")
+            .is_some_and(|r| r.starts_with('(') || r.starts_with(char::is_whitespace))
+    {
+        return None;
+    }
+
+    let head = s.split(['<', '+']).next().unwrap_or(s);
+    let last = head.rsplit("::").next().unwrap_or(head).trim();
+    let ident: String = last
         .chars()
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .collect();
     (!ident.is_empty()).then_some(ident)
+}
+
+fn strip_keyword_prefix<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(kw)?;
+    let valid = if kw.starts_with('*') {
+        rest.chars()
+            .next()
+            .is_some_and(|c| !c.is_alphanumeric() && c != '_')
+    } else {
+        rest.chars().next().is_some_and(char::is_whitespace)
+    };
+    valid.then_some(rest)
 }
 
 /// The attributes directly above an item, in source order. Comments between
@@ -240,5 +284,21 @@ mod tests {
         );
         assert_eq!(impl_type_name("&mut Foo").as_deref(), Some("Foo"));
         assert_eq!(impl_type_name("dyn Handler").as_deref(), Some("Handler"));
+    }
+
+    #[test]
+    fn impl_type_name_handles_dyn_lifetimes_and_rejects_tuples_slices() {
+        assert_eq!(
+            impl_type_name("dyn fmt::Handler<'a> + Send + 'static").as_deref(),
+            Some("Handler")
+        );
+        assert_eq!(
+            impl_type_name("&'a mut Wrapper<T>").as_deref(),
+            Some("Wrapper")
+        );
+        assert_eq!(impl_type_name("dyn_foo").as_deref(), Some("dyn_foo"));
+        assert_eq!(impl_type_name("(A, B)"), None);
+        assert_eq!(impl_type_name("[u8]"), None);
+        assert_eq!(impl_type_name("fn(u8) -> u8"), None);
     }
 }
