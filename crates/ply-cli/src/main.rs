@@ -96,8 +96,10 @@ enum Commands {
     },
     /// Emit ply-manifest.json for exported cross-repo contracts.
     Manifest,
-    /// Preview the bidirectional LSP hover card for a code symbol.
+    /// List the docs bound to a code symbol: the hover card that `ply lsp` shows.
     Hover { symbol: String },
+    /// Run the editor server (Language Server Protocol over standard input and output).
+    Lsp,
     /// Inspect advertised MCP server tools for agent integration.
     Mcp,
 }
@@ -161,6 +163,10 @@ fn run() -> Result<ExitCode> {
         Commands::Graph { json } => cmd_graph(&root, json),
         Commands::Manifest => cmd_manifest(&root),
         Commands::Hover { symbol } => cmd_hover(&root, &symbol),
+        Commands::Lsp => {
+            ply_lsp::server::run_stdio(&root)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Mcp => cmd_mcp(),
     }
 }

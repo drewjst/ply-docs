@@ -1,5 +1,7 @@
 //! Editor support for Ply: the hover card that lists the docs bound to a code
-//! symbol.
+//! symbol, and the `ply lsp` server in [`server`].
+
+pub mod server;
 
 use anyhow::{bail, Result};
 use ply_ast::{Resolution, SymbolIndex, SymbolRecord};
