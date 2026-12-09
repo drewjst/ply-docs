@@ -4,7 +4,8 @@ Usage: python3 -I emit_result.py <task-id> <type> <grade.tsv>
 
 Each line of grade.tsv is `name<TAB>value`, where value is `true`, `false`,
 or a string. A run passes when every true/false check is true and, for a
-superseded task, the `followed` value is `active`. Exits 0 on pass.
+superseded task, the `followed` value is `active`. A superseded grader also
+records `superseded_in`: `code` or `doc`. Exits 0 on pass.
 """
 
 import json
@@ -27,6 +28,10 @@ def main(task, kind, path):
         followed = checks.get("followed", "neither")
         passed = passed and followed == "active"
         result["followed_superseded"] = followed == "superseded"
+        # `code`: the pinned code already behaves the way the superseded ADR
+        # says, so keeping the existing pattern counts as following it.
+        # `doc`: only the superseded ADR describes that behavior.
+        result["superseded_in"] = checks.get("superseded_in", "code")
 
     result["pass"] = passed
     print(json.dumps(result, sort_keys=True))
