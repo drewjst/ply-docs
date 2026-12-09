@@ -1,7 +1,7 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     Owner reviews branch `claude/v04-editor-ui-f3c562` (not pushed, no PR). Then Step 3: write `scripts/lsp-smoke-nvim.sh` and the README Helix entry, run the script, and record the Neovim version in the spec.
-Blockers: Step 3 needs Neovim, which isn't installed; installing it with Homebrew needs the owner's yes (asked 2026-12-09, no answer yet). Step 7 (MCP HTTP transport) is blocked on v0.3 Step 5, the eval pilot.
+Next:     Owner reviews https://github.com/drewjst/ply-docs/pull/20. Land #17 (action), then #19 (v0.2.x), then rebase #20 on main and resolve `HANDOFF.md`. Then Step 3: write `scripts/lsp-smoke-nvim.sh` and the README Helix entry, run the script, and record the Neovim version in the spec.
+Blockers: PR #20 conflicts with main on `HANDOFF.md` only (from #18, merged 2026-12-09), so GitHub runs no CI on it until a rebase. Step 3 needs Neovim, which isn't installed; installing it with Homebrew needs the owner's yes (asked 2026-12-09, no answer yet). Step 7 (MCP HTTP transport) is blocked on v0.3 Step 5, the eval pilot.
 Decisions this session (2026-12-09):
 - `ply lsp` on `lsp-server` + `lsp-types` — no async runtime, maintained by rust-analyzer, in-memory test connection — rejected: `tower-lsp` (needs tokio; latest release 0.20.0).
 - `ply ui` on a std `TcpListener`, `include_str!` assets, 2-second fingerprint polling — one reader, no write path — rejected: `axum` + `rust-embed` + `notify` + WebSocket.
