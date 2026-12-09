@@ -1137,7 +1137,7 @@ mod tests {
         assert!(report.is_clean(), "{report:?}");
         assert!(report.evidence.is_empty());
         assert_eq!(md.lines().count(), 1, "expected 1 line, got:\n{md}");
-        assert!(md.contains("no binding docs or anchored symbols were touched"));
+        assert!(md.contains("No linked rules or docs were affected by this PR"));
     }
 
     #[test]
@@ -1155,12 +1155,15 @@ mod tests {
         let md_before = render_pr_markdown(&before, &kg);
         assert_eq!(before.counts.unacknowledged, 1);
         assert_eq!(before.counts.acknowledgments, 0);
-        assert!(md_before.contains("### Unacknowledged"), "{md_before}");
         assert!(
-            !md_before.contains("### Acknowledged in this change"),
+            md_before.contains("### Needs attention before merge"),
             "{md_before}"
         );
-        assert!(md_before.contains("sym:charge"), "{md_before}");
+        assert!(
+            !md_before.contains("### Marked as reviewed in this PR"),
+            "{md_before}"
+        );
+        assert!(md_before.contains("code `charge`"), "{md_before}");
         assert_eq!(before.evidence.len(), 1);
         let ev = &before.evidence[0];
         assert_eq!(ev.status, DriftStatus::Unacknowledged);
@@ -1179,12 +1182,15 @@ mod tests {
         assert_eq!(after.counts.unacknowledged, 0);
         assert_eq!(after.counts.acknowledgments, 1);
         assert_eq!(after.counts.drift_acknowledged, 1);
-        assert!(!md_after.contains("### Unacknowledged"), "{md_after}");
         assert!(
-            md_after.contains("### Acknowledged in this change"),
+            !md_after.contains("### Needs attention before merge"),
             "{md_after}"
         );
-        assert!(md_after.contains("sym:charge"), "{md_after}");
+        assert!(
+            md_after.contains("### Marked as reviewed in this PR"),
+            "{md_after}"
+        );
+        assert!(md_after.contains("code `charge`"), "{md_after}");
         assert_eq!(after.evidence.len(), 1);
         let ev_after = &after.evidence[0];
         assert_eq!(ev_after.status, DriftStatus::Acknowledged);
@@ -1213,7 +1219,7 @@ mod tests {
 
         assert_eq!(report.binding_added, vec!["inv/new-rule"]);
         assert_eq!(report.counts.acknowledgments, 1);
-        assert!(md.contains("### Binding docs added or removed"), "{md}");
+        assert!(md.contains("### Required rules added or removed"), "{md}");
         assert!(md.contains("inv/new-rule"), "{md}");
     }
 
