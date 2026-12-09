@@ -587,6 +587,22 @@ fn ui_fingerprint_tracks_docs_code_and_lock() {
     assert_ne!(fingerprint(&repo.root), after_code, "lock");
 }
 
+/// A commit changes no working file, but it changes the commit the page
+/// shows and the history where Ply finds acknowledged versions. A page that
+/// missed it would show a stale commit and a stale "not found" note.
+#[test]
+fn ui_fingerprint_tracks_the_head_commit() {
+    let repo = Repo::with_config("fingerprint-head");
+    repo.write("src/lib.rs", V1);
+    repo.git(&["init", "-q"]);
+    repo.commit("first");
+    let first = fingerprint(&repo.root);
+    assert_eq!(fingerprint(&repo.root), first, "nothing changed");
+
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    assert_ne!(fingerprint(&repo.root), first, "new commit at HEAD");
+}
+
 fn read_dir_bytes(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut files: Vec<_> = fs::read_dir(dir)
         .unwrap()

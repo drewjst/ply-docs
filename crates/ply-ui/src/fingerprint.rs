@@ -3,8 +3,8 @@
 //! The page polls it every 2 seconds and reloads the snapshot when it
 //! changes. It hashes the path, size, and modification time of each Markdown
 //! file under the doc roots, each indexed source file under the code roots,
-//! `ply.toml`, and the lock. It reads no file contents, so a poll stays cheap
-//! in a large repository.
+//! `ply.toml`, and the lock, plus the commit at `HEAD`. It reads no file
+//! contents, so a poll stays cheap in a large repository.
 
 use std::path::Path;
 
@@ -13,12 +13,17 @@ use ply_core::{PlyConfig, LOCK_PATH};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
+use crate::history::head_commit;
+
 /// The fingerprint of the repository at `root`, as a hex string.
 pub fn fingerprint(root: &Path) -> String {
     let mut entries: Vec<String> = Vec::new();
     for rel in ["ply.toml", LOCK_PATH] {
         entries.push(entry(root, rel));
     }
+    // A commit changes no working file, but the snapshot shows `HEAD` and
+    // finds acknowledged versions in history.
+    entries.push(format!("HEAD {}", head_commit(root).unwrap_or_default()));
     // An unreadable `ply.toml` still fingerprints: its own entry changes when
     // someone fixes it, and the defaults stand in for the roots until then.
     let cfg = PlyConfig::load_or_default(root).unwrap_or_default();
