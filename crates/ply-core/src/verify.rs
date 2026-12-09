@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
-use ply_ast::{Resolution, SymbolIndex};
+use ply_ast::{IndexStats, Resolution, SymbolIndex};
 use serde::Serialize;
 
 use crate::config::PlyConfig;
@@ -49,6 +49,9 @@ pub struct Report {
     pub unverifiable_anchors: usize,
     /// Evidence tier of every binding doc, by doc ID.
     pub binding_docs: BTreeMap<String, Evidence>,
+    /// How many source files the symbol index held, and how many of them
+    /// came from the cache instead of being parsed.
+    pub index: IndexStats,
 }
 
 impl Report {
@@ -88,7 +91,10 @@ pub fn verify(
     lock: &LockState,
     cfg: &PlyConfig,
 ) -> Report {
-    let mut report = Report::default();
+    let mut report = Report {
+        index: syms.stats(),
+        ..Report::default()
+    };
     let empty = Lock::default();
     let (locked, have_lock) = match lock {
         LockState::Loaded(l) => (l, true),
@@ -1270,7 +1276,7 @@ mod tests {
             std::env::temp_dir().join(format!("ply-verify-index-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/app.js"), "export function ok() {}\n").unwrap();
+        std::fs::write(root.join("src/App.java"), "class App {}\n").unwrap();
         std::fs::write(root.join("src/bad.rs"), [0xff, 0xfe, 0x00, 0x61]).unwrap();
         std::fs::write(root.join("src/good.rs"), "pub fn good() {}\n").unwrap();
 
@@ -1292,6 +1298,44 @@ mod tests {
             report.diagnostics
         );
         assert!(report.passes(true), "{:?}", report.diagnostics);
+    }
+
+    /// `ply check --json` says how many files came from the cache, so a CI
+    /// job can tell whether the cache it keeps is doing anything.
+    #[test]
+    fn check_json_reports_how_many_files_came_from_the_cache() {
+        let root = std::env::temp_dir().join(format!("ply-verify-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(root.join("src/b.rs"), "pub fn b() {}\npub fn c() {}\n").unwrap();
+        let options = ply_ast::IndexOptions {
+            cache: Some(ply_ast::CacheConfig {
+                dir: root.join("cache"),
+                program: "ply".to_string(),
+                fingerprint: "test".to_string(),
+            }),
+            threads: 1,
+        };
+        let index_json = || {
+            let syms = SymbolIndex::build_with(&root, &["src".to_string()], &options).unwrap();
+            let lock = LockState::Loaded(build_lock(&root, &graph(&[]), &syms));
+            let report = verify(&root, &graph(&[]), &syms, &lock, &PlyConfig::default());
+            serde_json::to_value(&report).unwrap()["index"].clone()
+        };
+        let cold = index_json();
+        std::fs::write(root.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+        let warm = index_json();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(
+            cold,
+            serde_json::json!({"files": 2, "symbols": 3, "files_cached": 0, "files_parsed": 2})
+        );
+        assert_eq!(
+            warm,
+            serde_json::json!({"files": 2, "symbols": 2, "files_cached": 1, "files_parsed": 1})
+        );
     }
 
     #[test]

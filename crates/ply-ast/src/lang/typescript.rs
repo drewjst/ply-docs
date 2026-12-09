@@ -38,7 +38,8 @@ use super::{
 
 pub struct TypeScript;
 
-static NORMALIZATION: Normalization = Normalization {
+/// Shared with the JavaScript adapter, which reads the same syntax tree.
+pub(super) static NORMALIZATION: Normalization = Normalization {
     comment_kinds: &["comment", "html_comment"],
     tuple_kinds: &[],
     open_list_kinds: &[],
@@ -91,15 +92,7 @@ impl Language for TypeScript {
     /// The file's path without its extension, so `src/billing/service.ts` is
     /// `src::billing::service`. A file named `index` is its directory.
     fn module_scope(&self, rel: &Path, _manifests: Option<&mut Manifests<'_>>) -> Vec<String> {
-        let mut parts: Vec<String> = rel
-            .with_extension("")
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().to_string())
-            .collect();
-        if parts.last().map(String::as_str) == Some("index") {
-            parts.pop();
-        }
-        parts
+        path_scope(rel)
     }
 
     fn collect(&self, root: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
@@ -107,6 +100,30 @@ impl Language for TypeScript {
         statements(root, cx, scope, &mut pending);
         flush(cx, pending);
     }
+}
+
+/// The file's path without its extension, so `src/billing/service.ts` is
+/// `src::billing::service`. A file named `index` is its directory.
+pub(super) fn path_scope(rel: &Path) -> Vec<String> {
+    let mut parts: Vec<String> = rel
+        .with_extension("")
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect();
+    if parts.last().map(String::as_str) == Some("index") {
+        parts.pop();
+    }
+    parts
+}
+
+/// Handles one top-level statement of a file.
+pub(super) fn statement<'t>(
+    node: Node<'t>,
+    cx: &mut Collector<'_>,
+    scope: &mut Vec<String>,
+    pending: &mut Vec<Pending<'t>>,
+) {
+    declaration(node, node, Vec::new(), cx, scope, pending);
 }
 
 /// Walks a list of statements: a file, or the body of a namespace.
@@ -119,7 +136,7 @@ fn statements<'t>(
     let mut cursor = node.walk();
     let children: Vec<Node<'t>> = node.named_children(&mut cursor).collect();
     for child in children {
-        declaration(child, child, Vec::new(), cx, scope, pending);
+        statement(child, cx, scope, pending);
     }
 }
 
@@ -360,7 +377,7 @@ fn is_function(kind: &str) -> bool {
 
 /// The function that `value` is, looking through parentheses, which a
 /// formatter adds and removes: `(<T>(x: T) => x)` is a function.
-fn function_value(value: Option<Node<'_>>) -> Option<Node<'_>> {
+pub(super) fn function_value(value: Option<Node<'_>>) -> Option<Node<'_>> {
     let mut value = value?;
     while value.kind() == "parenthesized_expression" {
         value = value.named_child(0)?;
@@ -675,8 +692,11 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
         // `'a'` and `"a"`, and `'it\'s'` and `"it's"`, are the same string.
         "string" => {
             let value = string_literal_value(node, |n| e.text(n));
-            // `{ "a": 1 }` and `{ a: 1 }` are the same key.
-            if matches!(field, Some("key" | "name" | "property")) && is_identifier(&value) {
+            // `{ "a": 1 }` and `{ a: 1 }` are the same key, and so are
+            // `{ "2": 1 }` and `{ 2: 1 }`.
+            if matches!(field, Some("key" | "name" | "property"))
+                && (is_identifier(&value) || is_canonical_number(&value))
+            {
                 if let Some(field) = field {
                     e.field(field);
                 }
@@ -700,6 +720,17 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
                 e.field(field);
             }
             e.push(normalize_number(e.text(node)));
+            true
+        }
+        // Regular expression flags are a set, and prettier sorts them:
+        // `/a/ig` is `/a/gi`.
+        "regex_flags" => {
+            if let Some(field) = field {
+                e.field(field);
+            }
+            let mut flags: Vec<char> = e.text(node).chars().collect();
+            flags.sort_unstable();
+            e.push(flags.into_iter().collect::<String>());
             true
         }
         // `x => x` is `(x) => x`.
@@ -733,6 +764,32 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
             e.close();
             true
         }
+        // Prettier drops the parentheses in `a || (b || c)`, which regroups
+        // the chain without changing its value or the order in which its
+        // operands run. Such a chain hashes as the grammar parses
+        // `a || b || c`: nested to the left. A chain without a regrouped
+        // operand is left to the emitter, so its hash is what it was before
+        // this rule.
+        "binary_expression" => {
+            let Some(op) = node
+                .child_by_field_name("operator")
+                .map(|o| e.text(o))
+                .filter(|op| matches!(*op, "||" | "&&" | "??"))
+            else {
+                return false;
+            };
+            let regrouped = node
+                .child_by_field_name("right")
+                .and_then(unparenthesized)
+                .is_some_and(|r| same_operator(r, op, e));
+            if !regrouped {
+                return false;
+            }
+            let mut operands = Vec::new();
+            chain_operands(node, op, e, &mut operands);
+            left_nested(e, op, &operands, field);
+            true
+        }
         // Prettier starts a wrapped union with `|`, and the grammar parses
         // `| "a"` as a union of one member. Such a union is its member.
         "union_type" | "intersection_type" => {
@@ -753,6 +810,63 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
     }
 }
 
+/// `node` without the parentheses around it, if any.
+fn unparenthesized(mut node: Node<'_>) -> Option<Node<'_>> {
+    while node.kind() == "parenthesized_expression" {
+        let mut cursor = node.walk();
+        let inner = node
+            .named_children(&mut cursor)
+            .find(|c| !matches!(c.kind(), "comment" | "html_comment"))?;
+        node = inner;
+    }
+    Some(node)
+}
+
+/// True when `node` is a binary expression with the operator `op`.
+fn same_operator(node: Node<'_>, op: &str, e: &Emitter<'_, '_>) -> bool {
+    node.kind() == "binary_expression"
+        && node
+            .child_by_field_name("operator")
+            .is_some_and(|o| e.text(o) == op)
+}
+
+/// The operands of a chain of `op`, in source order, through parentheses.
+/// An operand is pushed as written, with its own parentheses, so that it
+/// hashes as it would in the chain the grammar builds.
+fn chain_operands<'t>(node: Node<'t>, op: &str, e: &Emitter<'_, '_>, out: &mut Vec<Node<'t>>) {
+    for side in ["left", "right"] {
+        let Some(operand) = node.child_by_field_name(side) else {
+            continue;
+        };
+        match unparenthesized(operand).filter(|inner| same_operator(*inner, op, e)) {
+            Some(inner) => chain_operands(inner, op, e, out),
+            None => out.push(operand),
+        }
+    }
+}
+
+/// Emits `operands` joined by `op`, nested to the left, with the shape and
+/// field markers that the emitter writes for `a || b || c`.
+fn left_nested(e: &mut Emitter<'_, '_>, op: &str, operands: &[Node<'_>], field: Option<&str>) {
+    let Some((last, rest)) = operands.split_last() else {
+        return;
+    };
+    if rest.is_empty() {
+        e.node_in_field(*last, field);
+        return;
+    }
+    if let Some(field) = field {
+        e.field(field);
+    }
+    e.open("binary_expression");
+    left_nested(e, op, rest, Some("left"));
+    e.field("operator");
+    let op = op.to_string();
+    e.push(op);
+    e.node_in_field(*last, Some("right"));
+    e.close();
+}
+
 /// The value of a string literal, with the escapes that prettier adds and
 /// removes (`\'` and `\"`) replaced by the quote itself.
 fn string_literal_value<'a>(node: Node<'_>, text: impl Fn(Node<'_>) -> &'a str) -> String {
@@ -770,6 +884,35 @@ fn string_literal_value<'a>(node: Node<'_>, text: impl Fn(Node<'_>) -> &'a str) 
         }
     }
     value
+}
+
+/// True when JavaScript prints `text` back unchanged after reading it as a
+/// number, as with `2` and `1.5` but not `02`, `1e3`, or `-1`. Such a quoted
+/// key names the same property as the number, and prettier unquotes it in
+/// JavaScript. Only keys with at most 15 significant digits qualify, which
+/// every decimal number keeps through a round trip, and none of them is at
+/// least `1e21` or below `1e-6`, which JavaScript prints with an exponent.
+fn is_canonical_number(text: &str) -> bool {
+    let (int, frac) = match text.split_once('.') {
+        Some((int, frac)) => (int, Some(frac)),
+        None => (text, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(int) || (int.len() > 1 && int.starts_with('0')) {
+        return false;
+    }
+    let Some(frac) = frac else {
+        return int.len() <= 15;
+    };
+    if !digits(frac) || frac.ends_with('0') {
+        return false;
+    }
+    if int == "0" {
+        let leading_zeros = frac.len() - frac.trim_start_matches('0').len();
+        leading_zeros <= 5 && frac.len() - leading_zeros <= 15
+    } else {
+        int.len() + frac.len() <= 15
+    }
 }
 
 fn is_identifier(text: &str) -> bool {
@@ -913,6 +1056,59 @@ export const LIMIT = 1.5
         // Automatic semicolon insertion: without `;`, `(c)` calls `b`.
         assert_ne!(body("x = b;\n(c);"), body("x = b\n(c)"));
         assert_ne!(body("if (a) b();"), body("if (a); b();"));
+    }
+
+    /// Prettier turns `a || (b || c)` into `a || b || c`, which nests the
+    /// chain the other way. The value and the order in which the operands run
+    /// are the same, so the hash must be too. Regrouping any other operator,
+    /// mixing two operators, or reordering operands changes the code.
+    #[test]
+    fn typescript_regrouped_logical_chains_are_formatting() {
+        let body = |b: &str| hashes(&format!("export function f(a, b, c, d) {{\n{b}\n}}"), "f").1;
+        assert_eq!(body("return a || (b || c);"), body("return a || b || c;"));
+        assert_eq!(
+            body("return a && (b && (c && d));"),
+            body("return a && b && c && d;")
+        );
+        assert_eq!(
+            body("return (a || (b || c)) || d;"),
+            body("return a || b || c || d;")
+        );
+        assert_eq!(body("return a ?? (b ?? c);"), body("return (a ?? b) ?? c;"));
+        assert_eq!(
+            body("return a || (/* c */ b || c);"),
+            body("return a || b || c;")
+        );
+        assert_eq!(
+            body("return a || ((b && c) || d);"),
+            body("return a || (b && c) || d;")
+        );
+        assert_ne!(body("return a + (b + c);"), body("return a + b + c;"));
+        assert_ne!(body("return a || (b || c);"), body("return a || (c || b);"));
+        assert_ne!(body("return (a || b) && c;"), body("return a || (b && c);"));
+        assert_ne!(body("return a && (b || c);"), body("return a && b || c;"));
+    }
+
+    /// Prettier sorts regular expression flags, and in JavaScript it unquotes
+    /// a numeric key that names the same property as the number. A key that
+    /// reads as a different property, such as `"1e3"`, which is not `1000`,
+    /// stays distinct.
+    #[test]
+    fn typescript_regex_flags_and_numeric_keys_are_formatting() {
+        let body = |b: &str| hashes(&format!("export const v = () => {b};"), "v").1;
+        assert_eq!(body("/a/ig"), body("/a/gi"));
+        assert_ne!(body("/a/g"), body("/a/gi"));
+        assert_ne!(body("/a/gi"), body("/b/gi"));
+        assert_eq!(body(r#"({ "2": x })"#), body("({ 2: x })"));
+        assert_eq!(body(r#"({ "1.5": x })"#), body("({ 1.50: x })"));
+        assert_eq!(body(r#"({ "0": x })"#), body("({ 0: x })"));
+        for distinct in ["02", "1e3", "-1", "1.0", "0.0000001", "1234567890123456"] {
+            assert_ne!(
+                body(&format!(r#"({{ "{distinct}": x }})"#)),
+                body(&format!("({{ {}: x }})", distinct.trim_start_matches('-'))),
+                "{distinct}"
+            );
+        }
     }
 
     /// The line-based extractor stopped reading a body after 200 lines.

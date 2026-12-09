@@ -2,7 +2,7 @@
 
 > **Plain Markdown in git at rest. Incremental semantic graph, drift compiler, agent context engine, and cross-repo contract verifier in motion.**
 >
-> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4, v0.4 Steps 1, 2, and 4–6):** Rust, TypeScript, Python, and Go tree-sitter AST indexing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; `ply init`, `ply check`, `ply ack [DOC_ID...]` (with `--dry-run`), `ply diff` (including `--format markdown` PR report and JSON evidence), `ply context`, `ply graph`, `ply hover`, `ply manifest`, the `ply mcp` tool-manifest command, the `ply lsp` editor server (hover cards and drift diagnostics over stdio, not yet checked in a real editor), the read-only `ply ui` local app, and the `ply build` static export. **Design vision (v0.4–v0.5 / unimplemented):** incremental Salsa/SQLite caching, `ply mcp` stdio/HTTP server, search in the UI, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route`, `proto`, `table`, and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`).
+> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4, v0.2.x, v0.4 Steps 1, 2, and 4–6):** Rust, TypeScript, JavaScript, Python, Go, Proto, and SQL tree-sitter AST indexing, with a content-keyed cache of each file's symbols and parallel parsing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; `ply init`, `ply check`, `ply ack [DOC_ID...]` (with `--dry-run`), `ply diff` (including `--format markdown` PR report and JSON evidence), `ply context`, `ply graph`, `ply hover`, `ply manifest`, the `ply mcp` tool-manifest command, the `ply lsp` editor server (hover cards and drift diagnostics over stdio, not yet checked in a real editor), the read-only `ply ui` local app, and the `ply build` static export. **Design vision (v0.4–v0.5 / unimplemented):** `ply mcp` stdio/HTTP server, search in the UI, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route`, `proto`, `table`, and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`).
 
 Think of **Ply** as **`rust-analyzer` + Obsidian + Linear + Pact (contract testing)**—compiled directly from your repository’s Markdown files and source-code AST into a single zero-runtime-dependency Rust binary.
 
@@ -97,7 +97,7 @@ Ply uses a unified wikilink grammar that stays readable as plain text:
 Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed **Lock v3** file at `.ply/anchors.lock`. The lock is JSON Lines starting with a `{"ply_lock":3}` version header, sorted with one record per line so branches that touch different anchors merge cleanly. It holds three kinds of record:
 
 - A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, and `superseded_by`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
-- A **`bind` record** for every `[[sym:...]]` and `[[test:...]]` anchor across indexed languages (Rust, TypeScript, Python, and Go), with the fully qualified name of the symbol that the anchor resolved to and **two structural hashes** (comment- and formatter-stable):
+- A **`bind` record** for every `[[sym:...]]` and `[[test:...]]` anchor across indexed languages (Rust, TypeScript, JavaScript, Python, Go, Proto, and SQL), with the fully qualified name of the symbol that the anchor resolved to and **two structural hashes** (comment- and formatter-stable):
   1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields). A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
   2. **`body`**: Hash of the implementation's token stream, without comments or formatting. A change is **Soft Drift** (`W_BODY_DRIFT`), reported as a warning for binding docs and as a note by default for non-binding docs (see [ADR-003](./adrs/003-drift-severity-by-authority.md)), which tells the human or agent: *"You changed the logic of `BillingService::charge`. Verify that section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
 - A **`file` record** for every `[[file:...]]` anchor in any language, storing a line-ending-normalized (`CRLF` → `LF`) content hash (`W_FILE_DRIFT` on change).
@@ -155,9 +155,9 @@ Rust is the ideal foundation because Ply must run **sub-50ms incremental checks*
        └─────────────┴───────────────┼──────────────┴──────────────┘
                                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│               Incremental Query Engine (Salsa-inspired)                 │
-│  • Memoized dependency queries (only re-index touched files on save)    │
-│  • Petgraph in-memory Knowledge Graph + SQLite (.ply/index.db)      │
+│                        Incremental Query Engine                         │
+│  • Content-keyed symbol cache (only re-parse changed files)             │
+│  • Petgraph in-memory Knowledge Graph                                   │
 │  • Context Ranker (graph distance × authority weight × token budget)    │
 └──────────────────┬───────────────────────────────────┬──────────────────┘
                    ▼                                   ▼
@@ -170,9 +170,9 @@ Rust is the ideal foundation because Ply must run **sub-50ms incremental checks*
 ```
 
 ### Target Crate Stack (Current + Planned)
-- **`tree-sitter` + language grammars** *(shipped for Rust, TS, Python, Go)*: Fast, error-tolerant AST parsing across polyglot repos without needing language-specific compilers installed.
+- **`tree-sitter` + language grammars** *(shipped for Rust, TS, JS, Python, Go, Proto, SQL)*: Fast, error-tolerant AST parsing across polyglot repos without needing language-specific compilers installed.
 - **`serde_yaml` + `petgraph` + `walkdir`** *(shipped)*: Frontmatter parsing, anchor extraction, in-memory knowledge graph, and context ranking.
-- **`salsa` + `rusqlite` (FTS5)** *(planned)*: Incremental recomputation and full-text search persisted in `.ply/index.db` (gitignored).
+- **Content-keyed index cache** *(shipped)*: Each source file's symbols are cached outside the repository, keyed by the SHA-256 hash of the file and its module scope, and the files that the cache doesn't hold are parsed on every core. It uses `serde_json` and `std` threads, with no database ([spec](./specs/v0.2.x-languages.md#incremental-index)).
 - **`lsp-server` + `lsp-types`** *(shipped v0.4)*: The `ply lsp` editor server speaks the Language Server Protocol over stdio, with no async runtime. Protocol tests drive it; the check in Neovim is still to run, and no editor extension ships for VS Code, Cursor, or Zed.
 - **Stdio / HTTP MCP (`ply-mcp`)** *(v0.3 Step 5 / v0.4)*: Zero-overhead Model Context Protocol server for coding agents.
 - **`std::net` + `include_str!` + `pulldown-cmark`** *(shipped v0.4)*: `ply ui` serves the page embedded in the binary from a small read-only server on `http://127.0.0.1:4173`. The page polls a fingerprint of the docs, code, and lock every 2 seconds and reloads the snapshot when it changes. Doc Markdown is rendered to HTML in Rust, with raw HTML shown as text and a Content Security Policy on every response.

@@ -1443,12 +1443,239 @@ mod tests {
         assert_eq!(second, "[project]\nname = \"custom\"\n");
     }
 
+    /// A repository with `files`, one binding doc whose body is `doc`, and a
+    /// lock acknowledged by `ply ack`. Every directory in it is a code root.
+    fn drift_fixture(name: &str, files: &[(&str, &str)], doc: &str) -> PathBuf {
+        let root = env::temp_dir().join(format!("ply-cli-drift-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("docs/invariants")).unwrap();
+        fs::write(
+            root.join("ply.toml"),
+            "[project]\nname = \"fixture\"\ndocs = [\"docs\"]\ncode = [\".\"]\n",
+        )
+        .unwrap();
+        for (rel, src) in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, src).unwrap();
+        }
+        fs::write(
+            root.join("docs/invariants/rule.md"),
+            format!("---\nid: inv/rule\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# Rule\n\n{doc}\n"),
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        root
+    }
+
+    /// The diagnostic codes that `ply check` reports for `root`.
+    fn check_codes(root: &Path) -> Vec<&'static str> {
+        let cfg = PlyConfig::load_or_default(root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(root, &cfg.project.code).unwrap();
+        let lock = load_lock(root).unwrap();
+        let report = verify(root, &kg, &syms, &lock, &cfg);
+        report.diagnostics.iter().map(|d| d.code).collect()
+    }
+
+    /// Checks a language adapter end to end, through `ply ack` and
+    /// `ply check`: the acknowledged fixture is clean, and each edit, made
+    /// alone, reports exactly the expected codes. An edit with no expected
+    /// code is formatting, which must pass `ply check --strict`.
+    fn assert_drift_cases(name: &str, files: &[(&str, &str)], doc: &str, cases: &[DriftCase]) {
+        let root = drift_fixture(name, files, doc);
+        let clean = check_codes(&root);
+        let strict_clean = cmd_check(&root, true, false).unwrap();
+        let mut failures = Vec::new();
+        for (file, from, to, expected) in cases {
+            let original = files.iter().find(|(f, _)| f == file).unwrap().1;
+            assert!(original.contains(from), "{file} does not contain {from:?}");
+            fs::write(root.join(file), original.replacen(from, to, 1)).unwrap();
+            let codes = check_codes(&root);
+            let strict = cmd_check(&root, true, false).unwrap();
+            fs::write(root.join(file), original).unwrap();
+            let strict_expected = if expected.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+            if codes != *expected || strict != strict_expected {
+                failures.push(format!(
+                    "{file}: {from:?} -> {to:?} reported {codes:?}, expected {expected:?}"
+                ));
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(
+            clean.is_empty(),
+            "the acknowledged fixture reported {clean:?}"
+        );
+        assert_eq!(strict_clean, ExitCode::SUCCESS);
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// `(file, text, replacement, codes that ply check reports)`.
+    type DriftCase<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
+
+    /// Before the JavaScript adapter, a `[[sym:...]]` anchor into a `.js`
+    /// file could not resolve, and the file was reported as unindexed.
+    #[test]
+    fn ply_check_reports_javascript_drift_on_a_fixture() {
+        let files = &[
+            (
+                "src/billing.js",
+                "export function charge(amount) {\n  return amount + 1;\n}\nexports.refund = function (id) {\n  return id;\n};\n",
+            ),
+            (
+                "test/billing.test.js",
+                "describe(\"billing\", () => {\n  it(\"charges once\", () => {\n    expect(charge(1)).toBe(2);\n  });\n});\n",
+            ),
+        ];
+        let doc = "[[sym:billing::charge]] adds the fee, [[sym:refund]] returns the id, and [[test:billing::charges once]] enforces it.";
+        assert_drift_cases(
+            "javascript",
+            files,
+            doc,
+            &[
+                (
+                    "src/billing.js",
+                    "amount + 1",
+                    "amount + 2",
+                    &["W_BODY_DRIFT"],
+                ),
+                (
+                    "src/billing.js",
+                    "(id)",
+                    "(id, reason)",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    "test/billing.test.js",
+                    "it(\"charges",
+                    "it.skip(\"charges",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    "test/billing.test.js",
+                    "toBe(2)",
+                    "toBe(3)",
+                    &["W_BODY_DRIFT"],
+                ),
+                (
+                    "src/billing.js",
+                    "charge(amount) {\n  return amount + 1;\n}",
+                    "charge(\n  amount,\n) {\n  return (amount + 1) // fee\n}",
+                    &[],
+                ),
+                (
+                    "src/billing.js",
+                    "exports.refund",
+                    "exports.reimburse",
+                    &["E_BROKEN_ANCHOR"],
+                ),
+            ],
+        );
+    }
+
+    /// Before the Proto adapter, a `.proto` file was reported as unindexed,
+    /// and only a `[[file:...]]` anchor could track it, which drifted on every
+    /// comment and formatter run.
+    #[test]
+    fn ply_check_reports_proto_drift_on_a_fixture() {
+        let files = &[(
+            "proto/billing/v1/billing.proto",
+            "syntax = \"proto3\";\npackage billing.v1;\n\nmessage Invoice {\n  int64 amount_cents = 1;\n  message Line { string sku = 1; }\n}\n\nservice BillingService {\n  rpc Charge(ChargeRequest) returns (ChargeResponse);\n}\n",
+        )];
+        let doc = "[[sym:Invoice::amount_cents]] is in cents, [[sym:billing::v1::Invoice]] is the wire contract, and [[sym:BillingService::Charge]] charges once.";
+        let file = "proto/billing/v1/billing.proto";
+        assert_drift_cases(
+            "proto",
+            files,
+            doc,
+            &[
+                (
+                    file,
+                    "amount_cents = 1",
+                    "amount_cents = 2",
+                    &["E_SIGNATURE_DRIFT", "E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    file,
+                    "string sku = 1;",
+                    "string sku = 1; int32 qty = 2;",
+                    &["W_BODY_DRIFT"],
+                ),
+                (
+                    file,
+                    "returns (ChargeResponse)",
+                    "returns (stream ChargeResponse)",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    file,
+                    "message Invoice {\n  int64 amount_cents = 1;",
+                    "// The invoice.\nmessage Invoice {\n    int64 amount_cents = 1; // cents",
+                    &[],
+                ),
+                (
+                    file,
+                    "amount_cents = 1",
+                    "amount = 1",
+                    &["E_BROKEN_ANCHOR", "E_SIGNATURE_DRIFT"],
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn ply_check_reports_sql_drift_on_a_fixture() {
+        let files = &[(
+            "db/schema.sql",
+            "CREATE TABLE billing.invoices (\n  id bigserial PRIMARY KEY,\n  amount_cents bigint NOT NULL\n);\n\nCREATE VIEW open_invoices AS SELECT id FROM billing.invoices WHERE paid = false;\n\nCREATE FUNCTION add_fee(amount bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT amount + 30 $$;\n",
+        )];
+        let doc = "[[sym:invoices::amount_cents]] is in cents, [[sym:billing::invoices]] is the ledger, [[sym:open_invoices]] lists unpaid invoices, and [[sym:add_fee]] adds the fee.";
+        let file = "db/schema.sql";
+        assert_drift_cases(
+            "sql",
+            files,
+            doc,
+            &[
+                (
+                    file,
+                    "amount_cents bigint NOT NULL",
+                    "amount_cents numeric NOT NULL",
+                    &["E_SIGNATURE_DRIFT", "E_SIGNATURE_DRIFT"],
+                ),
+                (file, "paid = false", "paid = true", &["W_BODY_DRIFT"]),
+                (file, "amount + 30", "amount + 31", &["W_BODY_DRIFT"]),
+                (
+                    file,
+                    "add_fee(amount bigint)",
+                    "add_fee(amount int)",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    file,
+                    "CREATE TABLE billing.invoices (\n  id bigserial PRIMARY KEY,",
+                    "-- The ledger.\ncreate table billing.invoices\n(\n    id BIGSERIAL primary key,",
+                    &[],
+                ),
+                (
+                    file,
+                    "amount_cents bigint",
+                    "amount bigint",
+                    &["E_BROKEN_ANCHOR", "E_SIGNATURE_DRIFT"],
+                ),
+            ],
+        );
+    }
+
     #[test]
     fn cmd_check_passes_clean_fails_strict_on_drift_and_reports_index_notes() {
         let root = init_fixture_repo("check-notes");
         assert_eq!(cmd_check(&root, true, false).unwrap(), ExitCode::SUCCESS);
 
-        fs::write(root.join("src/extra.js"), "export function x() {}\n").unwrap();
+        fs::write(root.join("src/Extra.java"), "class Extra {}\n").unwrap();
         fs::write(root.join("src/bad.rs"), [0xff, 0xfe, 0x00, 0x61]).unwrap();
         fs::write(
             root.join("src/lib.rs"),

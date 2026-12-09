@@ -24,16 +24,22 @@ use tree_sitter::Node;
 use crate::SymbolRecord;
 
 pub mod go;
+pub mod javascript;
+pub mod proto;
 pub mod python;
 pub mod rust;
+pub mod sql;
 pub mod typescript;
 
 /// Every language that this build indexes.
 const LANGUAGES: &[&dyn Language] = &[
     &rust::Rust,
     &typescript::TypeScript,
+    &javascript::JavaScript,
     &python::Python,
     &go::Go,
+    &proto::Proto,
+    &sql::Sql,
 ];
 
 /// The adapter that owns files with extension `ext`, if any.
