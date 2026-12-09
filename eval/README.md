@@ -40,6 +40,7 @@ I checked the following on 2026-12-09, without a model call:
 | Credential | The CLI is signed in to claude.ai on the Max plan, but `ANTHROPIC_API_KEY` is set in the shell. Every smoke run reported `apiKeySource: ANTHROPIC_API_KEY`, so that key paid, at API prices. | `run.env` records whether the key is set, and the report lists each session's key source. Without the key, `claude` falls back to the claude.ai sign-in, which expires on 2026-12-14. I didn't test that path. |
 | Rate limits | The smoke run's rate-limit events showed a seven-day window at 30% used, with overage allowed. | None. A run that stops on a limit shows under **Run health** in the report. |
 | Bash denials | Fixed. See [Agent permissions](#agent-permissions). | None. |
+| Environment | `claude` inherits the shell's environment. Launched from a Claude desktop session, the agent's first message gains a `# userEmail` block with the user's email address, and the billing header names the desktop app. A capture against the stub API on 2026-12-09 showed nothing else changes: no user `CLAUDE.md`, no session instructions, and effort `medium`, although the desktop shell sets `CLAUDE_EFFORT=xhigh`. Stage 1 of `pilot-1` ran from a desktop session. | Run every stage of one pilot from the same kind of shell. |
 
 ### Cost
 
@@ -48,6 +49,8 @@ The smoke run on 2026-12-08 ran `sup-exit-codes` once in each arm. It cost 0.96 
 At that mean, the 156-run pilot costs about 37 USD. That estimate is probably low, because `sup-exit-codes` is a small edit. Trap and neutral tasks run the test suite more often, and every extra turn reads the whole conversation again. At twice the smoke run's cost, the pilot costs about 75 USD. Each run is capped at `EVAL_RUN_BUDGET_USD`, 4 USD by default, so the pilot can't cost more than 624 USD.
 
 At about one minute of agent time a run plus grading, the pilot takes 3 to 5 hours.
+
+Stage 1 of `pilot-1`, on 2026-12-09, measured the real cost. Its 52 runs cost 7.64 USD: a mean of 0.15 USD a run, a median of 0.14 USD, and a high of 0.59 USD. They took 26 minutes. Orientation tasks cost 0.05 USD a run, so the mean is lower than the smoke run's. At that mean, stages 2 and 3 cost about 15 USD and take about an hour.
 
 ### Commands
 
@@ -60,7 +63,7 @@ Run the pilot in two stages, so that you see the real cost after a third of the 
    ```
 
 2. Read `$HOME/ply-eval-results/pilot-1/report.md`. Check the **Cost** and **Denials** columns and the **Run health** section. If the cost per run is far above 0.24 USD, stop and estimate again.
-3. Run the other two repetitions. The runner skips every run that already has a result:
+3. Run the other two repetitions. That's 104 runs, about 15 USD at stage 1's cost. The runner skips every run that already has a result:
 
    ```bash
    EVAL_RESULTS="$HOME/ply-eval-results" eval/run.sh --label pilot-1

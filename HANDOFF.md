@@ -1,13 +1,14 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     The owner decides whether to spend on the pilot (about 37 USD at the smoke run's cost, likely more, capped at 624 USD). On a yes, run stage 1, `EVAL_RESULTS="$HOME/ply-eval-results" eval/run.sh --label pilot-1 --reps 1` (52 runs), read `report.md`, then rerun without `--reps 1` for the other 104 runs. Separately, the owner decides whether to push `claude/eval-pilot-prep-4240ca` and open a PR.
-Blockers: the pilot costs money per run, so it waits for the owner's go-ahead.
+Next:     The owner decides whether to run stages 2 and 3 of `pilot-1` (104 runs, about 15 USD at stage 1's cost, capped at 416 USD): `EVAL_RESULTS="$HOME/ply-eval-results" eval/run.sh --label pilot-1`, from a desktop session like stage 1. Then read `$HOME/ply-eval-results/pilot-1/report.md`. Separately, the owner decides whether to push `claude/eval-pilot-prep-4240ca` and open a PR.
+Blockers: stages 2 and 3 cost money, so they wait for the owner's go-ahead.
 Decisions this session (2026-12-09):
-- Add `sup-exit-doc-only`, a superseded fixture where only the old ADR holds the superseded behavior (exit 3), the active ADR says exit 2, and the pinned code exits 1. It tests H2 as worded. The owner approved it. The pilot becomes 13 tasks and 156 runs. The report splits superseded rows into "in code" and "doc only". Rejected: replacing `sup-list-order`, which is the only superseded task about ordering.
-- Agent permissions: `--permission-mode default`, not `acceptEdits`, with `echo`, `printf`, `mkdir`, and `touch` allowed and `Edit`/`Write`/`MultiEdit` denied under `~`. Checked with the real `claude` CLI against a local stub API (`eval/lib/stub_api.py`), with no model call. `acceptEdits` approved Bash writes inside the clone (`cat > f <<EOF`, `echo >> f`, `cp`, `mv`, `rm`), which skip the edit hook, and the bare `Write` rule allowed writes under `~`. Rejected: path-scoped `Edit(./**)` rules, which let Bash redirect writes through and miss the clone because of `/var` versus `/private/var`.
-- Six of the smoke run's nine Bash denials failed only for `echo`. An unquoted `$?` and `$(...)` stay denied by the CLI before any rule applies. The report counts denials per arm.
-- The smoke run's raw transcripts are gone: the `bold-joliot-aa7601` worktree was removed on 2026-12-09 with `eval/results/` inside it. Its numbers are recorded in the spec. `EVAL_RESULTS` puts pilot results outside any worktree.
-- Pre-flight: model `claude-sonnet-5-5`, Claude Code 2.1.330 (same as the smoke run). `ANTHROPIC_API_KEY` is set in the agent shell, so the API key pays at API prices, not the claude.ai Max sign-in.
+- Stage 1 of `pilot-1` ran with the owner's approval: 52 runs, 7.64 USD (mean 0.15, high 0.59), 26 minutes, all graded, no agent errors. Denied Bash calls by arm: 9, 4, 9, 6 (baseline, Ply, nudge, wrong).
+- No harness change between stages, so all three stages pool. Open questions from stage 1 (trap-scratch grading, arm C seeing the real docs, `./target/debug/ply` denials) are in the spec's Open questions, for after the pilot. Rejected: fixing them now, which would split the pilot into two designs.
+- Inherited environment: a stub capture showed the desktop shell adds only the user's email to the agent's first message. No user `CLAUDE.md`, and effort stays `medium` despite `CLAUDE_EFFORT=xhigh`. Same in every arm, so kept for this pilot. A later pilot should scrub the environment.
+- Add `sup-exit-doc-only` (owner approved). The pilot is 13 tasks and 156 runs. Rejected: replacing `sup-list-order`.
+- Agent permissions: `--permission-mode default`, not `acceptEdits`, with `echo`, `printf`, `mkdir`, and `touch` allowed and `Edit`/`Write`/`MultiEdit` denied under `~`. Rejected: path-scoped `Edit(./**)` rules.
+- `ANTHROPIC_API_KEY` is set in the agent shell, so the API key pays, not the claude.ai Max sign-in.
 Earlier decisions (still in force):
 - Eval harness: runs start from `04c131a` in a clone that holds only that history. Every arm gets the same Ply-free `AGENTS.md`. Full list in `docs/specs/eval-agent-context.md`, "Pilot harness decisions".
 - `eval/selftest.sh` must show every grader failing on a known-wrong final state before any paid run.
@@ -15,6 +16,7 @@ Earlier decisions (still in force):
 - Binding authority is declared in frontmatter, never inferred from a path (ADR-002 decision 6).
 Pointers:
 - Branch `claude/eval-pilot-prep-4240ca`, not pushed. `origin/main` at `9c6d6f4`.
-- Eval: `eval/README.md` (pre-flight, cost, commands, permissions), `docs/specs/eval-agent-context.md` (design and decisions).
-- `eval/selftest.sh` passed 62 of 62 on 2026-12-09, and `scripts/check.sh` passed.
+- Results: `$HOME/ply-eval-results/pilot-1/` (`report.md`, per-run transcripts), log `$HOME/ply-eval-results/pilot-1.stage1.log`.
+- Eval: `eval/README.md` (pre-flight, cost, commands, permissions), `docs/specs/eval-agent-context.md` (design, decisions, open questions).
+- Each run leaves a session folder in `~/.claude/projects/` (58 so far, named `*plyws-ws-*`). Not cleaned up.
 - Other sessions own the PR report Action (`action.yml`, `.github/workflows/`), v0.2.x language adapters, and v0.4 (`ply lsp`, `ply ui`).
