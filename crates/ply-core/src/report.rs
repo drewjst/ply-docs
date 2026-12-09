@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::graph::KnowledgeGraph;
 use crate::lock::LockDiff;
 use crate::model::{Anchor, Document};
+use crate::parser::{heading_level, step_fence};
 use crate::verify::{Report, Severity};
 
 /// Summary counts shown on the first line of the pull request report.
@@ -271,23 +272,40 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
         || !report.acknowledged.reacked.is_empty()
         || !report.acknowledged.files_reacked.is_empty()
         || !report.acknowledged.anchors_added.is_empty()
-        || !report.acknowledged.anchors_removed.is_empty();
+        || !report.acknowledged.anchors_removed.is_empty()
+        || !report.acknowledged.binding_added.is_empty()
+        || !report.acknowledged.binding_removed.is_empty();
 
     if has_ack_section {
         out.push_str("\n### Acknowledged in this change\n\n");
+        for doc in &report.acknowledged.binding_added {
+            let _ = writeln!(out, "- **binding doc added**: `{doc}` `[binding]`");
+        }
+        for doc in &report.acknowledged.binding_removed {
+            let _ = writeln!(
+                out,
+                "- **binding doc removed or downgraded**: `{doc}` `[binding]`"
+            );
+        }
         for doc in &report.acknowledged.intent_changed {
             let _ = writeln!(out, "- **binding doc edited**: `{doc}` `[binding]`");
         }
         for r in &report.acknowledged.reacked {
-            let what = match (r.signature_changed, r.body_changed) {
-                (true, true) => "signature and body changed",
-                (true, false) => "signature changed",
-                (false, true) => "body changed",
-                (false, false) => "moved, code identical",
+            let summary = match (r.signature_changed, r.body_changed, &r.retargeted_from) {
+                (true, true, Some(prev)) => {
+                    format!("signature and body changed, moved from `{prev}`")
+                }
+                (true, true, None) => "signature and body changed".to_string(),
+                (true, false, Some(prev)) => format!("signature changed, moved from `{prev}`"),
+                (true, false, None) => "signature changed".to_string(),
+                (false, true, Some(prev)) => format!("body changed, moved from `{prev}`"),
+                (false, true, None) => "body changed".to_string(),
+                (false, false, Some(prev)) => format!("moved from `{prev}`, code identical"),
+                (false, false, None) => "moved, code identical".to_string(),
             };
             let _ = writeln!(
                 out,
-                "- **drift acknowledged**: `{}` <-> `{}` ({what}){}",
+                "- **drift acknowledged**: `{}` <-> `{}` ({summary}){}",
                 r.doc,
                 r.anchor,
                 binding_tag(&r.doc)
@@ -342,25 +360,22 @@ pub fn extract_doc_section(doc: &Document, anchor: &Anchor) -> (Option<String>, 
 
     let lines: Vec<&str> = doc.body.lines().collect();
     let mut sections: Vec<(usize, usize, String)> = Vec::new();
-    let mut in_fence = false;
+    let mut open_fence: Option<(char, usize)> = None;
     let mut idx = 0;
 
     while idx < lines.len() {
         let trimmed = lines[idx].trim();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
+        if step_fence(&mut open_fence, trimmed) {
             idx += 1;
             continue;
         }
-        if !in_fence && trimmed == target_heading {
+        if trimmed == target_heading {
             let start = idx;
             idx += 1;
-            let mut inner_fence = false;
+            let mut inner_fence: Option<(char, usize)> = None;
             while idx < lines.len() {
                 let t = lines[idx].trim();
-                if t.starts_with("```") {
-                    inner_fence = !inner_fence;
-                } else if !inner_fence {
+                if !step_fence(&mut inner_fence, t) {
                     if let Some(level) = heading_level(t) {
                         if level <= target_level {
                             break;
@@ -391,18 +406,6 @@ pub fn extract_doc_section(doc: &Document, anchor: &Anchor) -> (Option<String>, 
     (Some(target_heading.to_string()), chosen)
 }
 
-fn heading_level(trimmed: &str) -> Option<usize> {
-    if trimmed.starts_with("# ") {
-        Some(1)
-    } else if trimmed.starts_with("## ") {
-        Some(2)
-    } else if trimmed.starts_with("### ") {
-        Some(3)
-    } else {
-        None
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditOp<'a> {
     Context(&'a str),
@@ -421,6 +424,21 @@ pub fn unified_diff(
     new_start: usize,
     new_text: &str,
 ) -> Option<String> {
+    unified_diff_paths(path, path, old_start, old_text, new_start, new_text)
+}
+
+/// Computes a standard unified diff with distinct `--- a/<old_path>` and
+/// `+++ b/<new_path>` headers.
+///
+/// Returns `None` when `old_text` and `new_text` are identical.
+pub fn unified_diff_paths(
+    old_path: &str,
+    new_path: &str,
+    old_start: usize,
+    old_text: &str,
+    new_start: usize,
+    new_text: &str,
+) -> Option<String> {
     if old_text == new_text {
         return None;
     }
@@ -434,8 +452,8 @@ pub fn unified_diff(
     {
         // Only trailing newline presence differed (for example `"a"` vs `"a\n"`).
         let mut out = String::new();
-        let _ = writeln!(out, "--- a/{path}");
-        let _ = writeln!(out, "+++ b/{path}");
+        let _ = writeln!(out, "--- a/{old_path}");
+        let _ = writeln!(out, "+++ b/{new_path}");
         if let Some(last) = old_lines.last() {
             let old_l = old_start.max(1) + old_lines.len().saturating_sub(1);
             let new_l = new_start.max(1) + new_lines.len().saturating_sub(1);
@@ -473,8 +491,8 @@ pub fn unified_diff(
     }
 
     let mut out = String::new();
-    let _ = writeln!(out, "--- a/{path}");
-    let _ = writeln!(out, "+++ b/{path}");
+    let _ = writeln!(out, "--- a/{old_path}");
+    let _ = writeln!(out, "+++ b/{new_path}");
 
     // Track 1-based old/new line numbers before each op.
     let mut old_line_at = Vec::with_capacity(ops.len() + 1);
@@ -811,5 +829,92 @@ mod tests {
         assert_eq!(heading.as_deref(), Some("## Guarantees"));
         assert!(text.contains("Real claim"), "{text}");
         assert!(!text.contains("Decoy"), "{text}");
+    }
+
+    #[test]
+    fn ack_section_renders_binding_additions_and_removals() {
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let lock_diff = LockDiff {
+            binding_added: vec!["inv/new".into()],
+            binding_removed: vec!["inv/old".into()],
+            ..LockDiff::default()
+        };
+        let report = build_pr_report(
+            "main",
+            &kg,
+            &Report::default(),
+            lock_diff,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        assert_eq!(report.counts.acknowledgments, 2);
+        let md = render_pr_markdown(&report, &kg);
+        assert!(md.contains("### Acknowledged in this change"), "{md}");
+        assert!(
+            md.contains("- **binding doc added**: `inv/new` `[binding]`"),
+            "{md}"
+        );
+        assert!(
+            md.contains("- **binding doc removed or downgraded**: `inv/old` `[binding]`"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn retargeted_from_renders_in_pr_markdown() {
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let lock_diff = LockDiff {
+            reacked: vec![Reack {
+                doc: "spec/a".into(),
+                anchor: "sym:charge".into(),
+                signature_changed: false,
+                body_changed: true,
+                retargeted_from: Some("old::charge".into()),
+            }],
+            ..LockDiff::default()
+        };
+        let report = build_pr_report(
+            "main",
+            &kg,
+            &Report::default(),
+            lock_diff,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        let md = render_pr_markdown(&report, &kg);
+        assert!(
+            md.contains("(body changed, moved from `old::charge`)"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn unified_diff_paths_emits_distinct_old_and_new_headers() {
+        let diff = unified_diff_paths("src/old.rs", "src/new.rs", 1, "a\n", 1, "b\n").unwrap();
+        assert!(
+            diff.starts_with("--- a/src/old.rs\n+++ b/src/new.rs\n"),
+            "{diff}"
+        );
+        let nl = unified_diff_paths("src/old.rs", "src/new.rs", 1, "a", 1, "a\n").unwrap();
+        assert!(
+            nl.starts_with("--- a/src/old.rs\n+++ b/src/new.rs\n"),
+            "{nl}"
+        );
+    }
+
+    #[test]
+    fn extract_doc_section_supports_h4_and_tilde_fences() {
+        let doc = parse_document_str(
+            Path::new("docs/inv.md"),
+            "---\nid: inv/h4\nkind: invariant\n---\n\n#### Deep Rule\n\nClaim [[sym:foo]]\n\n~~~\n#### Not a heading\n~~~\n\nStill in deep rule.\n\n#### Next Deep Rule\n\nOther.\n",
+        )
+        .unwrap();
+        let anchor = &doc.anchors[0];
+        let (heading, text) = extract_doc_section(&doc, anchor);
+        assert_eq!(heading.as_deref(), Some("#### Deep Rule"));
+        assert!(text.contains("Claim [[sym:foo]]"), "{text}");
+        assert!(text.contains("#### Not a heading"), "{text}");
+        assert!(text.contains("Still in deep rule."), "{text}");
+        assert!(!text.contains("#### Next Deep Rule"), "{text}");
     }
 }

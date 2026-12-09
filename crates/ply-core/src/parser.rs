@@ -83,23 +83,41 @@ pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
 
 fn split_frontmatter(raw: &str) -> Result<(DocFrontmatter, &str, usize)> {
     let normalized = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    if let Some(rest) = normalized
+    let Some(rest) = normalized
         .strip_prefix("---\n")
         .or_else(|| normalized.strip_prefix("---\r\n"))
-    {
-        if let Some(end_idx) = rest.find("\n---") {
-            let yaml_str = &rest[..end_idx];
-            let after_delim = &rest[end_idx + 4..];
-            let body = after_delim
-                .strip_prefix("\r\n")
-                .or_else(|| after_delim.strip_prefix('\n'))
-                .unwrap_or(after_delim);
-            let offset = 1 + yaml_str.lines().count() + 1;
-            let fm: DocFrontmatter =
-                serde_yaml::from_str(yaml_str).context("invalid YAML frontmatter")?;
+    else {
+        return Ok((DocFrontmatter::default(), normalized, 0));
+    };
+
+    let mut pos = 0usize;
+    let mut yaml_lines = 0usize;
+    while pos <= rest.len() {
+        let remaining = &rest[pos..];
+        let (line, next_pos) = match remaining.find('\n') {
+            Some(nl) => (&remaining[..nl], pos + nl + 1),
+            None => (remaining, rest.len() + 1),
+        };
+        let line_no_cr = line.strip_suffix('\r').unwrap_or(line);
+        if line_no_cr == "---" {
+            let yaml_str = &rest[..pos];
+            let body = if next_pos <= rest.len() {
+                &rest[next_pos..]
+            } else {
+                ""
+            };
+            let offset = 1 + yaml_lines + 1;
+            let fm = if yaml_str.trim().is_empty() {
+                DocFrontmatter::default()
+            } else {
+                serde_yaml::from_str(yaml_str).context("invalid YAML frontmatter")?
+            };
             return Ok((fm, body, offset));
         }
+        yaml_lines += 1;
+        pos = next_pos;
     }
+
     Ok((DocFrontmatter::default(), normalized, 0))
 }
 
@@ -122,6 +140,47 @@ fn infer_kind_from_path(rel_path: &Path) -> DocKind {
     DocKind::Doc
 }
 
+/// Parses a Markdown fence opening/closing marker (` ``` ` or `~~~`, 3+ chars) at the start of `trimmed`.
+pub(crate) fn fence_marker(trimmed: &str) -> Option<(char, usize)> {
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == first as u8).count();
+    (count >= 3).then_some((first, count))
+}
+
+/// Updates fenced code block state for `trimmed`, returning `true` if `trimmed` is inside or delimits a fence.
+pub(crate) fn step_fence(open_fence: &mut Option<(char, usize)>, trimmed: &str) -> bool {
+    if let Some((fence_ch, fence_len)) = *open_fence {
+        if let Some((ch, len)) = fence_marker(trimmed) {
+            if ch == fence_ch && len >= fence_len && trimmed[len..].trim().is_empty() {
+                *open_fence = None;
+            }
+        }
+        return true;
+    }
+
+    if let Some((ch, len)) = fence_marker(trimmed) {
+        if !(ch == '`' && trimmed[len..].contains('`')) {
+            *open_fence = Some((ch, len));
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Returns the ATX heading level (`1..=6`) for a trimmed line starting with `# `..`###### `.
+pub(crate) fn heading_level(trimmed: &str) -> Option<usize> {
+    let level = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&level) && trimmed.as_bytes().get(level) == Some(&b' ') {
+        Some(level)
+    } else {
+        None
+    }
+}
+
 fn scan_markdown_body(
     body: &str,
     line_offset: usize,
@@ -131,7 +190,7 @@ fn scan_markdown_body(
     let mut anchors = Vec::new();
     let mut query_blocks = Vec::new();
 
-    let mut in_fence = false;
+    let mut open_fence: Option<(char, usize)> = None;
     let mut in_graph_fence = false;
     let mut graph_buf = String::new();
     let mut graph_start_line = 0;
@@ -140,15 +199,15 @@ fn scan_markdown_body(
         let line_no = line_offset + idx + 1;
         let trimmed = line.trim();
 
-        if trimmed.starts_with("```") {
-            if !in_fence {
-                in_fence = true;
+        let was_in_fence = open_fence.is_some();
+        if step_fence(&mut open_fence, trimmed) {
+            if !was_in_fence {
                 if trimmed == "```ply-graph" {
                     in_graph_fence = true;
                     graph_buf.clear();
                     graph_start_line = line_no;
                 }
-            } else {
+            } else if open_fence.is_none() {
                 if in_graph_fence {
                     query_blocks.push(GraphQueryBlock {
                         query: graph_buf.trim().to_string(),
@@ -156,27 +215,17 @@ fn scan_markdown_body(
                     });
                     in_graph_fence = false;
                 }
-                in_fence = false;
+            } else if in_graph_fence {
+                graph_buf.push_str(line);
+                graph_buf.push('\n');
             }
             continue;
         }
 
-        if in_graph_fence {
-            graph_buf.push_str(line);
-            graph_buf.push('\n');
-            continue;
-        }
-
-        if in_fence {
-            continue;
-        }
-
-        if let Some(h1) = trimmed.strip_prefix("# ") {
-            if title.is_none() {
-                title = Some(h1.trim().to_string());
+        if let Some(level) = heading_level(trimmed) {
+            if level == 1 && title.is_none() {
+                title = Some(trimmed[1..].trim().to_string());
             }
-            current_section = Some(trimmed.to_string());
-        } else if trimmed.starts_with("## ") || trimmed.starts_with("### ") {
             current_section = Some(trimmed.to_string());
         }
 
@@ -201,15 +250,50 @@ fn scan_markdown_body(
 }
 
 fn strip_inline_code_spans(line: &str) -> String {
+    let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
-    let mut in_code = false;
-    for ch in line.chars() {
-        if ch == '`' {
-            in_code = !in_code;
-        } else if !in_code {
-            out.push(ch);
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'`' {
+                i += 1;
+            }
+            out.push_str(&line[start..i]);
+            continue;
+        }
+
+        let open_start = i;
+        while i < bytes.len() && bytes[i] == b'`' {
+            i += 1;
+        }
+        let n = i - open_start;
+
+        let mut j = i;
+        let mut matched_end = None;
+        while j < bytes.len() {
+            if bytes[j] != b'`' {
+                j += 1;
+                continue;
+            }
+            let run_start = j;
+            while j < bytes.len() && bytes[j] == b'`' {
+                j += 1;
+            }
+            if j - run_start == n {
+                matched_end = Some(j);
+                break;
+            }
+        }
+
+        if let Some(end) = matched_end {
+            i = end;
+        } else {
+            out.push_str(&line[open_start..i]);
         }
     }
+
     out
 }
 
@@ -325,5 +409,73 @@ callers(sym:BillingService::charge, depth=2)
         )
         .unwrap();
         assert_eq!(declared.authority, Authority::Binding);
+    }
+
+    #[test]
+    fn empty_frontmatter_and_trailing_blank_lines_compute_exact_line_offsets() {
+        let empty = "---\n---\n# Empty\n[[sym:foo]]\n";
+        let doc = parse_document_str(Path::new("docs/empty.md"), empty).unwrap();
+        assert_eq!(doc.body_line_offset, 2);
+        assert_eq!(doc.anchors.len(), 1);
+        assert_eq!(doc.anchors[0].line, 4);
+
+        let trailing_blank = "---\nid: x\n\n---\n# Blank\n[[sym:bar]]\n";
+        let doc2 = parse_document_str(Path::new("docs/blank.md"), trailing_blank).unwrap();
+        assert_eq!(doc2.id, "x");
+        assert_eq!(doc2.body_line_offset, 4);
+        assert_eq!(doc2.anchors[0].line, 6);
+    }
+
+    #[test]
+    fn four_dashes_or_suffixed_dashes_do_not_close_frontmatter() {
+        let with_hr = "---\nid: x\n----\n---foo\n---\n# Title\n[[sym:foo]]\n";
+        let doc = parse_document_str(Path::new("docs/hr.md"), with_hr);
+        // Because `----` and `---foo` do not close the frontmatter early, YAML fails
+        // on invalid syntax rather than silently truncating at `----`.
+        assert!(doc.is_err());
+
+        let valid_yaml_comment_or_unclosed = "---\n----\n# Title\n[[sym:foo]]\n";
+        let doc2 = parse_document_str(
+            Path::new("docs/unclosed.md"),
+            valid_yaml_comment_or_unclosed,
+        )
+        .unwrap();
+        assert_eq!(doc2.body_line_offset, 0);
+        assert_eq!(doc2.anchors[0].line, 4);
+    }
+
+    #[test]
+    fn inline_code_spans_follow_commonmark_backtick_run_matching() {
+        let md = concat!(
+            "# Inline\n\n",
+            "Ignore `` `[[sym:decoy_nested]]` `` and `[[sym:decoy_single]]`.\n",
+            "Unmatched ` keep [[sym:real_after_unmatched]].\n",
+        );
+        let doc = parse_document_str(Path::new("docs/inline.md"), md).unwrap();
+        let targets: Vec<&str> = doc.anchors.iter().map(|a| a.target.as_str()).collect();
+        assert_eq!(targets, vec!["real_after_unmatched"]);
+    }
+
+    #[test]
+    fn fences_and_headings_track_length_tildes_and_levels_1_to_6() {
+        let md = concat!(
+            "#### Level Four\n\n",
+            "````markdown\n",
+            "```rust\n",
+            "[[sym:decoy_in_4tick]]\n",
+            "```\n",
+            "````not_closing\n",
+            "[[sym:still_in_4tick]]\n",
+            "````\n\n",
+            "~~~sh\n",
+            "[[sym:decoy_in_tilde]]\n",
+            "~~~\n\n",
+            "###### Level Six\n",
+            "[[sym:real_in_h6]]\n",
+        );
+        let doc = parse_document_str(Path::new("docs/fences.md"), md).unwrap();
+        assert_eq!(doc.anchors.len(), 1);
+        assert_eq!(doc.anchors[0].target, "real_in_h6");
+        assert_eq!(doc.anchors[0].section.as_deref(), Some("###### Level Six"));
     }
 }

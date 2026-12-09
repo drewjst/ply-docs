@@ -331,6 +331,9 @@ pub fn build_lock(repo_root: &Path, kg: &KnowledgeGraph, syms: &SymbolIndex) -> 
         if doc.is_binding() {
             lock.docs.insert(doc.id.clone(), doc_text_hash(doc));
         }
+        if doc.is_inactive() {
+            continue;
+        }
         for anchor in &doc.anchors {
             let Some(key) = anchor_key(anchor) else {
                 continue;
