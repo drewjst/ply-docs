@@ -29,6 +29,10 @@ scripts/check-layering.sh
 step "tests"
 cargo test --workspace --locked
 
+step "PR report action scripts"
+cargo build -q --locked -p ply-docs
+scripts/action/test.sh target/debug/ply
+
 step "rustdoc"
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked
 
