@@ -9,7 +9,7 @@ tags: ["eval", "agents", "context", "measurement"]
 
 # Spec: Agent Context Eval
 
-This spec defines how to measure whether Ply makes a coding agent more accurate or cheaper than the same agent working without Ply. It's a design. Nothing in it is built.
+This spec defines how to measure whether Ply makes a coding agent more accurate or cheaper than the same agent working without Ply. The pilot harness is built under `eval/` and checks itself without a model call. No pilot run has happened, so this spec reports no result. The full run isn't built.
 
 Ply makes two claims to agents, and this eval tests both:
 
@@ -126,10 +126,28 @@ The harness is a workspace tool. It isn't shipped in the `ply` binary and doesn'
 | `eval/tasks/<id>/prompt.md` | The prompt the agent sees |
 | `eval/tasks/<id>/fixture.sh` | Optional. Changes the checkout before the run, such as adding superseded ADRs. |
 | `eval/graders/<id>/grade.sh` | The hidden grader. It exits 0 on pass and prints one JSON result line. |
-| `eval/arms/<arm>/` | The `.claude/settings.json` and hook scripts for each arm |
-| `eval/run.sh` | For each task, arm, and seed: creates a fresh `git worktree` at the pinned commit, runs the fixture, installs the arm, runs `claude -p`, saves the transcript, and runs the grader |
+| `eval/controls/<id>/` | Known final states for each grader: `pass-*` must pass and `fail-*` must fail |
+| `eval/arms/<arm>/` | The settings and mode for each arm. The hook scripts are shared, in `eval/arms/hooks/`. |
+| `eval/run.sh` | For each repetition, task, and arm: runs `eval/lib/run-one.sh`, then the report |
+| `eval/lib/run-one.sh` | Prepares a fresh clone at the pinned commit, runs the fixture, installs the arm, runs `claude -p`, saves the transcript and the diff, and runs the grader |
+| `eval/selftest.sh` | Checks the hooks, the metrics, every grader control, and the pipeline with a stub agent, without a model call |
 | `eval/report.py` | Reads results and transcripts and writes the per-arm, per-type tables. Python standard library only. |
 | `eval/results/` | Raw transcripts and result lines. Not committed. |
+
+## Pilot harness decisions
+
+Building the pilot changed or settled the following points of this design:
+
+- **Pinned commit**: runs start from `04c131a`, which predates this spec. At a later commit, the agent could read this spec, which lists the trap tasks and the graders.
+- **Clone, not worktree**: each run fetches only the pinned commit's history into a new repository. A `git worktree` shares refs with this repository, and those refs include the graders.
+- **Hidden setup**: the fixture and the replaced `AGENTS.md` are folded into the pinned commit, and the reflog is expired. Arm settings and hooks live outside the clone and reach `claude` through `--settings`. The clone's path doesn't contain the word "eval".
+- **One `AGENTS.md` for every arm**: every arm gets the version with the Ply instructions removed, so the arms differ only in their hooks. Under the earlier design, only arm A lost the line that forbids editing invariants, and that line alone could explain a difference between A and B′.
+- **No `ply` on `PATH`**: in every arm, the hooks call the `ply` binary built at the pinned commit by its absolute path. The agent can still run `cargo run -p ply-docs`, as in any arm.
+- **Wrong Ply**: arm C deletes every binding doc and, for each superseded doc, marks it active and deletes the doc that superseded it. The hooks run the same binary against that shadow copy, so the wrong bundle has the real bundle's format.
+- **Isolation**: `claude -p` runs with `--setting-sources project` and `--strict-mcp-config`, so the user's settings, hooks, and MCP servers don't load. The report lists the model, MCP servers, plugins, and skills that each session saw, so a leak shows up in the results. A Haiku session through the harness on 2026-12-08 confirmed that both hooks fire, that the user's `CLAUDE.md` and user skills don't load, and that Claude Code's built-in plugins and skills do load, the same in every arm.
+- **Seeds**: `claude -p` takes no seed. Each "seed" is one repetition.
+- **Orientation point**: the edit hook pauses the first edit, so the bundle arrives after the agent has found the file. Orientation metrics on edit tasks count up to the first edit that lands, which includes reading the bundle. Ply's per-file context therefore can't lower the cost of finding the file, and H3 on edit tasks tests only the session-start graph.
+- **Conflict explained**: the model judge isn't built. It needs 20 hand-labeled trap transcripts, which the pilot produces.
 
 ## Open questions
 

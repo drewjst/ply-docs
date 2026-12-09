@@ -1,0 +1,1 @@
+Add a `--summary` flag to `ply graph` that prints one line instead of the table: `docs=<n> anchors=<n>`, where `docs` is the number of docs and `anchors` is the sum of the anchor counts that `ply graph` prints for each doc.
