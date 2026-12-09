@@ -16,10 +16,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
 use ply_core::{
-    build_lock, build_pr_report, diff_locks, extract_doc_section, load_lock, parse_lock,
-    render_pr_markdown, unified_diff, unified_diff_paths, verify, AnchorKind, DriftEvidence,
-    DriftStatus, Evidence, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport,
-    Severity, LOCK_PATH,
+    build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
+    parse_lock, render_pr_markdown, unified_diff, unified_diff_paths, verify, write_lock_atomic,
+    AnchorKind, DriftEvidence, DriftStatus, Evidence, KnowledgeGraph, Lock, LockDiff, LockState,
+    PlyConfig, PrReport, Severity, LOCK_PATH,
 };
 
 #[derive(Parser)]
@@ -58,7 +58,14 @@ enum Commands {
         json: bool,
     },
     /// Acknowledge the current docs and code, and rewrite .ply/anchors.lock.
-    Ack,
+    Ack {
+        /// Specific doc IDs to acknowledge; omit to acknowledge the entire repository.
+        #[arg(value_name = "DOC_ID")]
+        docs: Vec<String>,
+        /// Preview what would be acknowledged without writing .ply/anchors.lock.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Show unacknowledged drift and acknowledged lock changes since a git ref.
     Diff {
         /// Git ref to compare against, for example `main` or `origin/main`.
@@ -137,7 +144,7 @@ fn run() -> Result<ExitCode> {
     match cli.command {
         Commands::Init => cmd_init(&root),
         Commands::Check { strict, json } => cmd_check(&root, strict, json),
-        Commands::Ack => cmd_ack(&root),
+        Commands::Ack { docs, dry_run } => cmd_ack(&root, &docs, dry_run),
         Commands::Diff { base, format, json } => {
             let fmt = if json {
                 DiffFormat::Json
@@ -234,38 +241,61 @@ fn exit_code(passed: bool) -> ExitCode {
     }
 }
 
-fn cmd_ack(root: &Path) -> Result<ExitCode> {
+fn cmd_ack(root: &Path, doc_ids: &[String], dry_run: bool) -> Result<ExitCode> {
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
     let previous = load_lock(root)?;
-    let lock = build_lock(root, &kg, &syms);
+    let lock = if doc_ids.is_empty() {
+        build_lock(root, &kg, &syms)
+    } else {
+        build_scoped_lock(root, &kg, &syms, &previous, doc_ids)?
+    };
 
-    let lock_path = root.join(LOCK_PATH);
-    if let Some(dir) = lock_path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(&lock_path, lock.render()?)?;
-    println!(
-        "updated {} ({} binding docs, {} anchors locked)",
-        lock_path.display(),
-        lock.docs.len(),
-        lock.binds.len() + lock.files.len()
-    );
-
-    // Say exactly what this ack accepted, so that it is a decision and not a reflex.
-    match previous {
-        LockState::Loaded(prev) => {
-            let diff = diff_locks(&prev, &lock);
-            if diff.is_empty() {
-                println!("nothing changed since the last ack");
-            } else {
-                println!("this ack accepted:");
-                print_lock_diff(&diff, &kg);
+    if dry_run {
+        let lock_path = root.join(LOCK_PATH);
+        println!(
+            "dry run: {} would not be modified ({} binding docs, {} anchors)",
+            lock_path.display(),
+            lock.docs.len(),
+            lock.binds.len() + lock.files.len()
+        );
+        match previous {
+            LockState::Loaded(prev) => {
+                let diff = diff_locks(&prev, &lock);
+                if diff.is_empty() {
+                    println!("nothing would change since the last ack");
+                } else {
+                    println!("this ack would accept:");
+                    print_lock_diff(&diff, &kg);
+                }
             }
+            LockState::Legacy => println!("would replace a version 1 lock; every record is new"),
+            LockState::Missing => println!("would create the lock; every record is new"),
         }
-        LockState::Legacy => println!("replaced a version 1 lock; every record is new"),
-        LockState::Missing => println!("created the lock; every record is new"),
+    } else {
+        let lock_path = write_lock_atomic(root, &lock)?;
+        println!(
+            "updated {} ({} binding docs, {} anchors locked)",
+            lock_path.display(),
+            lock.docs.len(),
+            lock.binds.len() + lock.files.len()
+        );
+
+        // Say exactly what this ack accepted, so that it is a decision and not a reflex.
+        match previous {
+            LockState::Loaded(prev) => {
+                let diff = diff_locks(&prev, &lock);
+                if diff.is_empty() {
+                    println!("nothing changed since the last ack");
+                } else {
+                    println!("this ack accepted:");
+                    print_lock_diff(&diff, &kg);
+                }
+            }
+            LockState::Legacy => println!("replaced a version 1 lock; every record is new"),
+            LockState::Missing => println!("created the lock; every record is new"),
+        }
     }
 
     let report = verify(root, &kg, &syms, &LockState::Loaded(lock), &cfg);
@@ -273,10 +303,17 @@ fn cmd_ack(root: &Path) -> Result<ExitCode> {
         .diagnostics
         .iter()
         .filter(|d| matches!(d.code, "E_BROKEN_ANCHOR" | "E_AMBIGUOUS_ANCHOR"))
+        .filter(|d| {
+            doc_ids.is_empty()
+                || d.doc
+                    .as_deref()
+                    .is_some_and(|id| doc_ids.iter().any(|target| target == id))
+        })
         .count();
     if unresolved > 0 {
+        let verb = if dry_run { "would not be" } else { "were not" };
         eprintln!(
-            "warning: {unresolved} anchors do not resolve and were not locked; run `ply check` for details"
+            "warning: {unresolved} anchors do not resolve and {verb} locked; run `ply check` for details"
         );
     }
     Ok(ExitCode::SUCCESS)
@@ -1057,7 +1094,7 @@ mod tests {
         git(&root, &["init", "-b", "main"]);
         git(&root, &["config", "user.email", "test@example.com"]);
         git(&root, &["config", "user.name", "Test"]);
-        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "initial"]);
         root
@@ -1132,7 +1169,7 @@ mod tests {
         assert!(diff.contains("+    amount + 2"), "{diff}");
 
         // After `ply ack`: listed under "Acknowledged in this change" with paired evidence.
-        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
         let (kg, after) = build_diff_report(&root, "main", true).unwrap();
         let md_after = render_pr_markdown(&after, &kg);
         fs::remove_dir_all(&root).unwrap();
@@ -1166,7 +1203,7 @@ mod tests {
             "---\nid: inv/new-rule\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# New rule\n",
         )
         .unwrap();
-        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
 
         let (kg, report) = build_diff_report(&root, "main", false).unwrap();
         let md = render_pr_markdown(&report, &kg);
@@ -1207,7 +1244,7 @@ mod tests {
             "---\nid: inv/charge\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# Charge invariant\n\n## Guarantees\n\n[[sym:charge]] and [[file:blob.bin]].\n",
         )
         .unwrap();
-        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "add binary file anchor"]);
 
@@ -1241,7 +1278,7 @@ mod tests {
             "---\nid: inv/main-only\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# Main only\n",
         )
         .unwrap();
-        assert_eq!(cmd_ack(&root).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "add binding doc on main"]);
 
@@ -1384,5 +1421,115 @@ mod tests {
         let diff = report.evidence[0].symbol_diff.as_deref().unwrap();
         assert!(diff.contains("--- a/src/lib.rs"), "{diff}");
         assert!(diff.contains("+++ b/src/billing.rs"), "{diff}");
+    }
+
+    #[test]
+    fn ack_dry_run_does_not_modify_lock_file() {
+        let root = init_fixture_repo("ack-dry-run");
+        let lock_path = root.join(LOCK_PATH);
+        let before = fs::read_to_string(&lock_path).unwrap();
+
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 42\n}\n",
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root, &[], true).unwrap(), ExitCode::SUCCESS);
+        let after = fs::read_to_string(&lock_path).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(cmd_check(&root, true, false).unwrap(), ExitCode::FAILURE);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn scoped_ack_cli_clears_one_doc_rejects_unknown_and_supports_dry_run() {
+        let root = env::temp_dir().join(format!("ply-cli-scoped-ack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("docs/invariants")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("ply.toml"),
+            "[project]\nname = \"fixture\"\ndocs = [\"docs\"]\ncode = [\"src\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn alpha(x: u64) -> u64 { x + 1 }\npub fn beta(x: u64) -> u64 { x + 2 }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/invariants/alpha.md"),
+            "---\nid: inv/alpha\nkind: invariant\n---\n# Alpha\n\n[[sym:alpha]]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/invariants/beta.md"),
+            "---\nid: inv/beta\nkind: invariant\n---\n# Beta\n\n[[sym:beta]]\n",
+        )
+        .unwrap();
+
+        // Scoped ack on missing lock must fail without creating lock.
+        let missing_err = cmd_ack(&root, &["inv/alpha".to_string()], false).unwrap_err();
+        assert!(missing_err
+            .to_string()
+            .contains("run `ply ack` without arguments"));
+        assert!(!root.join(LOCK_PATH).exists());
+
+        // Create initial lock, then edit both functions.
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn alpha(x: u64) -> u64 { x + 10 }\npub fn beta(x: u64) -> u64 { x + 20 }\n",
+        )
+        .unwrap();
+
+        let lock_before = fs::read_to_string(root.join(LOCK_PATH)).unwrap();
+        // Unknown doc ID fails without modifying lock.
+        assert!(cmd_ack(&root, &["inv/does-not-exist".to_string()], false).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join(LOCK_PATH)).unwrap(),
+            lock_before
+        );
+
+        // Dry run does not modify lock.
+        assert_eq!(
+            cmd_ack(&root, &["inv/alpha".to_string()], true).unwrap(),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(LOCK_PATH)).unwrap(),
+            lock_before
+        );
+
+        // Scoped ack of inv/alpha clears inv/alpha and leaves inv/beta drifted.
+        assert_eq!(
+            cmd_ack(&root, &["inv/alpha".to_string()], false).unwrap(),
+            ExitCode::SUCCESS
+        );
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let lock = load_lock(&root).unwrap();
+        let report = verify(&root, &kg, &syms, &lock, &cfg);
+        assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+        assert_eq!(report.diagnostics[0].doc.as_deref(), Some("inv/beta"));
+        assert_eq!(report.diagnostics[0].code, "W_BODY_DRIFT");
+
+        // Scoped ack on a version 1 legacy lock fails without overwriting it.
+        let legacy = r#"{"version":1,"entries":{}}"#;
+        fs::write(root.join(LOCK_PATH), legacy).unwrap();
+        let legacy_err = cmd_ack(&root, &["inv/alpha".to_string()], false).unwrap_err();
+        assert!(legacy_err
+            .to_string()
+            .contains("run `ply ack` without arguments"));
+        assert_eq!(fs::read_to_string(root.join(LOCK_PATH)).unwrap(), legacy);
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }
