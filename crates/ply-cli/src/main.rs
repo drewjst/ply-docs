@@ -1562,6 +1562,49 @@ mod tests {
     }
 
     #[test]
+    fn ply_check_reports_sql_drift_on_a_fixture() {
+        let files = &[(
+            "db/schema.sql",
+            "CREATE TABLE billing.invoices (\n  id bigserial PRIMARY KEY,\n  amount_cents bigint NOT NULL\n);\n\nCREATE VIEW open_invoices AS SELECT id FROM billing.invoices WHERE paid = false;\n\nCREATE FUNCTION add_fee(amount bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT amount + 30 $$;\n",
+        )];
+        let doc = "[[sym:invoices::amount_cents]] is in cents, [[sym:billing::invoices]] is the ledger, [[sym:open_invoices]] lists unpaid invoices, and [[sym:add_fee]] adds the fee.";
+        let file = "db/schema.sql";
+        assert_drift_cases(
+            "sql",
+            files,
+            doc,
+            &[
+                (
+                    file,
+                    "amount_cents bigint NOT NULL",
+                    "amount_cents numeric NOT NULL",
+                    &["E_SIGNATURE_DRIFT", "E_SIGNATURE_DRIFT"],
+                ),
+                (file, "paid = false", "paid = true", &["W_BODY_DRIFT"]),
+                (file, "amount + 30", "amount + 31", &["W_BODY_DRIFT"]),
+                (
+                    file,
+                    "add_fee(amount bigint)",
+                    "add_fee(amount int)",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    file,
+                    "CREATE TABLE billing.invoices (\n  id bigserial PRIMARY KEY,",
+                    "-- The ledger.\ncreate table billing.invoices\n(\n    id BIGSERIAL primary key,",
+                    &[],
+                ),
+                (
+                    file,
+                    "amount_cents bigint",
+                    "amount bigint",
+                    &["E_BROKEN_ANCHOR", "E_SIGNATURE_DRIFT"],
+                ),
+            ],
+        );
+    }
+
+    #[test]
     fn cmd_check_passes_clean_fails_strict_on_drift_and_reports_index_notes() {
         let root = init_fixture_repo("check-notes");
         assert_eq!(cmd_check(&root, true, false).unwrap(), ExitCode::SUCCESS);

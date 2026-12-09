@@ -1,6 +1,6 @@
 # HANDOFF — ply-docs
 State:    building
-Next:     Write the SQL section of `docs/specs/v0.2.x-languages.md` (symbols, dialects, what is unindexed, what each hash covers), then build the SQL adapter with `tree-sitter-sequel` 0.3.13.
+Next:     Commit the SQL adapter once `scripts/check.sh` passes, then write the incremental-recomputation design as a spec section and ask the user to approve it before building.
 Blockers: none
 Decisions this session (2026-12-09, v0.2.x languages, branch `claude/v02x-languages-737211`):
 - JavaScript reuses the TypeScript adapter's walk, names, tests, and normalization, with the TSX grammar for `.js`, `.jsx`, `.mjs`, and `.cjs`, because `.js` files hold JSX in React projects. Rejected: adding `tree-sitter-javascript` (a second grammar with the same node kinds), and the non-TSX grammar (fails on JSX).
@@ -9,8 +9,11 @@ Decisions this session (2026-12-09, v0.2.x languages, branch `claude/v02x-langua
 - Proto corpus: 315 files, 11,308 symbols, 100% stable under two clang-format styles; field-number control caught 259 of 261 (2 misses are file-level options).
 - CommonJS `exports.x = ...` and `module.exports.x = ...` at the top level are symbols. An alias (`exports.x = x`) is not. Rejected for now: `Foo.prototype.bar = ...` and members of `module.exports = { ... }`.
 - Grammars picked: `tree-sitter-proto` 0.6.1 and `tree-sitter-sequel` 0.3.13 (DerekStride's grammar). Both MIT, ABI 15, on `tree-sitter-language` 0.1, so they load in tree-sitter 0.25.
-- The `.venv`/`vendor` and non-UTF-8 gaps are already fixed in code (`SKIPPED_DIRS` and `unreadable_files` in `crates/ply-ast/src/lib.rs`), but the v0.2.x spec's "Out of scope" still lists them.
+- SQL: names come from the SQL (`billing::invoices`), not the path; case kept, quotes stripped. Symbols are tables, columns, named constraints, views, materialized views, functions, procedures, types, and named indexes. Formatting = keyword case, `AS` before an alias, and unquoted function/language name case. Rejected: folding all identifier case (MySQL table names are case-sensitive; `"Amount"` differs from `amount`).
+- SQL error recovery (70% of corpus files have a syntax error): statements inside a top-level `ERROR` are indexed (`\echo` lines); a statement starts after the last `;` before its name and must start `CREATE` + modifier keywords + kind keyword, else it isn't a symbol; `ERROR` boundaries aren't hashed; skipped text inside an `ERROR` is hashed. Without these, 17 of 1,523 symbols were spurious (10 named `OPERATOR`) and 20 hashes moved under reformatting. Rejected: trimming trailing `ERROR`s at the first `;` (a broken PL/pgSQL body would lose its text).
+- SQL corpus (316 files): no formatter installed, so a harness rewrites from the tree (keyword/function case, `AS`, whitespace). 1,502 and 1,505 of 1,507 unchanged, 0 hash changes; the rest are whole statements that recovery moves in or out of an error. Control: 204 of 204 detected.
+- The `.venv`/`vendor` and non-UTF-8 gaps are already fixed in code (`SKIPPED_DIRS` and `unreadable_files` in `crates/ply-ast/src/lib.rs`), but the v0.2.x spec's "Out of scope" still lists them. Fix in the final docs sync.
 Earlier decisions (still in force):
 - v0.3 order: scan measurement, PR report Action, scoped ack, drift severity ADR, stdio MCP. LSP moves to v0.4. MCP waits for the eval pilot.
 - Binding authority is declared in frontmatter, never inferred from a path (ADR-002 decision 6).
-Pointers: `crates/ply-ast/src/lang/javascript.rs` · `assert_drift_cases` in `crates/ply-cli/src/main.rs` (end-to-end `ply check` drift fixture, reusable per language) · measurement harness in the session scratchpad (`jsm/`), not in the repo · specs: `docs/specs/v0.2.x-languages.md`.
+Pointers: `crates/ply-ast/src/lang/sql.rs` (`own_children`, `error_with_skipped_text`) · `assert_drift_cases` in `crates/ply-cli/src/main.rs` · measurement harness in the session scratchpad (`jsm/harness`, `sm/`), not in the repo · spec: `docs/specs/v0.2.x-languages.md` (SQL section, "Error recovery", "Measured stability").

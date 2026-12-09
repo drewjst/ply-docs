@@ -55,6 +55,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Normalization","symbol":"ply_ast::lang::Normalization","sig":"a26fac214b488d54","body":"66603cdf74997951"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Proto","symbol":"ply_ast::lang::proto::Proto","sig":"e00b9f0924b51640","body":"e00b9f0924b51640"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Python","symbol":"ply_ast::lang::python::Python","sig":"e46a7a78fc77f045","body":"e46a7a78fc77f045"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:Sql","symbol":"ply_ast::lang::sql::Sql","sig":"ce8cda61a19c2d0e","body":"ce8cda61a19c2d0e"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Structure","symbol":"ply_ast::lang::Structure","sig":"4e6fb201e34e9f9f","body":"7ff5dc1b99b78ae7"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::build_from_repo","symbol":"ply_ast::SymbolIndex::build_from_repo","sig":"081cad5cb67b601b","body":"d851d53d868769b3"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::files_with_syntax_errors","symbol":"ply_ast::SymbolIndex::files_with_syntax_errors","sig":"3e13b4dc90f4f5d7","body":"83ad4ce31303d579"}
@@ -107,6 +108,16 @@
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_reindenting_a_block_is_detected_and_resizing_indentation_is_not","symbol":"ply_ast::lang::python::tests::python_reindenting_a_block_is_detected_and_resizing_indentation_is_not","sig":"1f058b80d844eb54","body":"7564ea4ec2de5ff0"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_skipping_a_test_is_a_signature_change","symbol":"ply_ast::lang::python::tests::python_skipping_a_test_is_a_signature_change","sig":"9996c6a3ac7ac24d","body":"8fbbd34a123cca8e"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:python_test_anchors_resolve_only_to_tests","symbol":"ply_ast::lang::python::tests::python_test_anchors_resolve_only_to_tests","sig":"4691a2460e5eb1c2","body":"73d292de4d536d29"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_ambiguous_names_are_reported_and_resolved_by_qualifying","symbol":"ply_ast::lang::sql::tests::sql_ambiguous_names_are_reported_and_resolved_by_qualifying","sig":"2c167bdce3bcd0d8","body":"de54c9a59940b64e"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_column_changes_are_signature_drift_on_the_column_and_its_table","symbol":"ply_ast::lang::sql::tests::sql_column_changes_are_signature_drift_on_the_column_and_its_table","sig":"0755c17ea0e27e6c","body":"0ec1d375d5a1b689"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_declarations_are_named_by_schema_and_table","symbol":"ply_ast::lang::sql::tests::sql_declarations_are_named_by_schema_and_table","sig":"8e0a534b1f3951fe","body":"f7b8d9a8d0d60654"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_error_boundaries_that_move_with_whitespace_are_not_hashed","symbol":"ply_ast::lang::sql::tests::sql_error_boundaries_that_move_with_whitespace_are_not_hashed","sig":"16fa59debb97b2b9","body":"7f7909c49c854626"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_formatting_and_comments_do_not_change_hashes","symbol":"ply_ast::lang::sql::tests::sql_formatting_and_comments_do_not_change_hashes","sig":"63641266d55b143b","body":"2274f6fab8241260"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_function_and_view_definitions_are_bodies","symbol":"ply_ast::lang::sql::tests::sql_function_and_view_definitions_are_bodies","sig":"2923b5132656bb05","body":"13c99c3e2d8210f1"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_statements_after_a_psql_meta_command_are_indexed","symbol":"ply_ast::lang::sql::tests::sql_statements_after_a_psql_meta_command_are_indexed","sig":"8bee59c1a2ead5c3","body":"7678bb09798f769e"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_statements_joined_by_error_recovery_are_split_at_the_semicolon","symbol":"ply_ast::lang::sql::tests::sql_statements_joined_by_error_recovery_are_split_at_the_semicolon","sig":"9e307dc40059cd4c","body":"c117b61835eb1bf6"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_text_skipped_inside_a_syntax_error_is_hashed","symbol":"ply_ast::lang::sql::tests::sql_text_skipped_inside_a_syntax_error_is_hashed","sig":"78c5ee681f5343c8","body":"fc9c930695a8b9f0"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:sql_token_changes_are_drift","symbol":"ply_ast::lang::sql::tests::sql_token_changes_are_drift","sig":"7dd353dd796ea73a","body":"fd94a6fd773661ae"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_ambiguous_names_are_reported_and_resolved_by_qualifying","symbol":"ply_ast::lang::typescript::tests::typescript_ambiguous_names_are_reported_and_resolved_by_qualifying","sig":"1f4d3ad5186a19ed","body":"672948def94e3296"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_arrow_functions_in_a_signature_are_part_of_it","symbol":"ply_ast::lang::typescript::tests::typescript_arrow_functions_in_a_signature_are_part_of_it","sig":"5c544f04df15a8a2","body":"14ad08af016b539e"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:typescript_body_change_late_in_a_long_function_is_detected","symbol":"ply_ast::lang::typescript::tests::typescript_body_change_late_in_a_long_function_is_detected","sig":"42e0770784e43e18","body":"36269e7ee6135b6b"}
@@ -139,6 +150,6 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted","symbol":"ply_core::lock::tests::scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted","sig":"98187627c9cd8bf3","body":"7e91272421ff208b"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_errors_on_missing_or_v1_lock","symbol":"ply_core::lock::tests::scoped_ack_errors_on_missing_or_v1_lock","sig":"188f1436ee945430","body":"0dcde4d7254b8af8"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_rejects_unknown_doc_id_without_writing_lock","symbol":"ply_core::lock::tests::scoped_ack_rejects_unknown_doc_id_without_writing_lock","sig":"2a1865d98c33f50c","body":"8201838599ec73c0"}
-{"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"38f3f2ecea1aea39"}
+{"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"94a20fc6270293cf"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"80e382ea3f2c2bac"}
