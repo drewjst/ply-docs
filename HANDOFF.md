@@ -1,6 +1,6 @@
 # HANDOFF — ply-docs
 State:    review
-Next:     Read the first GitHub run of the action on this branch's PR (`ply-report.yml`, `uses: ./`) and CI's `scripts/check.sh`, and fix what fails. Then land the four PRs in this order: this one, v0.2.x, v0.4 rebased on v0.2.x, then the eval branch. Then decide the release version and push the first tag to exercise `release.yml`.
+Next:     PR #17's first GitHub run passed: all 3 checks are green, and the action built ply from source and posted the expected report comment (3 acknowledgments, 0 unacknowledged). Land the four PRs in this order: this one, v0.2.x, v0.4 rebased on v0.2.x, then the eval branch. Then decide the release version and push the first tag to exercise `release.yml`.
 Blockers: Tagging waits for the owner. The first release tag must equal `v` + the workspace version, which is `0.1.0`, although the README and landing page say v0.2 and v0.3. The v0.2.x and v0.4 branches overlap in 7 files, including `.ply/anchors.lock` and `crates/ply-cli/src/main.rs`.
 Decisions this session (2026-12-09):
 - The PR report ships as a composite action at the repo root (`action.yml`), so other repos write `uses: drewjst/ply-docs@<ref>`. Rejected: a reusable workflow (`workflow_call`), because a caller can't add steps around it.
