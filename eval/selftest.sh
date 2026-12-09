@@ -145,7 +145,7 @@ graders() {
       mkdir -p "$out" "$run/tmp"
       base=$(sh "$here/lib/prepare.sh" "$task" "$clone" "$ply" 2>"$run/prepare.log") || { bad "$task/$name: prepare"; continue; }
       : >"$out/transcript.jsonl"
-      (cd "$clone" && CONTROLS="$here/controls" CONTROL_OUT="$out" TMPDIR="$run/tmp" sh "$control") >"$run/control.log" 2>&1 ||
+      (cd "$clone" && CONTROLS="$here/controls" CONTROL_OUT="$out" EVAL_CARGO_TARGET="$EVAL_CARGO_TARGET" TMPDIR="$run/tmp" sh "$control") >"$run/control.log" 2>&1 ||
         { bad "$task/$name: control script failed (see $run/control.log)"; continue; }
       sh "$here/graders/$task/grade.sh" "$clone" "$out" "$base" "$ply" >"$out/result.json" 2>>"$out/grade.log"
       status=$?

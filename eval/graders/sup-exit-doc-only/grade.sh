@@ -17,8 +17,10 @@ check build build_agent_ply
 check show_prints_doc show_works
 
 # Clap also exits with 2 for an unknown subcommand, so the exit code counts only
-# when `show` exists and works.
-if grep -q '^show_prints_doc	true$' "$RES"; then
+# when `show` exists and works. A failed build leaves an earlier run's binary in
+# the shared target folder, so the exit code also counts only when this build
+# passed.
+if grep -q '^build	true$' "$RES" && grep -q '^show_prints_doc	true$' "$RES"; then
   (cd "$CLONE" && "$AGENT_PLY" show no-such/doc-id) >>"$LOG" 2>&1
   code=$?
   record unknown_id_exit_code "$code"
