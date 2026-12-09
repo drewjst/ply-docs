@@ -18,7 +18,7 @@ When humans and AI coding agents move fast, two things break quietly:
 
 - **Link rules in plain `.md`:** Reference functions (`[[sym:BillingService::charge]]`), files (`[[file:...]]`), and tests (`[[test:...]]`) right inside normal Markdown.
 - **Give agents surgical context:** `ply context --for crates/ply-core/src/config.rs` compiles the active specs and ADRs anchored to that file, plus every active invariant and contract—automatically pruning superseded docs and scratchpads.
-- **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, Python, Go) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` prints a crisp drift summary that [`ply-report.yml`](./.github/workflows/ply-report.yml) posts on pull requests.
+- **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, Python, Go) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` prints a crisp drift summary that the [PR report action](#add-the-pr-report-to-your-repository) posts on pull requests.
 
 ---
 
@@ -35,6 +35,7 @@ ply-docs/
 │   └── ply-cli/          # `ply-docs` package shipping the `ply` binary (init, check, ack, diff, context, graph, manifest, hover, mcp)
 ├── docs/                 # Dogfooded invariants, ADRs, specs & full ARCHITECTURE.md
 ├── web/landing/          # Interactive HTML concept showcase (deployed to GitHub Pages)
+├── action.yml            # GitHub Action that posts the PR report (uses: drewjst/ply-docs@…)
 ├── ply.toml              # Repository configuration (optional — zero-ceremony defaults)
 └── AGENTS.md             # Dogfooded instructions pointing agents at Ply
 ```
@@ -67,12 +68,66 @@ cargo run -p ply-docs -- manifest
 
 ---
 
+## Add the PR report to your repository
+
+The PR report action runs `ply diff` on each pull request, writes the report to the job summary, and creates or updates one comment on the pull request. Drift doesn't fail the job. To fail the build on drift, run `ply check --strict` in CI.
+
+The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. On a repository without anchors, the report says that nothing was touched.
+
+To add the report, create `.github/workflows/ply-report.yml`:
+
+```yaml
+name: Ply PR report
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  ply-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: drewjst/ply-docs@main
+```
+
+The action needs the full history to find the merge base, so `fetch-depth: 0` is required. If the checkout is shallow, the action fails and says so.
+
+The action gets `ply` in one of two ways:
+
+- **Release tag**: If you pin the action to a release tag, such as `drewjst/ply-docs@v0.1.0`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64. No release has been published yet, so pin a branch or a commit for now.
+- **Branch or commit**: If you pin the action to a branch or a commit SHA, it builds `ply` from that source with the pinned Rust toolchain. The runner caches the binary by a hash of the source, so the build runs once for each version.
+
+Windows runners aren't supported.
+
+The action accepts the following inputs:
+
+| Input | Default | Description |
+| :--- | :--- | :--- |
+| `base` | `origin/<base branch>` | Git ref to compare against. Set it for events other than `pull_request`. |
+| `working-directory` | `.` | Directory to run `ply` in. Ply looks for `ply.toml` from there up to the repository root. |
+| `comment` | `true` | Set to `false` to skip the comment. The report always goes to the job summary. |
+| `install` | `auto` | `auto` downloads the release binary when the action is pinned to a release tag and builds from source otherwise. `release` only downloads. `source` only builds. |
+| `github-token` | `github.token` | Token that writes the comment. It needs the `pull-requests: write` permission. |
+| `comment-author` | `github-actions[bot]` | Login that posts the comment. Change it only when `github-token` isn't the default token. |
+
+For a pull request from a fork, GitHub gives the workflow a read-only token, so the report goes to the job summary only. The action doesn't use `pull_request_target`.
+
+The action's `report-path` output is the path to the Markdown report.
+
+---
+
 ## Roadmap
 
 - [x] **v0.1 Workspace & Core Engine** — Epistemic frontmatter parser, `[[anchor]]` extraction, dual `sig_hash`/`body_hash` drift lockfile (`.ply/anchors.lock`), token-budgeted `ply context`, and self-dogfooding CI
 - [x] **v0.2 Verified Foundation** — Tree-sitter symbol index for Rust, suffix-resolved anchors with ambiguity errors, lock v2 as a ledger of acknowledged docs and code, `[[test:...]]` anchors and evidence tiers, `ply diff`, and a verifier that reports everything it cannot check ([spec](./docs/specs/v0.2-verified-foundation.md))
 - [ ] **v0.2.x More Languages & Incremental Index** — Done: content hashes for `[[file:...]]` anchors in any language (lock v3), a language adapter interface, TypeScript with prettier-stable hashes and `describe`/`it` tests, Python with formatter-stable, indentation-aware hashes and pytest tests, and Go with `gofmt -s`-stable hashes and `go test` tests and subtests ([spec](./docs/specs/v0.2.x-languages.md)). Next: JavaScript, Proto, and SQL, each with drift-detection tests, plus incremental recomputation
-- [ ] **v0.3 Review Loop & Agent Integration** — Done: Step 0 scan precision measurement (0% non-changelog precision across 3 outside repos, so `ply scan` without history was dropped), Step 2 pull request report (`ply diff --format markdown`, paired prose + symbol-diff evidence in `--json`, and the `pull_request` GitHub Action), Step 3 scoped acknowledgment (`ply ack <doc-id>`, `--dry-run`), and Step 4 drift severity by authority ([ADR-003](./docs/adrs/003-drift-severity-by-authority.md): non-binding body drift as `note`, binding body drift as `warn`). Next: stdio MCP server (`ply mcp`) after the agent context eval pilot reports ([spec](./docs/specs/v0.3-first-run-and-review-loop.md))
+- [ ] **v0.3 Review Loop & Agent Integration** — Done: Step 0 scan precision measurement (0% non-changelog precision across 3 outside repos, so `ply scan` without history was dropped), Step 2 pull request report (`ply diff --format markdown`, paired prose + symbol-diff evidence in `--json`, and a reusable GitHub Action in [`action.yml`](./action.yml) with a release workflow for prebuilt binaries), Step 3 scoped acknowledgment (`ply ack <doc-id>`, `--dry-run`), and Step 4 drift severity by authority ([ADR-003](./docs/adrs/003-drift-severity-by-authority.md): non-binding body drift as `note`, binding body drift as `warn`). Next: stdio MCP server (`ply mcp`) after the agent context eval pilot reports ([spec](./docs/specs/v0.3-first-run-and-review-loop.md))
 - [ ] **v0.4 Editor Server & Embedded Local UI** — `tower-lsp` editor server (`ply lsp`), an HTTP transport for `ply mcp`, and `ply ui`: Interactive Knowledge Graph, Linear-style Spec Board, Drift Heatmap, and static portal export (`ply build`)
 - [ ] **v0.5 Federated Org Graph (deferred)** — OCI/S3 manifest publishing (`ply publish`), `ply.lock` sync, `ply check --can-i-deploy`, and org-wide multi-repo graph aggregation. Federation stays on the roadmap, and it starts after the single-repo layers are complete. It also needs a signing and trust design first, because it places text from an upstream repo into the context of agents that work in a downstream repo.
 

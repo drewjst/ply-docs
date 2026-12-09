@@ -1,0 +1,92 @@
+// Stub-driven tests for scripts/action/post-comment.js. Each case checks the
+// GitHub API calls the script makes, not just its return value.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const assert = require('assert');
+
+const modPath = process.argv[2];
+const postComment = require(modPath);
+const MARKER = '<!-- ply-pr-report -->';
+
+const reportPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ply-')), 'r.md');
+fs.writeFileSync(reportPath, 'Ply (`origin/main`): **1 unacknowledged**\n');
+
+function stub({ comments = [], failWith } = {}) {
+  const calls = [];
+  const github = {
+    paginate: async (fn, args) => { calls.push(['list', args]); if (failWith) throw failWith; return comments; },
+    rest: {
+      issues: {
+        listComments: () => {},
+        updateComment: async (args) => { calls.push(['update', args]); },
+        createComment: async (args) => { calls.push(['create', args]); },
+      },
+    },
+  };
+  const logs = [];
+  const core = { info: (m) => logs.push(m) };
+  return { github, core, calls, logs };
+}
+
+const sameRepo = { full_name: 'o/r' };
+const prContext = (head = sameRepo) => ({
+  repo: { owner: 'o', repo: 'r' },
+  payload: { pull_request: { number: 7, head: { repo: head }, base: { repo: sameRepo } } },
+});
+
+let passed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log(`PASS: ${name}`); }
+  catch (e) { console.log(`FAIL: ${name}: ${e.message}`); process.exitCode = 1; }
+}
+
+(async () => {
+  await test('no pull request: no API call', async () => {
+    const s = stub();
+    const r = await postComment({ ...s, context: { repo: {}, payload: {} } }, { reportPath });
+    assert.strictEqual(r, 'skipped'); assert.strictEqual(s.calls.length, 0);
+  });
+  await test('fork pull request: no API call', async () => {
+    const s = stub();
+    const r = await postComment({ ...s, context: prContext({ full_name: 'fork/r' }) }, { reportPath });
+    assert.strictEqual(r, 'skipped'); assert.strictEqual(s.calls.length, 0);
+  });
+  await test('first report: creates one comment that starts with the marker', async () => {
+    const s = stub();
+    const r = await postComment({ ...s, context: prContext() }, { reportPath });
+    assert.strictEqual(r, 'created');
+    const create = s.calls.find((c) => c[0] === 'create');
+    assert.ok(create.body === undefined && create[1].body.startsWith(`${MARKER}\nPly`));
+    assert.strictEqual(create[1].issue_number, 7);
+  });
+  await test('previous report by the bot: updates it, creates nothing', async () => {
+    const s = stub({ comments: [{ id: 42, user: { login: 'github-actions[bot]' }, body: `${MARKER}\nold` }] });
+    const r = await postComment({ ...s, context: prContext() }, { reportPath });
+    assert.strictEqual(r, 'updated');
+    assert.deepStrictEqual(s.calls.map((c) => c[0]), ['list', 'update']);
+    assert.strictEqual(s.calls[1][1].comment_id, 42);
+  });
+  await test('marker comment by someone else: not edited, new comment created', async () => {
+    const s = stub({ comments: [{ id: 9, user: { login: 'mallory' }, body: `${MARKER}\nfake` }] });
+    const r = await postComment({ ...s, context: prContext() }, { reportPath });
+    assert.strictEqual(r, 'created');
+    assert.ok(!s.calls.some((c) => c[0] === 'update'));
+  });
+  await test('custom comment-author: finds that author\'s comment', async () => {
+    const s = stub({ comments: [{ id: 5, user: { login: 'ply-bot[bot]' }, body: `${MARKER}\nold` }] });
+    const r = await postComment({ ...s, context: prContext() }, { reportPath, author: 'ply-bot[bot]' });
+    assert.strictEqual(r, 'updated'); assert.strictEqual(s.calls[1][1].comment_id, 5);
+  });
+  await test('403 Forbidden: skipped without failing', async () => {
+    const s = stub({ failWith: Object.assign(new Error('forbidden'), { status: 403 }) });
+    const r = await postComment({ ...s, context: prContext() }, { reportPath });
+    assert.strictEqual(r, 'skipped');
+  });
+  await test('other API errors fail the step', async () => {
+    const s = stub({ failWith: Object.assign(new Error('boom'), { status: 500 }) });
+    await assert.rejects(postComment({ ...s, context: prContext() }, { reportPath }), /boom/);
+  });
+  console.log(`${passed} passed`);
+})();

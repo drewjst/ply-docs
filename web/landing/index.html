@@ -1556,7 +1556,7 @@ authority: binding
               <span class="status-pill status-signal">AGENTS.md + CI</span>
             </div>
             <h3>Report on every future PR</h3>
-            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Paste 3 lines into <code>AGENTS.md</code>. In GitHub Actions, add a pull request workflow like this repo's <a href="https://github.com/drewjst/ply-docs/blob/main/.github/workflows/ply-report.yml" target="_blank" rel="noopener"><code>ply-report.yml</code></a>, and run <code>ply check --strict</code>.</p>
+            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Paste 3 lines into <code>AGENTS.md</code>. In GitHub Actions, add a pull request workflow that uses the <a href="https://github.com/drewjst/ply-docs#add-the-pr-report-to-your-repository" target="_blank" rel="noopener"><code>drewjst/ply-docs</code> action</a>, and run <code>ply check --strict</code>.</p>
             <div class="code-wrap">
               <pre class="code-box code-rounded" style="font-size: 11.4px; padding: 14px;"><span class="tok-c"># AGENTS.md</span>
 - Before editing code, run:
@@ -1568,8 +1568,9 @@ authority: binding
 
 <span class="tok-c"># .github/workflows/ply-report.yml</span>
 <span class="tok-c"># on: pull_request; posts one PR comment</span>
-ply diff "origin/$BASE_REF" \
-  --format markdown</pre>
+- uses: actions/checkout@v4
+  with: { fetch-depth: 0 }
+- uses: drewjst/ply-docs@main</pre>
               <button type="button" class="copy-mini" data-copy="- Before editing code, run `ply context --for <files>`
 - Do not weaken `kind: invariant` docs without human approval.
 - Before finishing, run `ply check --strict`">Copy</button>
