@@ -1,0 +1,1 @@
+Add a `ply show <doc-id>` command that prints the Markdown body of the doc with that ID, so people can read a doc from the terminal without knowing its path. If no doc has that ID, print an error that says so.

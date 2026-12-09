@@ -34,7 +34,7 @@ set -- -p "$(cat "$evaldir/tasks/$task/prompt.md")" \
   --output-format stream-json --verbose \
   --setting-sources project --settings "$work/settings.json" \
   --strict-mcp-config \
-  --permission-mode acceptEdits \
+  --permission-mode "$EVAL_PERMISSION_MODE" \
   --max-budget-usd "$EVAL_RUN_BUDGET_USD" \
   --no-session-persistence
 if [ -n "$EVAL_EFFORT" ]; then
