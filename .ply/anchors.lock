@@ -3,7 +3,7 @@
 {"doc":"inv/zero-ceremony","text":"da3583d9da1b288b"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:SymbolIndex::build_from_repo","symbol":"ply_ast::SymbolIndex::build_from_repo","sig":"081cad5cb67b601b","body":"d851d53d868769b3"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:SymbolIndex::resolve","symbol":"ply_ast::SymbolIndex::resolve","sig":"a6e23fba205784e9","body":"87ec9c46544fc993"}
-{"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"e1f1db1b19587198"}
+{"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"ef132632d9a20b25"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:doc_text_hash","symbol":"ply_core::lock::doc_text_hash","sig":"e4e55d7f0ce07ac9","body":"9ba707f0362bab83"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:parse_document","symbol":"ply_core::parser::parse_document","sig":"6ba423039695d8ed","body":"5a33426ede62ed95"}
@@ -22,7 +22,7 @@
 {"bind":"spec/v0.1-drift-engine","anchor":"sym:hover_for_symbol","symbol":"ply_lsp::hover_for_symbol","sig":"ba25398ab37aa04f","body":"2871a83b46ec2efa"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:KnowledgeGraph::compile_context","symbol":"ply_core::graph::KnowledgeGraph::compile_context","sig":"817a33bc583410f8","body":"07dbc10484b36820"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:SymbolIndex::build_from_repo","symbol":"ply_ast::SymbolIndex::build_from_repo","sig":"081cad5cb67b601b","body":"d851d53d868769b3"}
-{"bind":"spec/v0.2-verified-foundation","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"e1f1db1b19587198"}
+{"bind":"spec/v0.2-verified-foundation","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"ef132632d9a20b25"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"03e567a5ff4303c3"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"756a5d233793c720"}
@@ -53,7 +53,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::build_from_repo","symbol":"ply_ast::SymbolIndex::build_from_repo","sig":"081cad5cb67b601b","body":"d851d53d868769b3"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::files_with_syntax_errors","symbol":"ply_ast::SymbolIndex::files_with_syntax_errors","sig":"3e13b4dc90f4f5d7","body":"83ad4ce31303d579"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:TypeScript","symbol":"ply_ast::lang::typescript::TypeScript","sig":"9a70ccecb64bb00c","body":"9a70ccecb64bb00c"}
-{"bind":"spec/v0.2.x-languages","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"e1f1db1b19587198"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"ef132632d9a20b25"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_content_hash","symbol":"ply_core::lock::file_content_hash","sig":"94c86f54bbd89774","body":"d2c27f59d2efaece"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_target","symbol":"ply_core::lock::file_target","sig":"2ddb12a38356ec4b","body":"8d36c3aeebf58ebe"}
@@ -102,7 +102,7 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:KnowledgeGraph::compile_context","symbol":"ply_core::graph::KnowledgeGraph::compile_context","sig":"817a33bc583410f8","body":"07dbc10484b36820"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:SymbolIndex::resolve","symbol":"ply_ast::SymbolIndex::resolve","sig":"a6e23fba205784e9","body":"87ec9c46544fc993"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:advertised_tools","symbol":"ply_mcp::advertised_tools","sig":"c7826972120c829d","body":"922c293bb9bf893d"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"e1f1db1b19587198"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"ef132632d9a20b25"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_pr_report","symbol":"ply_core::report::build_pr_report","sig":"dd8cdfddc1824171","body":"c8f4da0da5075fb6"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:extract_doc_section","symbol":"ply_core::report::extract_doc_section","sig":"7c42581dc72a1938","body":"6a52a358d55f4b71"}
@@ -112,7 +112,7 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"756a5d233793c720"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:binding_authority_is_declared_never_inferred","symbol":"ply_core::parser::tests::binding_authority_is_declared_never_inferred","sig":"7debac91a88f7c6f","body":"1132fb8c3c5fb05f"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:pr_report_clean_branch_is_one_line","symbol":"ply_docs::tests::pr_report_clean_branch_is_one_line","sig":"0ccad1ce02ac0a26","body":"1847a80d7599a989"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence","symbol":"ply_docs::tests::pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence","sig":"571a1fa4b93f7511","body":"39387edf6e33f6f8"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence","symbol":"ply_docs::tests::pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence","sig":"571a1fa4b93f7511","body":"70600d67591b4755"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"0c26c133c207d8ad"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"80e382ea3f2c2bac"}
