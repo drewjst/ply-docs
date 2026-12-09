@@ -183,6 +183,15 @@ fn doc_route(id: &str) -> String {
 /// Content Security Policy limits to the page's origin, or a `data:` image.
 fn safe_image_src(dest: &str) -> String {
     let trimmed = dest.trim();
+    // `//host/p.png` has no scheme but names another host. Browsers read a
+    // backslash in that position as a slash.
+    let other_host = trimmed
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|start| start.iter().all(|b| matches!(b, b'/' | b'\\')));
+    if other_host {
+        return String::new();
+    }
     if trimmed.to_ascii_lowercase().starts_with("data:image/") || !has_scheme(trimmed) {
         trimmed.to_string()
     } else {
@@ -270,6 +279,33 @@ mod tests {
         assert!(!html.contains("<div"), "{html}");
         assert!(!html.contains("javascript:"), "{html}");
         assert!(!html.contains("tracker.example"), "{html}");
+    }
+
+    /// An image from another host tells that host who opened the doc and
+    /// when. The renderer drops it, so the Content Security Policy is not the
+    /// only thing that stops the request.
+    #[test]
+    fn images_load_only_from_the_page_or_inline_data() {
+        let html = render(
+            "![a](//tracker.example/a.png) ![b](https://tracker.example/b.png) ![c](/\\tracker.example/c.png) ![d](img/d.png) ![e](data:image/png;base64,AAAA)\n",
+        );
+        let sources: Vec<&str> = html
+            .split("<img src=\"")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').unwrap()])
+            .collect();
+        assert_eq!(sources.len(), 5, "{html}");
+        for src in &sources {
+            let local = src.starts_with("data:image/")
+                || (!src.contains(':') && !src.starts_with("//") && !src.starts_with("/\\"));
+            assert!(src.is_empty() || local, "`{src}` leaves the page: {html}");
+        }
+        assert!(!html.contains("tracker.example"), "{html}");
+        assert!(sources.contains(&"img/d.png"), "{html}");
+        assert!(
+            sources.iter().any(|s| s.starts_with("data:image/")),
+            "{html}"
+        );
     }
 
     /// What `decodeURIComponent` returns, or `None` where it throws.
