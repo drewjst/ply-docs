@@ -1,0 +1,718 @@
+//! Snapshot tests on small repositories built in a temporary directory.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use ply_ast::SymbolIndex;
+use ply_core::{build_lock, load_lock, verify, write_lock_atomic, KnowledgeGraph, PlyConfig};
+
+use crate::snapshot::{build_snapshot, snapshot_for_repo, Inputs, NodeKind, Snapshot, State};
+
+const CONFIG: &str = "[project]\nname = \"fixture\"\ndocs = [\"docs\"]\ncode = [\"src\"]\n";
+
+struct Repo {
+    root: PathBuf,
+}
+
+impl Repo {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("ply-ui-{name}-{}", std::process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir_all(&root).unwrap();
+        Repo { root }
+    }
+
+    fn with_config(name: &str) -> Self {
+        let repo = Repo::new(name);
+        repo.write("ply.toml", CONFIG);
+        repo
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn ack(&self) {
+        let cfg = PlyConfig::load_or_default(&self.root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&self.root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&self.root, &cfg.project.code).unwrap();
+        write_lock_atomic(&self.root, &build_lock(&self.root, &kg, &syms)).unwrap();
+    }
+
+    /// Runs git with no user or system configuration, so that a signing key,
+    /// a hook, or a default branch name on the test machine changes nothing.
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn commit(&self, message: &str) -> String {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", message]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn snapshot(&self, search_depth: usize) -> Snapshot {
+        let cfg = PlyConfig::load_or_default(&self.root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&self.root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&self.root, &cfg.project.code).unwrap();
+        let lock = load_lock(&self.root).unwrap();
+        let report = verify(&self.root, &kg, &syms, &lock, &cfg);
+        build_snapshot(&Inputs {
+            root: &self.root,
+            cfg: &cfg,
+            kg: &kg,
+            syms: &syms,
+            lock: &lock,
+            report: &report,
+            search_depth,
+        })
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn doc(id: &str, kind: &str, status: &str, body: &str) -> String {
+    format!("---\nid: {id}\nkind: {kind}\nstatus: {status}\n---\n\n# {id}\n\n{body}\n")
+}
+
+/// The graph exists to show which docs constrain the same code. If anchors
+/// joined on their text, two docs that name one function differently would
+/// look unrelated, and the overlap that matters most would be invisible.
+#[test]
+fn snapshot_joins_anchors_by_resolved_symbol() {
+    let repo = Repo::with_config("join");
+    repo.write(
+        "src/lib.rs",
+        "pub struct Billing;\n\nimpl Billing {\n    pub fn charge(&self) -> u64 {\n        1\n    }\n}\n",
+    );
+    repo.write(
+        "docs/a.md",
+        &doc("spec/a", "spec", "accepted", "[[sym:charge]] adds the fee."),
+    );
+    repo.write(
+        "docs/b.md",
+        &doc(
+            "spec/b",
+            "spec",
+            "accepted",
+            "[[sym:Billing::charge]] rounds up. [[sym:no_such_fn]] is gone.",
+        ),
+    );
+    repo.ack();
+    let snapshot = repo.snapshot(50);
+
+    let symbols: Vec<_> = snapshot
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Symbol)
+        .collect();
+    assert_eq!(symbols.len(), 1, "{:#?}", snapshot.graph.nodes);
+    let into_symbol: Vec<_> = snapshot
+        .graph
+        .edges
+        .iter()
+        .filter(|e| e.to == symbols[0].id)
+        .map(|e| e.from.as_str())
+        .collect();
+    assert_eq!(into_symbol, ["doc:spec/a", "doc:spec/b"]);
+
+    let broken: Vec<_> = snapshot
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Broken)
+        .map(|n| n.label.as_str())
+        .collect();
+    assert_eq!(broken, ["no_such_fn"]);
+}
+
+/// The board answers "what is in flight". Columns out of lifecycle order, or
+/// an invariant mixed in with the specs, would answer a different question.
+#[test]
+fn snapshot_board_orders_columns_by_lifecycle() {
+    let repo = Repo::with_config("board");
+    repo.write("src/lib.rs", "pub fn charge() {}\n");
+    for (id, status) in [
+        ("spec/done", "implemented"),
+        ("spec/idea", "draft"),
+        ("spec/old", "superseded"),
+        ("spec/next", "accepted"),
+    ] {
+        repo.write(
+            &format!("docs/{}.md", id.replace('/', "-")),
+            &doc(id, "spec", status, "Text."),
+        );
+    }
+    repo.write(
+        "docs/inv.md",
+        &doc("inv/rule", "invariant", "active", "[[sym:charge]] holds."),
+    );
+    let snapshot = repo.snapshot(50);
+
+    let keys: Vec<_> = snapshot.board.columns.iter().map(|c| c.key).collect();
+    assert_eq!(
+        keys,
+        [
+            "draft",
+            "proposed",
+            "accepted",
+            "approved",
+            "active",
+            "implemented",
+            "verified",
+            "closed"
+        ]
+    );
+    let placed: Vec<(&str, Vec<&str>)> = snapshot
+        .board
+        .columns
+        .iter()
+        .filter(|c| !c.cards.is_empty())
+        .map(|c| (c.key, c.cards.iter().map(|card| card.id.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ("draft", vec!["spec/idea"]),
+            ("accepted", vec!["spec/next"]),
+            ("implemented", vec!["spec/done"]),
+            ("closed", vec!["spec/old"]),
+        ]
+    );
+}
+
+/// A cell that averaged its anchors, or showed the first one, would paint a
+/// broken contract the same color as a clean one.
+#[test]
+fn heatmap_cell_takes_the_most_severe_state() {
+    let repo = Repo::with_config("heat");
+    repo.write(
+        "src/lib.rs",
+        "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n\npub fn refund(amount: u64) -> u64 {\n    amount\n}\n",
+    );
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/billing",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the fee. [[sym:refund]] returns it.",
+        ),
+    );
+    repo.ack();
+    repo.write(
+        "src/lib.rs",
+        "pub fn charge(amount: u64, fee: u64) -> u64 {\n    amount + fee\n}\n\npub fn refund(amount: u64) -> u64 {\n    amount\n}\n",
+    );
+    let snapshot = repo.snapshot(50);
+
+    let heat = &snapshot.heatmap;
+    assert_eq!(heat.rows, ["inv/billing"]);
+    assert_eq!(heat.columns, ["src"]);
+    assert_eq!(heat.cells.len(), 1);
+    assert_eq!(heat.cells[0].anchors, 2);
+    assert_eq!(heat.cells[0].state, State::Error);
+    let drifted: Vec<_> = heat
+        .drifted
+        .iter()
+        .map(|d| (d.anchor.as_str(), d.code.as_str()))
+        .collect();
+    assert_eq!(drifted, [("sym:charge", "E_SIGNATURE_DRIFT")]);
+}
+
+const V1: &str = "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n";
+const V2: &str = "pub fn charge(amount: u64) -> u64 {\n    amount + 2\n}\n";
+const V3: &str = "pub fn charge(amount: u64) -> u64 {\n    amount + 3\n}\n";
+
+/// Commits the acknowledged version, then two unacknowledged changes.
+fn three_commits(name: &str) -> (Repo, String) {
+    let repo = Repo::with_config(name);
+    repo.git(&["init", "-q"]);
+    repo.write("src/lib.rs", V1);
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/fee",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the fee.",
+        ),
+    );
+    repo.ack();
+    let acknowledged = repo.commit("acknowledged");
+    repo.write("src/lib.rs", V2);
+    repo.commit("second");
+    repo.write("src/lib.rs", V3);
+    repo.commit("third");
+    (repo, acknowledged)
+}
+
+/// The reviewer asks "what changed since someone agreed to this". A diff from
+/// the previous commit would hide every change before it.
+#[test]
+fn drift_diff_starts_from_the_acknowledged_version() {
+    let (repo, acknowledged) = three_commits("ackdiff");
+    let snapshot = repo.snapshot(50);
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(drift.code, "W_BODY_DRIFT");
+    assert_eq!(
+        drift.acknowledged_commit.as_deref(),
+        Some(acknowledged.as_str())
+    );
+    let diff = drift.diff.as_deref().unwrap();
+    assert!(diff.contains("-    amount + 1"), "{diff}");
+    assert!(diff.contains("+    amount + 3"), "{diff}");
+    assert!(!diff.contains("amount + 2"), "{diff}");
+    assert_eq!(drift.diff_note, None);
+    assert!(drift.section_text.contains("adds the fee"));
+}
+
+/// A diff from the wrong base would look as authoritative as a right one, so
+/// when Ply cannot find the base it shows no diff and says why.
+#[test]
+fn drift_diff_reports_a_missing_acknowledged_version() {
+    let (repo, _) = three_commits("nodiff");
+    let snapshot = repo.snapshot(2);
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(drift.diff, None);
+    assert_eq!(drift.acknowledged_commit, None);
+    let note = drift.diff_note.as_deref().unwrap();
+    assert!(note.contains("not among the last 2 changes"), "{note}");
+}
+
+/// Zero ceremony: someone who runs `ply ui` in a folder of plain Markdown
+/// sees their docs, without writing a config file or frontmatter first.
+#[test]
+fn snapshot_accepts_plain_markdown_without_config() {
+    let repo = Repo::new("plain");
+    repo.write("docs/notes.md", "# Notes\n\nJust text.\n");
+    let snapshot = snapshot_for_repo(&repo.root).unwrap();
+
+    let docs: Vec<_> = snapshot
+        .docs
+        .iter()
+        .map(|d| (d.path.as_str(), d.kind.as_str(), d.title.as_str()))
+        .collect();
+    assert_eq!(docs, [("docs/notes.md", "doc", "Notes")]);
+    assert_eq!(snapshot.commit, None);
+    assert!(snapshot.docs[0].html.contains("<p>Just text.</p>"));
+}
+
+#[test]
+fn search_reads_paths_relative_to_a_ply_root_below_the_git_root() {
+    let repo = Repo::new("nested");
+    repo.git(&["init", "-q"]);
+    repo.write("svc/ply.toml", CONFIG);
+    repo.write("svc/src/lib.rs", V1);
+    repo.write(
+        "svc/docs/inv.md",
+        &doc(
+            "inv/fee",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the fee.",
+        ),
+    );
+    let inner = Repo {
+        root: repo.root.join("svc"),
+    };
+    inner.ack();
+    repo.commit("acknowledged");
+    inner.write("src/lib.rs", V2);
+    let snapshot = inner.snapshot(50);
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    let diff = drift.diff.as_deref().unwrap();
+    assert!(
+        diff.starts_with("--- a/src/lib.rs\n+++ b/src/lib.rs\n"),
+        "{diff}"
+    );
+}
+
+// `ply ui` and `ply build`
+
+use std::io::{Read as _, Write as _};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+
+use crate::fingerprint::fingerprint;
+use crate::server::UiServer;
+use crate::site::{build_site, BUILD_MARKER, CSP_HEADER, CSP_META};
+
+struct Reply {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().skip(1).find_map(|line| {
+            let (n, v) = line.split_once(':')?;
+            n.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+}
+
+fn send(addr: SocketAddr, raw: &str) -> Reply {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.write_all(raw.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    Reply {
+        status,
+        head: head.to_string(),
+        body: body.to_string(),
+    }
+}
+
+fn get(addr: SocketAddr, method: &str, path: &str, host: Option<&str>) -> Reply {
+    let host = host.map(|h| format!("Host: {h}\r\n")).unwrap_or_default();
+    send(addr, &format!("{method} {path} HTTP/1.1\r\n{host}\r\n"))
+}
+
+/// A served fixture with a doc, code, and a lock.
+fn serve(name: &str) -> (Repo, SocketAddr) {
+    let repo = Repo::with_config(name);
+    repo.write("src/lib.rs", V1);
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/fee",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the fee.",
+        ),
+    );
+    repo.ack();
+    let server = UiServer::bind(&repo.root, 0).unwrap();
+    let addr = server.local_addr().unwrap();
+    std::thread::spawn(move || server.run());
+    (repo, addr)
+}
+
+const PATHS: &[&str] = &[
+    "/",
+    "/app.js",
+    "/app.css",
+    "/snapshot.js",
+    "/snapshot.json",
+    "/fingerprint",
+];
+
+/// `ply ui` serves every doc to whoever can reach the port. On any address
+/// but loopback, that is everyone on the network.
+#[test]
+fn ui_binds_only_to_loopback() {
+    let (_repo, addr) = serve("loopback");
+    assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+}
+
+/// A page on another site can point its own name at 127.0.0.1 and then read
+/// the docs through the reader's browser. The `Host` header is what gives
+/// that page away.
+#[test]
+fn ui_rejects_a_foreign_host_header() {
+    let (_repo, addr) = serve("host");
+    let port = addr.port();
+    for host in [
+        Some("attacker.example".to_string()),
+        Some(format!("attacker.example:{port}")),
+        Some(format!("localhost:{}", port.wrapping_add(1))),
+        None,
+    ] {
+        let reply = get(addr, "GET", "/snapshot.js", host.as_deref());
+        assert_eq!(reply.status, 403, "{host:?}");
+        assert!(!reply.body.contains("PLY_DATA"), "{host:?}");
+    }
+    for host in [
+        format!("localhost:{port}"),
+        format!("127.0.0.1:{port}"),
+        format!("[::1]:{port}"),
+        format!("LOCALHOST:{port}"),
+    ] {
+        let page = get(addr, "GET", "/", Some(&host));
+        assert_eq!(page.status, 200, "{host}");
+        assert!(page.body.contains("<title>Ply</title>"));
+    }
+    let snapshot = get(
+        addr,
+        "GET",
+        "/snapshot.js",
+        Some(&format!("localhost:{port}")),
+    );
+    assert!(snapshot
+        .body
+        .starts_with("window.PLY_DATA = {\"live\":true"));
+    assert!(snapshot.body.contains("inv/fee"));
+}
+
+/// ADR-002 makes `ply ack` the only writer of the lock. A UI that accepted a
+/// write would be a second, unreviewed way to acknowledge drift.
+#[test]
+fn ui_is_read_only() {
+    let (repo, addr) = serve("readonly");
+    let host = format!("127.0.0.1:{}", addr.port());
+    let lock = || fs::read(repo.root.join(ply_core::LOCK_PATH)).unwrap();
+    let before = lock();
+    for method in ["POST", "PUT", "DELETE", "PATCH"] {
+        for path in PATHS {
+            let reply = get(addr, method, path, Some(&host));
+            assert_eq!(reply.status, 405, "{method} {path}");
+            assert_eq!(reply.header("Allow"), Some("GET, HEAD"));
+        }
+    }
+    for path in PATHS {
+        assert_eq!(get(addr, "GET", path, Some(&host)).status, 200, "{path}");
+    }
+    assert_eq!(lock(), before);
+}
+
+/// The policy keeps a doc's text from running script in the page. One
+/// response without it, such as an error page, is a page without it.
+#[test]
+fn ui_responses_carry_a_content_security_policy() {
+    let (_repo, addr) = serve("csp");
+    let host = format!("localhost:{}", addr.port());
+    let mut replies: Vec<(String, Reply)> = PATHS
+        .iter()
+        .map(|p| (format!("GET {p}"), get(addr, "GET", p, Some(&host))))
+        .collect();
+    replies.push(("HEAD /".into(), get(addr, "HEAD", "/", Some(&host))));
+    replies.push(("404".into(), get(addr, "GET", "/missing", Some(&host))));
+    replies.push(("403".into(), get(addr, "GET", "/", Some("evil.example"))));
+    replies.push(("405".into(), get(addr, "POST", "/", Some(&host))));
+    replies.push(("400".into(), send(addr, "nonsense\r\n\r\n")));
+    for (what, reply) in &replies {
+        assert_eq!(
+            reply.header("Content-Security-Policy"),
+            Some(CSP_HEADER),
+            "{what}"
+        );
+        assert_eq!(
+            reply.header("X-Content-Type-Options"),
+            Some("nosniff"),
+            "{what}"
+        );
+        assert_eq!(reply.header("Access-Control-Allow-Origin"), None, "{what}");
+    }
+    let head = &replies[PATHS.len()].1;
+    assert!(head.body.is_empty());
+    assert_ne!(head.header("Content-Length"), Some("0"));
+}
+
+/// The page reloads when the fingerprint changes. If an edit to a doc, the
+/// code, or the lock did not change it, the page would show stale drift; if
+/// build output changed it, the page would reload all the time.
+#[test]
+fn ui_fingerprint_tracks_docs_code_and_lock() {
+    let repo = Repo::with_config("fingerprint");
+    repo.write("src/lib.rs", V1);
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/fee",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the fee.",
+        ),
+    );
+    repo.ack();
+    let start = fingerprint(&repo.root);
+    assert_eq!(fingerprint(&repo.root), start);
+
+    repo.write("src/target/generated.rs", "pub fn x() {}\n");
+    repo.write("notes.txt", "scratch\n");
+    repo.write("src/data.bin", "not source\n");
+    assert_eq!(fingerprint(&repo.root), start, "files Ply does not read");
+
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/fee",
+            "invariant",
+            "active",
+            "[[sym:charge]] adds the flat fee.",
+        ),
+    );
+    let after_doc = fingerprint(&repo.root);
+    assert_ne!(after_doc, start, "doc");
+
+    repo.write("src/lib.rs", V2);
+    let after_code = fingerprint(&repo.root);
+    assert_ne!(after_code, after_doc, "code");
+
+    repo.ack();
+    assert_ne!(fingerprint(&repo.root), after_code, "lock");
+}
+
+/// A commit changes no working file, but it changes the commit the page
+/// shows and the history where Ply finds acknowledged versions. A page that
+/// missed it would show a stale commit and a stale "not found" note.
+#[test]
+fn ui_fingerprint_tracks_the_head_commit() {
+    let repo = Repo::with_config("fingerprint-head");
+    repo.write("src/lib.rs", V1);
+    repo.git(&["init", "-q"]);
+    repo.commit("first");
+    let first = fingerprint(&repo.root);
+    assert_eq!(fingerprint(&repo.root), first, "nothing changed");
+
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    assert_ne!(fingerprint(&repo.root), first, "new commit at HEAD");
+}
+
+fn read_dir_bytes(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (
+                e.file_name().to_string_lossy().to_string(),
+                fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// A team that commits or publishes the export reviews it as a diff. If two
+/// builds of one tree differed, every build would look like a change.
+#[test]
+fn build_output_is_deterministic() {
+    let (repo, _) = three_commits("determinism");
+    let a = repo.root.join("out-a");
+    let b = repo.root.join("out-b");
+    build_site(&repo.root, &a).unwrap();
+    build_site(&repo.root, &b).unwrap();
+    let first = read_dir_bytes(&a);
+    assert_eq!(first, read_dir_bytes(&b));
+    build_site(&repo.root, &a).unwrap();
+    assert_eq!(first, read_dir_bytes(&a), "a rebuild in place");
+
+    let names: Vec<_> = first.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            BUILD_MARKER,
+            "app.css",
+            "app.js",
+            "index.html",
+            "snapshot.js"
+        ]
+    );
+    let script = String::from_utf8(first[4].1.clone()).unwrap();
+    assert!(script.starts_with("window.PLY_DATA = {\"live\":false,\"fingerprint\":null,"));
+    assert!(
+        script.contains("+    amount + 3"),
+        "the export carries the drift diff"
+    );
+}
+
+/// `--out` is a path someone types. A typo that names their docs folder must
+/// not replace its files.
+#[test]
+fn build_refuses_a_directory_it_did_not_create() {
+    let repo = Repo::with_config("refuse");
+    repo.write("docs/a.md", "# A\n");
+    repo.write("site/keep.txt", "mine\n");
+    let site = repo.root.join("site");
+    let before = read_dir_bytes(&site);
+
+    let err = build_site(&repo.root, &site).unwrap_err().to_string();
+    assert!(err.contains("did not write it"), "{err}");
+    assert_eq!(read_dir_bytes(&site), before);
+
+    let not_dir = repo.root.join("docs/a.md");
+    assert!(build_site(&repo.root, &not_dir).is_err());
+    assert_eq!(fs::read_to_string(&not_dir).unwrap(), "# A\n");
+
+    fs::create_dir_all(repo.root.join("empty")).unwrap();
+    build_site(&repo.root, &repo.root.join("empty")).unwrap();
+    build_site(&repo.root, &repo.root.join("new/nested")).unwrap();
+}
+
+/// A published export must not load anything from a network: a third-party
+/// script would run with the docs in reach, and a third-party request would
+/// tell someone else who reads them.
+#[test]
+fn build_output_loads_only_local_resources() {
+    let repo = Repo::with_config("local");
+    repo.write("docs/a.md", "# A\n");
+    let out = repo.root.join("site");
+    build_site(&repo.root, &out).unwrap();
+    let index = fs::read_to_string(out.join("index.html")).unwrap();
+
+    let mut refs = Vec::new();
+    for attr in ["src=\"", "href=\""] {
+        for (at, _) in index.match_indices(attr) {
+            let rest = &index[at + attr.len()..];
+            refs.push(rest[..rest.find('"').unwrap()].to_string());
+        }
+    }
+    // Navigation links stay inside the page; everything else is a resource.
+    let (fragments, mut resources): (Vec<_>, Vec<_>) =
+        refs.into_iter().partition(|r| r.starts_with('#'));
+    resources.sort();
+    assert_eq!(resources, ["app.css", "app.js", "snapshot.js"]);
+    assert_eq!(fragments, ["#graph", "#board", "#heatmap"]);
+    assert!(index.contains(&format!(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP_META}\">"
+    )));
+    assert!(CSP_META.starts_with("default-src 'none';"));
+    assert!(!CSP_META.contains("http") && !CSP_META.contains('*'));
+
+    let css = fs::read_to_string(out.join("app.css")).unwrap();
+    assert!(!css.contains("url(") && !css.contains("@import"));
+    let js = fs::read_to_string(out.join("app.js")).unwrap();
+    let fetched: Vec<_> = js
+        .match_indices("fetch(\"")
+        .map(|(at, _)| {
+            let rest = &js[at + 7..];
+            &rest[..rest.find('"').unwrap()]
+        })
+        .collect();
+    assert_eq!(fetched, ["fingerprint", "snapshot.json"]);
+}

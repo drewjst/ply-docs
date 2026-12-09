@@ -1,0 +1,398 @@
+//! Renders a doc's Markdown to HTML for the UI.
+//!
+//! A doc can come from any pull request, so its text is untrusted. Raw HTML in
+//! the Markdown is shown as text, a link may only point at `http`, `https`,
+//! `mailto`, a fragment, or another doc, and every anchor is rendered by this
+//! module with escaped text. The page's Content Security Policy is a second
+//! layer, not the first.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+use ply_core::lock::anchor_key;
+use ply_core::parser::parse_anchor_token;
+use ply_core::AnchorKind;
+use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag, TagEnd};
+
+use crate::snapshot::State;
+
+/// What the renderer knows about the rest of the repository.
+pub struct RenderContext<'a> {
+    /// The rendered doc's repo-relative path, for resolving relative links.
+    pub doc_path: &'a str,
+    /// The state of each of this doc's anchors, by canonical anchor key.
+    pub anchor_states: &'a HashMap<String, State>,
+    /// Doc IDs by repo-relative path, for links between docs.
+    pub doc_ids_by_path: &'a HashMap<String, String>,
+    /// Every doc ID, for `[[doc-id]]` references.
+    pub doc_ids: &'a HashSet<String>,
+}
+
+/// Renders `body` to HTML that is safe to insert into the page.
+pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let mut events: Vec<Event<'_>> = Vec::new();
+    let mut in_code_block = false;
+    let mut pending_text = String::new();
+
+    for event in Parser::new_ext(body, options) {
+        if let Event::Text(text) = &event {
+            pending_text.push_str(text);
+            continue;
+        }
+        flush_text(&mut events, &mut pending_text, in_code_block, cx);
+        match event {
+            // Raw HTML is shown as text. An HTML block becomes a paragraph so
+            // that its text keeps a block of its own.
+            Event::Html(raw) | Event::InlineHtml(raw) => events.push(Event::Text(raw)),
+            Event::Start(Tag::HtmlBlock) => events.push(Event::Start(Tag::Paragraph)),
+            Event::End(TagEnd::HtmlBlock) => events.push(Event::End(TagEnd::Paragraph)),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                in_code_block = true;
+                events.push(Event::Start(Tag::CodeBlock(kind)));
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code_block = false;
+                events.push(Event::End(TagEnd::CodeBlock));
+            }
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => events.push(Event::Start(Tag::Link {
+                link_type,
+                dest_url: CowStr::from(safe_href(&dest_url, cx)),
+                title,
+                id,
+            })),
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => events.push(Event::Start(Tag::Image {
+                link_type,
+                dest_url: CowStr::from(safe_image_src(&dest_url)),
+                title,
+                id,
+            })),
+            other => events.push(other),
+        }
+    }
+    flush_text(&mut events, &mut pending_text, in_code_block, cx);
+
+    let mut out = String::new();
+    html::push_html(&mut out, events.into_iter());
+    out
+}
+
+/// Emits buffered text. Outside code blocks, each `[[...]]` anchor becomes a
+/// marked element; everything else stays text, which the HTML writer escapes.
+fn flush_text(
+    events: &mut Vec<Event<'_>>,
+    pending: &mut String,
+    in_code_block: bool,
+    cx: &RenderContext<'_>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let text = std::mem::take(pending);
+    if in_code_block {
+        events.push(Event::Text(CowStr::from(text)));
+        return;
+    }
+    let mut rest = text.as_str();
+    while let Some(open) = rest.find("[[") {
+        let Some(close) = rest[open + 2..].find("]]") else {
+            break;
+        };
+        let raw = rest[open + 2..open + 2 + close].trim();
+        if open > 0 {
+            events.push(Event::Text(CowStr::from(rest[..open].to_string())));
+        }
+        events.push(Event::InlineHtml(CowStr::from(anchor_html(raw, cx))));
+        rest = &rest[open + 2 + close + 2..];
+    }
+    if !rest.is_empty() {
+        events.push(Event::Text(CowStr::from(rest.to_string())));
+    }
+}
+
+fn anchor_html(raw: &str, cx: &RenderContext<'_>) -> String {
+    let label = escape(raw);
+    let Some(anchor) = parse_anchor_token(raw, 0, None) else {
+        return format!("[[{label}]]");
+    };
+    if anchor.kind == AnchorKind::Doc {
+        return if cx.doc_ids.contains(&anchor.target) {
+            format!(
+                "<a class=\"anchor anchor-doc\" href=\"{}\">{label}</a>",
+                escape(&doc_route(&anchor.target))
+            )
+        } else {
+            format!("<span class=\"anchor anchor-missing\" title=\"no doc with this ID\">{label}</span>")
+        };
+    }
+    let key = anchor_key(&anchor).unwrap_or_else(|| raw.to_string());
+    let state = cx.anchor_states.get(&key).copied().unwrap_or(State::Clean);
+    format!(
+        "<span class=\"anchor anchor-{}\" data-anchor=\"{}\">{label}</span>",
+        state.as_str(),
+        escape(&key)
+    )
+}
+
+/// A link target that cannot run script: `http`, `https`, `mailto`, a
+/// fragment, or another doc, which becomes a route in the page. Any other
+/// target becomes `#`.
+fn safe_href(dest: &str, cx: &RenderContext<'_>) -> String {
+    let trimmed = dest.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
+        return trimmed.to_string();
+    }
+    if has_scheme(trimmed) {
+        return "#".to_string();
+    }
+    let path_part = trimmed.split('#').next().unwrap_or("");
+    if path_part.is_empty() {
+        return "#".to_string();
+    }
+    let base = Path::new(cx.doc_path).parent().unwrap_or(Path::new(""));
+    let target = normalize(&base.join(path_part));
+    match cx.doc_ids_by_path.get(&target) {
+        Some(id) => doc_route(id),
+        None => "#".to_string(),
+    }
+}
+
+/// The page route for a doc. The page reads the route with
+/// `decodeURIComponent`, which throws on a `%` that starts no escape, so a
+/// literal `%` in a doc ID is encoded.
+fn doc_route(id: &str) -> String {
+    format!("#doc={}", id.replace('%', "%25"))
+}
+
+/// An image source that the page may load: a relative path, which the
+/// Content Security Policy limits to the page's origin, or a `data:` image.
+fn safe_image_src(dest: &str) -> String {
+    let trimmed = dest.trim();
+    // `//host/p.png` has no scheme but names another host. Browsers read a
+    // backslash in that position as a slash.
+    let other_host = trimmed
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|start| start.iter().all(|b| matches!(b, b'/' | b'\\')));
+    if other_host {
+        return String::new();
+    }
+    if trimmed.to_ascii_lowercase().starts_with("data:image/") || !has_scheme(trimmed) {
+        trimmed.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// True when `url` starts with a URI scheme, such as `javascript:`.
+fn has_scheme(url: &str) -> bool {
+    let Some(colon) = url.find(':') else {
+        return false;
+    };
+    let scheme = &url[..colon];
+    !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && !url[..colon].contains('/')
+}
+
+/// Resolves `.` and `..` lexically and joins with `/`.
+fn normalize(path: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_string_lossy().to_string()),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    parts
+        .iter()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Escapes text for HTML element content and quoted attribute values.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(body: &str) -> String {
+        let states = HashMap::from([("sym:charge".to_string(), State::Warning)]);
+        let by_path = HashMap::from([("docs/adrs/001.md".to_string(), "adr/001".to_string())]);
+        let ids = HashSet::from(["adr/001".to_string()]);
+        render_markdown(
+            body,
+            &RenderContext {
+                doc_path: "docs/specs/a.md",
+                anchor_states: &states,
+                doc_ids_by_path: &by_path,
+                doc_ids: &ids,
+            },
+        )
+    }
+
+    /// A doc arrives in a pull request like code does. If its Markdown could
+    /// carry markup into the page, opening the UI or a published portal would
+    /// run whatever the pull request's author wrote.
+    #[test]
+    fn doc_html_escapes_raw_html() {
+        let html = render(
+            "Hello <script>alert(1)</script> there.\n\n<div onclick=\"x()\">block</div>\n\n[click](javascript:alert(1)) and ![img](https://tracker.example/p.png)\n",
+        );
+        assert!(!html.contains("<script"), "{html}");
+        assert!(html.contains("&lt;script&gt;"), "{html}");
+        assert!(!html.contains("<div"), "{html}");
+        assert!(!html.contains("javascript:"), "{html}");
+        assert!(!html.contains("tracker.example"), "{html}");
+    }
+
+    /// An image from another host tells that host who opened the doc and
+    /// when. The renderer drops it, so the Content Security Policy is not the
+    /// only thing that stops the request.
+    #[test]
+    fn images_load_only_from_the_page_or_inline_data() {
+        let html = render(
+            "![a](//tracker.example/a.png) ![b](https://tracker.example/b.png) ![c](/\\tracker.example/c.png) ![d](img/d.png) ![e](data:image/png;base64,AAAA)\n",
+        );
+        let sources: Vec<&str> = html
+            .split("<img src=\"")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').unwrap()])
+            .collect();
+        assert_eq!(sources.len(), 5, "{html}");
+        for src in &sources {
+            let local = src.starts_with("data:image/")
+                || (!src.contains(':') && !src.starts_with("//") && !src.starts_with("/\\"));
+            assert!(src.is_empty() || local, "`{src}` leaves the page: {html}");
+        }
+        assert!(!html.contains("tracker.example"), "{html}");
+        assert!(sources.contains(&"img/d.png"), "{html}");
+        assert!(
+            sources.iter().any(|s| s.starts_with("data:image/")),
+            "{html}"
+        );
+    }
+
+    /// What `decodeURIComponent` returns, or `None` where it throws.
+    fn decode_uri_component(text: &str) -> Option<String> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = text.get(i + 1..i + 3)?;
+                if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+
+    /// The page decodes each route before it looks the doc up. A route that
+    /// does not decode back to the doc's ID leaves the reader on a blank view.
+    #[test]
+    fn doc_routes_decode_to_the_doc_id() {
+        let ids = ["spec/100%-coverage", "adr/%41", "adr/plain"];
+        let by_path = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (format!("docs/specs/{i}.md"), (*id).to_string()))
+            .collect();
+        let doc_ids = ids.iter().map(|id| (*id).to_string()).collect();
+        let body: String = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| format!("[[{id}]] and [link]({i}.md)\n\n"))
+            .collect();
+        let html = render_markdown(
+            &body,
+            &RenderContext {
+                doc_path: "docs/specs/a.md",
+                anchor_states: &HashMap::new(),
+                doc_ids_by_path: &by_path,
+                doc_ids: &doc_ids,
+            },
+        );
+
+        let routes: Vec<&str> = html
+            .split("href=\"#")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').unwrap()])
+            .collect();
+        assert_eq!(routes.len(), ids.len() * 2, "{html}");
+        let mut decoded: Vec<String> = routes
+            .iter()
+            .map(|route| {
+                let route = decode_uri_component(route)
+                    .unwrap_or_else(|| panic!("`{route}` does not decode: {html}"));
+                route.strip_prefix("doc=").unwrap().to_string()
+            })
+            .collect();
+        decoded.sort();
+        let mut expected: Vec<String> = ids
+            .iter()
+            .flat_map(|id| [id.to_string(), id.to_string()])
+            .collect();
+        expected.sort();
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn anchors_are_marked_with_their_state_and_doc_links_become_routes() {
+        let html = render(
+            "[[sym:charge]] per [[adr/001]] and [[adr/999]]. See [ADR](../adrs/001.md) and `[[sym:charge]]`.\n\n```\n[[sym:charge]]\n```\n",
+        );
+        assert!(
+            html.contains("<span class=\"anchor anchor-warning\" data-anchor=\"sym:charge\">sym:charge</span>"),
+            "{html}"
+        );
+        assert!(html.contains("href=\"#doc=adr/001\""), "{html}");
+        assert!(html.contains("anchor-missing"), "{html}");
+        assert_eq!(
+            html.matches("data-anchor=").count(),
+            1,
+            "code is not an anchor: {html}"
+        );
+    }
+}

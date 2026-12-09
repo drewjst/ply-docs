@@ -8,8 +8,13 @@ rust-version.workspace = true
 description = "Language Server Protocol (LSP) provider for bidirectional code-to-doc hover cards, goto-definition, and inline drift diagnostics."
 
 [dependencies]
-serde.workspace = true
+anyhow.workspace = true
+lsp-server.workspace = true
+lsp-types.workspace = true
+ply-ast.workspace = true
 ply-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

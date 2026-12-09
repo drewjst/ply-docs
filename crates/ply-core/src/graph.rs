@@ -15,6 +15,11 @@ const DOC_SKIPPED_DIRS: &[&str] = &[
     "venv",
     "__pycache__",
 ];
+
+/// Returns `true` when `name` is a directory skipped while walking doc roots.
+pub fn is_skipped_doc_dir_name(name: &str) -> bool {
+    DOC_SKIPPED_DIRS.contains(&name)
+}
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 

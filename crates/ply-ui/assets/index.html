@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ply</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><strong>Ply</strong> <span id="project"></span> <span id="commit" class="muted"></span></div>
+  <nav id="nav">
+    <a href="#graph" data-view="graph">Graph</a>
+    <a href="#board" data-view="board">Spec board</a>
+    <a href="#heatmap" data-view="heatmap">Drift heatmap</a>
+  </nav>
+  <input id="filter" type="search" placeholder="Filter by doc ID, title, tag, or owner" aria-label="Filter docs">
+  <div id="counts" class="counts"></div>
+  <div id="mode" class="muted"></div>
+</header>
+<main id="view"><p class="muted">Loading the snapshot.</p></main>
+<script src="snapshot.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
