@@ -122,6 +122,16 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted","symbol":"ply_core::lock::tests::scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted","sig":"98187627c9cd8bf3","body":"7e91272421ff208b"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_errors_on_missing_or_v1_lock","symbol":"ply_core::lock::tests::scoped_ack_errors_on_missing_or_v1_lock","sig":"188f1436ee945430","body":"0dcde4d7254b8af8"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_rejects_unknown_doc_id_without_writing_lock","symbol":"ply_core::lock::tests::scoped_ack_rejects_unknown_doc_id_without_writing_lock","sig":"2a1865d98c33f50c","body":"8201838599ec73c0"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:KnowledgeGraph::compile_context","symbol":"ply_core::graph::KnowledgeGraph::compile_context","sig":"817a33bc583410f8","body":"07dbc10484b36820"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:SymbolIndex::index_single_source","symbol":"ply_ast::SymbolIndex::index_single_source","sig":"67889525b8be10f8","body":"a3d067bc5031fb5d"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:SymbolIndex::symbol_at","symbol":"ply_ast::SymbolIndex::symbol_at","sig":"161d77c2bd284ec5","body":"217467244aefddd3"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:extract_doc_section","symbol":"ply_core::report::extract_doc_section","sig":"7c42581dc72a1938","body":"6a52a358d55f4b71"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:file_content_hash","symbol":"ply_core::lock::file_content_hash","sig":"94c86f54bbd89774","body":"d2c27f59d2efaece"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:hover_for_symbol","symbol":"ply_lsp::hover_for_symbol","sig":"ba25398ab37aa04f","body":"2871a83b46ec2efa"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:resolve_anchor","symbol":"ply_core::lock::resolve_anchor","sig":"6220036c0086fbb0","body":"7b3060c8d2a622e9"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"66f13b2757ab2db9"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:unified_diff","symbol":"ply_core::report::unified_diff","sig":"04c908d118458531","body":"903e2d1023424d25"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"eec959f5c3b7b988"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"0c26c133c207d8ad"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"80e382ea3f2c2bac"}

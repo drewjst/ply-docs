@@ -308,9 +308,12 @@ Point `ply ui --federated` at your OCI/S3 contract registry to render an **inter
 
 ## 7. Adoption Roadmap (Incremental, Zero Big-Bang)
 
-| Phase | Effort | What You Get Immediately |
+Ply has no zero-setup first run. v0.3 Steps 0 and 0b measured drift detection on Markdown with no anchors and found too few true findings to ship it (see the [v0.3 spec](./specs/v0.3-first-run-and-review-loop.md)), so the first step is to add anchors. Frontmatter is never required: it is how a team makes a doc binding.
+
+| Phase | Effort | What you get |
 | :--- | :--- | :--- |
-| **Day 1** | 5 min (`ply init`) | Indexes existing Markdown + code AST; interactive graph (`ply ui`) + `ply context` for agents |
-| **Week 1** | Add frontmatter to top 5 critical docs | `kind: invariant` + `[[sym:...]]` anchors; `ply check` in CI catches doc drift on PRs |
-| **Month 1** | Enable `ply lsp` + `ply mcp` | Agents auto-load scoped context; engineers see ADR/Invariant hovers directly in VS Code / Neovim |
-| **Quarter 1** | Enable `[federation]` across services | Cross-repo `[[ext:...]]` links, `ply.lock` pinning, and `--can-i-deploy` contract blast-radius checks |
+| **Day 1** | `ply init`, then add `[[sym:...]]` or `[[file:...]]` anchors to the plain Markdown docs that describe code, and run `ply ack` | `ply check` reports drift on those anchors, and the PR report workflow lists the docs that each pull request touched. No frontmatter is needed. |
+| **When a rule must not change silently** | Add frontmatter with `kind: invariant` or `kind: contract` to that doc | The doc is binding: an edit to it reports `W_INTENT_CHANGED` until someone acknowledges it, `ply context` always includes it, and agents see it as not editable. |
+| **Agents** | Add the `AGENTS.md` rule that runs `ply context --for <files>` | Agents load the docs that govern the files they edit. The stdio `ply mcp` server waits on the agent context eval pilot (v0.3 Step 5). |
+| **v0.4 (proposed)** | Start `ply lsp` from Neovim, run `ply ui`, or publish the output of `ply build` | Hover cards and drift diagnostics in the editor, and a local graph, spec board, and drift heatmap. See the [v0.4 spec](./specs/v0.4-editor-server-and-local-ui.md). |
+| **v0.5 (deferred)** | Enable `[federation]` across services | Cross-repo `[[ext:...]]` links, `ply.lock` pinning, and `--can-i-deploy` checks, after a signing and trust design |
