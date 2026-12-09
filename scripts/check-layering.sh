@@ -10,7 +10,8 @@ allowed_siblings() {
   case "$1" in
     ply-ast | ply-mcp) echo "" ;;
     ply-core) echo "ply-ast" ;; # the v0.2 verifier reads the symbol index
-    ply-federation | ply-lsp) echo "ply-core" ;;
+    ply-federation) echo "ply-core" ;;
+    ply-lsp) echo "ply-core ply-ast" ;; # hover cards and diagnostics read the symbol index
     ply-docs) echo "*" ;;
     *) return 1 ;;
   esac

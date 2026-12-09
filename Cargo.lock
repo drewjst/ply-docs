@@ -329,6 +329,8 @@ dependencies = [
 name = "ply-lsp"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "ply-ast",
  "ply-core",
  "serde",
 ]

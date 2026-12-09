@@ -1035,7 +1035,10 @@ fn cmd_manifest(root: &Path) -> Result<ExitCode> {
 fn cmd_hover(root: &Path, symbol: &str) -> Result<ExitCode> {
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
-    let card = ply_lsp::hover_for_symbol(&kg, symbol);
+    let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
+    let lock = load_lock(root)?;
+    let report = verify(root, &kg, &syms, &lock, &cfg);
+    let card = ply_lsp::hover_for_symbol(&kg, &syms, &report, symbol)?;
     println!("{}", serde_json::to_string_pretty(&card)?);
     Ok(ExitCode::SUCCESS)
 }
@@ -1122,6 +1125,27 @@ mod tests {
         assert_eq!(abs.unwrap(), vec!["src/graph.rs"]);
         let err = typo.unwrap_err().to_string();
         assert!(err.contains("src/grpah.rs"), "{err}");
+    }
+
+    /// A name that matches two symbols has no single card. Printing a merged
+    /// card would bind docs to code that they do not describe.
+    #[test]
+    fn hover_cli_rejects_an_ambiguous_name() {
+        let root = init_fixture_repo("hover-ambiguous");
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\npub mod other {\n    pub fn charge(amount: u64) -> u64 {\n        amount\n    }\n}\n",
+        )
+        .unwrap();
+
+        let ambiguous = cmd_hover(&root, "charge");
+        let qualified = cmd_hover(&root, "other::charge");
+        fs::remove_dir_all(&root).unwrap();
+
+        let err = ambiguous.unwrap_err().to_string();
+        assert!(err.contains("matches 2 symbols"), "{err}");
+        assert!(err.contains("other::charge"), "{err}");
+        assert_eq!(qualified.unwrap(), ExitCode::SUCCESS);
     }
 
     #[test]
