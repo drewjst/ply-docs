@@ -1,11 +1,12 @@
-name: Deploy Landing Page to GitHub Pages
+name: Deploy Pages (landing page and docs site)
 
+# Serves the landing page at the site root and Ply's docs site at /docs/.
+# scripts/site/build-docs.js runs `ply build` and `ply context` against this
+# repository, and the site names the commit it was built from, so every push
+# to main redeploys it.
 on:
   push:
     branches: [main]
-    paths:
-      - "web/landing/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
@@ -25,9 +26,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # `ply build` reads history to diff a drifted anchor against its
+          # acknowledged version. The site doesn't show those diffs yet, so
+          # a shallow clone builds the same site today.
+          fetch-depth: 0
+      - name: Read pinned toolchain
+        id: toolchain
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Build ply
+        run: cargo build --locked -p ply-docs
+      - name: Build the docs site
+        run: node scripts/site/build-docs.js --ply target/debug/ply --out _site/docs
+      - name: Add the landing page
+        run: cp -R web/landing/. _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: "web/landing"
+          path: "_site"
       - id: deployment
         uses: actions/deploy-pages@v4
