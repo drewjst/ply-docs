@@ -66,6 +66,33 @@ runs:
         path: ${{ runner.temp }}/ply-bin
         key: ${{ steps.key.outputs.key }}
 
+    - name: Decide whether ply builds from source
+      id: plan
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PLY_INSTALL: ${{ inputs.install }}
+        PLY_BIN_DIR: ${{ runner.temp }}/ply-bin
+        PLY_ACTION_REPO: ${{ github.action_repository }}
+        PLY_ACTION_REF: ${{ github.action_ref }}
+      run: sh "$GITHUB_ACTION_PATH/scripts/action/install-ply.sh" --plan
+
+    # A source change misses the binary cache. Compiled dependencies are keyed
+    # on Cargo.lock and the toolchain instead, so that miss rebuilds only the
+    # workspace crates. install-ply.sh builds into ply-target.
+    - name: Restore compiled dependencies from the cache
+      id: deps
+      if: steps.plan.outputs.source-build == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          ${{ runner.temp }}/ply-target
+        key: ${{ steps.key.outputs.deps-key }}
+        restore-keys: ${{ steps.key.outputs.deps-restore-key }}
+
     - name: Install ply
       shell: bash
       env:
@@ -81,6 +108,17 @@ runs:
       with:
         path: ${{ runner.temp }}/ply-bin
         key: ${{ steps.key.outputs.key }}
+
+    - name: Save compiled dependencies to the cache
+      if: steps.plan.outputs.source-build == 'true' && steps.deps.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          ${{ runner.temp }}/ply-target
+        key: ${{ steps.key.outputs.deps-key }}
 
     - name: Generate the report
       id: report

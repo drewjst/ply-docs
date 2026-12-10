@@ -9,6 +9,12 @@
 #   auto:    release when the action ref looks like a release tag (v*) and the
 #            asset exists for this runner, otherwise source.
 #
+# With --plan, it installs nothing and sets the step output `source-build` to
+# true when the mode would build from source, so action.yml restores the
+# dependency cache only for a build. For auto on a release tag it plans a
+# download; if the asset turns out to be missing, the fallback build runs
+# without that cache.
+#
 # Environment (set by action.yml):
 #   PLY_INSTALL        auto | release | source
 #   PLY_BIN_DIR        directory that receives the binary (cached between runs)
@@ -17,6 +23,9 @@
 #   PLY_RELEASE_BASE_URL  optional override of the release download base URL
 #   GITHUB_ACTION_PATH, RUNNER_OS, RUNNER_ARCH, RUNNER_TEMP, GITHUB_PATH
 set -eu
+
+plan=false
+[ "${1:-}" = --plan ] && plan=true
 
 mode=${PLY_INSTALL:-auto}
 bin_dir=${PLY_BIN_DIR:?PLY_BIN_DIR is required}
@@ -52,6 +61,21 @@ if [ -z "$repo" ] || [ -z "$ref" ]; then
       ref=${ref:-${rest#*/}}
       ;;
   esac
+fi
+
+if [ "$plan" = true ]; then
+  case "$mode" in
+    release) build=false ;;
+    source) build=true ;;
+    auto)
+      case "$ref" in
+        v[0-9]*) build=false ;;
+        *) build=true ;;
+      esac
+      ;;
+  esac
+  echo "source-build=$build" >>"${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
+  exit 0
 fi
 
 sha256_check() {
