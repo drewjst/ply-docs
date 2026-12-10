@@ -350,6 +350,14 @@ fn parse(bytes: &[u8], fingerprint: &str) -> Option<Vec<Entry>> {
 /// Writes the cache to a temporary file and renames it over `file`, so that
 /// concurrent runs each leave a complete cache.
 fn write(file: &Path, fingerprint: &str, entries: &[Entry]) -> std::io::Result<()> {
+    write_via(&temp_path(file), file, fingerprint, entries)
+}
+
+/// Writes the cache to `tmp`, a path that must not exist yet, and renames it
+/// to `file`. Someone who can write to a shared cache directory could put a
+/// link at the predictable `tmp`; a new file is created instead of following
+/// it, so the write never lands in the file the link points to.
+fn write_via(tmp: &Path, file: &Path, fingerprint: &str, entries: &[Entry]) -> std::io::Result<()> {
     let dir = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let body = serde_json::to_vec(entries)?;
@@ -358,16 +366,20 @@ fn write(file: &Path, fingerprint: &str, entries: &[Entry]) -> std::io::Result<(
         fingerprint: fingerprint.to_string(),
         checksum: content_hash(&body),
     })?;
-    let tmp = temp_path(file);
-    let written = fs::File::create(&tmp).and_then(|mut out| {
-        out.write_all(&header)?;
-        out.write_all(b"\n")?;
-        out.write_all(&body)?;
-        out.sync_all()
-    });
-    let renamed = written.and_then(|()| fs::rename(&tmp, file));
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .and_then(|mut out| {
+            out.write_all(&header)?;
+            out.write_all(b"\n")?;
+            out.write_all(&body)?;
+            out.sync_all()
+        });
+    let renamed = written.and_then(|()| fs::rename(tmp, file));
     if renamed.is_err() {
-        let _ = fs::remove_file(&tmp);
+        // Removes a planted link itself, never the file it points to.
+        let _ = fs::remove_file(tmp);
     }
     renamed
 }
@@ -442,6 +454,32 @@ mod tests {
 
     fn binary() -> Option<(String, String)> {
         Some(("ply".to_string(), "test".to_string()))
+    }
+
+    /// A cache directory that someone else can write to is a place where
+    /// they can plant a link at the next temporary file's name. Writing the
+    /// cache through that link would overwrite whatever it points to, such
+    /// as a shell startup file.
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_write_never_follows_a_link_at_its_temporary_path() {
+        let dir = std::env::temp_dir().join(format!("ply-cache-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, "mine\n").unwrap();
+        let file = dir.join("0123456789abcdef.json");
+        let tmp = dir.join("0123456789abcdef.json.tmp-1-0");
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+
+        assert!(write_via(&tmp, &file, "fp", &[]).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n");
+        assert!(!file.exists());
+        assert!(
+            fs::symlink_metadata(&tmp).is_err(),
+            "the planted link is removed"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `PLY_NO_CACHE` turns the cache off, for benchmarks and for ruling out
