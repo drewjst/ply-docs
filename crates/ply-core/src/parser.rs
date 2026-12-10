@@ -198,6 +198,8 @@ fn scan_markdown_body(
     let mut in_graph_fence = false;
     let mut graph_buf = String::new();
     let mut graph_start_line = 0;
+    // Text that `ply render` writes produces no anchors.
+    let generated = crate::render::generated_line_ranges(body);
 
     for (idx, line) in body.lines().enumerate() {
         let line_no = line_offset + idx + 1;
@@ -231,6 +233,10 @@ fn scan_markdown_body(
                 title = Some(trimmed[1..].trim().to_string());
             }
             current_section = Some(trimmed.to_string());
+        }
+
+        if generated.iter().any(|r| r.contains(&idx)) {
+            continue;
         }
 
         // Extract all [[...]] anchors on this line, ignoring inline `code spans`.

@@ -16,6 +16,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
 use ply_core::report::{advisory_drift_line, clean_summary};
+mod render_cmd;
+
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
     parse_lock, render_pr_markdown, unified_diff, unified_diff_paths, verify, write_lock_atomic,
@@ -113,6 +115,12 @@ enum Commands {
         #[arg(long, default_value = "ply-site")]
         out: PathBuf,
     },
+    /// Write the result of each `ply-graph` query into its doc.
+    Render {
+        /// Write nothing; fail if any generated region is stale or any query fails.
+        #[arg(long)]
+        check: bool,
+    },
     /// Inspect advertised MCP server tools for agent integration.
     Mcp,
 }
@@ -191,6 +199,7 @@ fn run() -> Result<ExitCode> {
         }
         Commands::Ui { port } => cmd_ui(&root, port),
         Commands::Build { out } => cmd_build(&root, &out),
+        Commands::Render { check } => render_cmd::cmd_render(&root, check),
         Commands::Mcp => cmd_mcp(),
     }
 }

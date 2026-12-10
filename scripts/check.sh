@@ -39,4 +39,7 @@ RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked
 step "ply drift"
 cargo run -q --locked -p ply-docs -- check --strict
 
+step "generated views"
+cargo run -q --locked -p ply-docs -- render --check
+
 printf '\nAll checks passed.\n'

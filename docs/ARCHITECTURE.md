@@ -2,7 +2,7 @@
 
 > **Plain Markdown in git at rest. Incremental semantic graph, drift compiler, agent context engine, and cross-repo contract verifier in motion.**
 >
-> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4, v0.2.x, v0.4 Steps 1, 2, and 4–6):** Rust, TypeScript, JavaScript, Python, Go, Proto, and SQL tree-sitter AST indexing, with a content-keyed cache of each file's symbols and parallel parsing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; `ply init`, `ply check`, `ply ack [DOC_ID...]` (with `--dry-run`), `ply diff` (including `--format markdown` PR report and JSON evidence), `ply context`, `ply graph`, `ply hover`, `ply manifest`, the `ply mcp` tool-manifest command, the `ply lsp` editor server (hover cards and drift diagnostics over stdio, not yet checked in a real editor), the read-only `ply ui` local app, and the `ply build` static export. **Design vision (v0.4–v0.5 / unimplemented):** `ply mcp` stdio/HTTP server, search in the UI, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route`, `proto`, `table`, and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`).
+> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4, v0.2.x, v0.4 Steps 1, 2, and 4–6):** Rust, TypeScript, JavaScript, Python, Go, Proto, and SQL tree-sitter AST indexing, with a content-keyed cache of each file's symbols and parallel parsing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; the CLI commands that section 5.4 lists, generated from the code, among them the `ply lsp` editor server (hover cards and drift diagnostics over stdio, not yet checked in a real editor), the read-only `ply ui` local app, the `ply build` static export, and `ply render` generated views (symbol, schema, coverage, and drift inventories; [spec](./specs/v0.4.x-generated-views.md)). **Design vision (v0.4–v0.5 / unimplemented):** `ply mcp` stdio/HTTP server, search in the UI, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route`, `proto`, `table`, and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`).
 
 Think of **Ply** as **`rust-analyzer` + Obsidian + Linear + Pact (contract testing)**—compiled directly from your repository’s Markdown files and source-code AST into a single zero-runtime-dependency Rust binary.
 
@@ -29,7 +29,7 @@ Ply requires **no proprietary file extension**. Any `.md` file inside configured
 
 Every managed document declares its **epistemic kind** (how authoritative it is) and **lifecycle state**:
 
-```markdown
+````markdown
 ---
 id: inv/idempotent-writes
 kind: invariant            # invariant | spec | adr | contract | runbook | view | scratch
@@ -58,12 +58,13 @@ Established after the retry storm incident documented in [[adr/014-retry-storm]]
 Downstream callers such as [[ext:checkout::spec/payment-retries]] rely on a
 minimum **24-hour** key retention window.
 
-## Live Topology
+## Current Inventory
 ```ply-graph
-callers(sym:BillingService::charge, depth=2)
-  + linked(kind=[invariant, adr], status=active)
+symbols(module="billing::BillingService")
 ```
-```
+````
+
+The `ply-graph` block is a generated view: `ply render` writes the query's result into the doc after the block, and `ply render --check` fails when that result is stale (see section 5.4). Earlier versions of this example showed `callers(...)` and `linked(...)`. Those views aren't built, because tree-sitter gives no name resolution.
 
 ### 2.2 Epistemic Kinds & Agent Authority Rules
 
@@ -217,6 +218,36 @@ You wire agents into Ply in **two ways**:
    - Do not modify `kind: invariant` or `kind: contract` docs without explicit user approval.
    - Before finishing, run `ply check --strict` (or `ply diff main`) and reconcile or flag any drifted anchors.
    ```
+
+
+### 5.4 Generated Views (`ply render`)
+
+An inventory that people maintain by hand goes stale. A `ply-graph` block holds a query, and `ply render` writes the query's result into the doc directly after the block, between two HTML comments that every Markdown renderer hides. The result is plain Markdown in git, so it stays readable after Ply is removed. `ply render --check` fails when a committed result differs from what `ply render` would write, and `scripts/check.sh` runs it. Text between the comments is left out of a binding doc's intent hash and produces no anchors. The views are `symbols`, `schema`, `coverage`, and `drift`; for their arguments, see the [generated views spec](./specs/v0.4.x-generated-views.md).
+
+The following table lists the commands that this binary ships. Each `cmd_<name>` function implements `ply <name>`. `ply lsp` has no such function, because the CLI hands it straight to the editor server.
+
+```ply-graph
+symbols(path="crates/ply-cli/src", name="cmd_*", kind=fn)
+```
+
+<!-- ply:generated begin: edit the query above, then run ply render -->
+
+| Symbol | Kind | File |
+| :--- | :--- | :--- |
+| `ply_docs::cmd_ack` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_build` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_check` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_context` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_diff` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_graph` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_hover` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_init` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_manifest` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_mcp` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::cmd_ui` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_docs::render_cmd::cmd_render` | fn | `crates/ply-cli/src/render_cmd.rs` |
+
+<!-- ply:generated end -->
 
 ---
 

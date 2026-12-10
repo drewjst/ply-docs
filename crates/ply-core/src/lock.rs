@@ -320,7 +320,12 @@ pub fn doc_text_hash(doc: &Document) -> String {
     let mut hasher = Sha256::new();
     hasher.update(doc.kind.as_str().as_bytes());
     hasher.update(format!("|{:?}|{:?}|", doc.status, doc.authority).as_bytes());
-    let body = doc.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Generated view text is left out: a machine rewrites it on every code
+    // change. A body with no generated region hashes exactly as before.
+    let body = crate::render::hashable_body(&doc.body)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     hasher.update(body.as_bytes());
     // Supersession removes a doc from every context bundle, so it is part of
     // what the doc claims. It is hashed only when set, which leaves the hash of
