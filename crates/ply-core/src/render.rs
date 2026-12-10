@@ -352,11 +352,13 @@ struct Scan {
     errors: Vec<(usize, String)>,
 }
 
-fn is_begin_marker(trimmed: &str) -> bool {
+/// True when a line, without its surrounding whitespace, is a begin marker.
+pub fn is_begin_marker(trimmed: &str) -> bool {
     trimmed.starts_with(BEGIN_PREFIX) && trimmed.ends_with("-->")
 }
 
-fn is_end_marker(trimmed: &str) -> bool {
+/// True when a line, without its surrounding whitespace, is an end marker.
+pub fn is_end_marker(trimmed: &str) -> bool {
     trimmed.starts_with(END_PREFIX) && trimmed.ends_with("-->")
 }
 
@@ -454,11 +456,15 @@ pub fn generated_line_ranges(body: &str) -> Vec<Range<usize>> {
         return Vec::new();
     }
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
-    scan(&lines)
+    let mut ranges: Vec<Range<usize>> = scan(&lines)
         .blocks
         .iter()
         .filter_map(|b| b.region.map(|(begin, end)| begin + 1..end))
-        .collect()
+        .collect();
+    // Regions don't nest, so sorting by start leaves them sorted and
+    // disjoint, which lets a caller walk them with one cursor.
+    ranges.sort_by_key(|r| r.start);
+    ranges
 }
 
 /// `body` without its generated text, for the intent hash. A body with no
@@ -469,10 +475,14 @@ pub fn hashable_body(body: &str) -> Cow<'_, str> {
     if ranges.is_empty() {
         return Cow::Borrowed(body);
     }
+    let mut ranges = ranges.into_iter().peekable();
     let kept: String = body
         .split_inclusive('\n')
         .enumerate()
-        .filter(|(idx, _)| !ranges.iter().any(|r| r.contains(idx)))
+        .filter(|(idx, _)| {
+            while ranges.next_if(|r| r.end <= *idx).is_some() {}
+            !ranges.peek().is_some_and(|r| r.contains(idx))
+        })
         .map(|(_, line)| line)
         .collect();
     Cow::Owned(kept)
@@ -706,17 +716,68 @@ impl RenderedDoc {
     }
 }
 
-/// Renders every region in one doc's text. `rel_path` is the doc's
-/// repository-relative path, used for errors.
-///
-/// # Errors
-///
-/// Returns every structural problem and failing query in the doc.
-pub fn render_doc(
+/// How a region compares with what its query renders from the working tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegionState {
+    /// The committed region equals the query's result.
+    Current,
+    /// The committed region differs from the query's result.
+    Stale,
+    /// The query has no region after it.
+    Missing,
+    /// The query failed, with this message.
+    Failed(String),
+}
+
+/// One query block of a doc and its region's state, located by the query's
+/// fence line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionPreview {
+    pub line: usize,
+    pub state: RegionState,
+}
+
+/// A doc's body as `ply render` would write it, for a reader such as `ply ui`
+/// that shows the working tree and writes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocPreview {
+    /// The body after the frontmatter. Each region holds its query's result
+    /// from the working tree, and the region of a failing query is empty.
+    /// When `errors` isn't empty, this is the committed body.
+    pub body: String,
+    /// Each query block, in the order of the doc. Empty when `errors` isn't.
+    pub regions: Vec<RegionPreview>,
+    /// Problems with the doc's markers, which leave its regions unpaired.
+    pub errors: Vec<ViewError>,
+}
+
+/// What rendering one doc would change.
+struct Plan<'r> {
+    /// The frontmatter and anything else before the body.
+    prefix: &'r str,
+    lines: Vec<&'r str>,
+    /// Problems with markers and fences.
+    structural: Vec<ViewError>,
+    blocks: Vec<PlannedBlock>,
+}
+
+/// One query block's region as rendering writes it.
+struct PlannedBlock {
+    /// The 1-based line of the query's opening fence.
+    line: usize,
+    /// The 0-based lines that the region replaces: an insertion replaces no
+    /// line, so `start == end`.
+    start: usize,
+    end: usize,
+    text: String,
+    state: RegionState,
+}
+
+fn plan<'r>(
     rel_path: &Path,
-    raw: &str,
+    raw: &'r str,
     cx: &ViewContext<'_>,
-) -> Result<RenderedDoc, Vec<ViewError>> {
+) -> Result<Plan<'r>, Vec<ViewError>> {
     let path = file_key(rel_path);
     let doc = parse_document_str(rel_path, raw).map_err(|err| {
         vec![ViewError {
@@ -728,16 +789,13 @@ pub fn render_doc(
     // `body` is a suffix of `raw`: the parser strips a byte order mark and the
     // frontmatter, and nothing after them.
     let prefix = &raw[..raw.len() - doc.body.len()];
-    let lines: Vec<&str> = doc.body.split_inclusive('\n').collect();
+    let body = &raw[prefix.len()..];
+    let lines: Vec<&str> = body.split_inclusive('\n').collect();
     let at = |idx: usize| doc.body_line_offset + idx + 1;
-    let nl = if doc.body.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
+    let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
 
     let found = scan(&lines);
-    let mut errors: Vec<ViewError> = found
+    let structural: Vec<ViewError> = found
         .errors
         .iter()
         .map(|(idx, message)| ViewError {
@@ -747,25 +805,14 @@ pub fn render_doc(
         })
         .collect();
 
-    // Replacements keyed by the first line they replace, with the line after
-    // the last one. An insertion replaces no line: start == end.
-    let mut edits: BTreeMap<usize, (usize, String)> = BTreeMap::new();
-    let mut stale = Vec::new();
+    let mut blocks = Vec::new();
     for block in &found.blocks {
         let result = parse_query(&block.query).and_then(|q| run_query(&q, cx));
-        let content = match result {
-            Ok(content) => content,
-            Err(message) => {
-                errors.push(ViewError {
-                    path: path.clone(),
-                    line: at(block.fence),
-                    message,
-                });
-                continue;
-            }
-        };
+        // A failing query's region is emptied, so a reader never takes the
+        // last committed result for the current one.
+        let content = result.as_deref().unwrap_or_default();
         let mut region = format!("{BEGIN_MARKER}{nl}{nl}");
-        for line in &content {
+        for line in content {
             region.push_str(line);
             region.push_str(nl);
         }
@@ -773,15 +820,14 @@ pub fn render_doc(
         region.push_str(END_MARKER);
         region.push_str(nl);
 
-        match block.region {
+        let (start, end, text, state) = match block.region {
             Some((begin, end)) => {
-                if lines[begin..=end].concat() != region {
-                    stale.push(StaleRegion {
-                        line: at(block.fence),
-                        staleness: Staleness::Stale,
-                    });
-                }
-                edits.insert(begin, (end + 1, region));
+                let state = if lines[begin..=end].concat() == region {
+                    RegionState::Current
+                } else {
+                    RegionState::Stale
+                };
+                (begin, end + 1, region, state)
             }
             None => {
                 let mut insert = String::new();
@@ -794,42 +840,147 @@ pub fn render_doc(
                 if next.is_some_and(|l| !l.trim().is_empty()) {
                     insert.push_str(nl);
                 }
-                stale.push(StaleRegion {
-                    line: at(block.fence),
-                    staleness: Staleness::Missing,
-                });
-                edits.insert(block.close + 1, (block.close + 1, insert));
+                (
+                    block.close + 1,
+                    block.close + 1,
+                    insert,
+                    RegionState::Missing,
+                )
             }
+        };
+        blocks.push(PlannedBlock {
+            line: at(block.fence),
+            start,
+            end,
+            text,
+            state: match result {
+                Ok(_) => state,
+                Err(message) => RegionState::Failed(message),
+            },
+        });
+    }
+    Ok(Plan {
+        prefix,
+        lines,
+        structural,
+        blocks,
+    })
+}
+
+impl Plan<'_> {
+    /// The body with every planned region written.
+    fn apply(&self) -> String {
+        let edits: BTreeMap<usize, &PlannedBlock> =
+            self.blocks.iter().map(|b| (b.start, b)).collect();
+        let mut out = String::new();
+        let mut idx = 0;
+        while idx <= self.lines.len() {
+            if let Some(block) = edits.get(&idx) {
+                out.push_str(&block.text);
+                if block.end > idx {
+                    idx = block.end;
+                    continue;
+                }
+            }
+            let Some(line) = self.lines.get(idx) else {
+                break;
+            };
+            out.push_str(line);
+            idx += 1;
+        }
+        out
+    }
+}
+
+/// Renders every region in one doc's text. `rel_path` is the doc's
+/// repository-relative path, used for errors.
+///
+/// # Errors
+///
+/// Returns every structural problem and failing query in the doc.
+pub fn render_doc(
+    rel_path: &Path,
+    raw: &str,
+    cx: &ViewContext<'_>,
+) -> Result<RenderedDoc, Vec<ViewError>> {
+    let plan = plan(rel_path, raw, cx)?;
+    let path = file_key(rel_path);
+    let mut errors = plan.structural.clone();
+    for block in &plan.blocks {
+        if let RegionState::Failed(message) = &block.state {
+            errors.push(ViewError {
+                path: path.clone(),
+                line: block.line,
+                message: message.clone(),
+            });
         }
     }
     if !errors.is_empty() {
         errors.sort_by_key(|e| e.line);
         return Err(errors);
     }
-
+    let stale = plan
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            let staleness = match b.state {
+                RegionState::Stale => Staleness::Stale,
+                RegionState::Missing => Staleness::Missing,
+                _ => return None,
+            };
+            Some(StaleRegion {
+                line: b.line,
+                staleness,
+            })
+        })
+        .collect();
     let mut rendered = String::with_capacity(raw.len());
-    rendered.push_str(prefix);
-    let mut idx = 0;
-    while idx <= lines.len() {
-        if let Some((end, text)) = edits.get(&idx) {
-            rendered.push_str(text);
-            if *end > idx {
-                idx = *end;
-                continue;
-            }
-        }
-        let Some(line) = lines.get(idx) else { break };
-        rendered.push_str(line);
-        idx += 1;
-    }
-
+    rendered.push_str(plan.prefix);
+    rendered.push_str(&plan.apply());
     Ok(RenderedDoc {
         path: rel_path.to_path_buf(),
         original: raw.to_string(),
         rendered,
         stale,
-        regions: found.blocks.len(),
+        regions: plan.blocks.len(),
     })
+}
+
+/// Renders a doc's regions from the working tree for display, and writes
+/// nothing. Unlike [`render_doc`], a failing query doesn't stop the others:
+/// its region is emptied and its state carries the error. A doc whose
+/// markers don't pair is shown as committed, with the problems in
+/// [`DocPreview::errors`].
+pub fn preview_doc(rel_path: &Path, raw: &str, cx: &ViewContext<'_>) -> DocPreview {
+    let plan = match plan(rel_path, raw, cx) {
+        Ok(plan) => plan,
+        Err(errors) => {
+            return DocPreview {
+                body: raw.to_string(),
+                regions: Vec::new(),
+                errors,
+            }
+        }
+    };
+    if !plan.structural.is_empty() {
+        return DocPreview {
+            body: plan.lines.concat(),
+            regions: Vec::new(),
+            errors: plan.structural,
+        };
+    }
+    DocPreview {
+        body: plan.apply(),
+        regions: plan
+            .blocks
+            .iter()
+            .map(|b| RegionPreview {
+                line: b.line,
+                state: b.state.clone(),
+            })
+            .collect(),
+        errors: Vec::new(),
+    }
 }
 
 /// The result of rendering every doc in the repository.

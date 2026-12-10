@@ -213,6 +213,7 @@
     }
 
     .nav-links a {
+      white-space: nowrap;
       text-decoration: none;
       color: var(--text-muted);
       font-size: 13.5px;
@@ -221,8 +222,27 @@
       &:hover { color: var(--text); }
     }
 
-    @media (max-width: 860px) {
-      .nav-links { display: none; }
+    /* Below 1100px the links move to a second row that scrolls sideways, so
+       every section stays one tap away on a tablet or a phone. */
+    @media (max-width: 1100px) {
+      .header-inner {
+        flex-wrap: wrap;
+        height: auto;
+        min-height: 58px;
+        row-gap: 0;
+      }
+      .header-inner > nav {
+        order: 3;
+        flex-basis: 100%;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .nav-links {
+        gap: 18px;
+        padding-block: 4px 10px;
+        white-space: nowrap;
+      }
+      :target { scroll-margin-top: 6.5rem; }
     }
 
     .header-actions {
@@ -1172,7 +1192,7 @@
           <rect x="6" y="5" width="20" height="5" rx="1.5" fill="#fc6d26"/>
         </svg>
         <span>Ply</span>
-        <span class="brand-pkg">v0.2</span>
+        <span class="brand-pkg">pre-release</span>
       </a>
 
       <nav aria-label="Primary">
@@ -1400,7 +1420,7 @@
                     <ul class="benefit-list">
                       <li><span class="check-dot">✓</span><span><strong>Formatter-aware Tree-sitter hashes:</strong> Whitespace, comments, trailing commas, and line shifts don't change a hash. A formatter change that adds or removes other tokens, such as the braces of a Rust match arm, does.</span></li>
                       <li><span class="check-dot">✓</span><span><strong>PR Review Reports out of the box:</strong> <code>ply diff main --format markdown</code> summarizes unacknowledged drift and binding doc changes directly on pull requests.</span></li>
-                      <li><span class="check-dot">✓</span><span><strong>Polyglot adapters + universal file hashes:</strong> Tree-sitter symbol &amp; test anchors for Rust, TypeScript, Python, and Go, plus <code>[[file:...]]</code> content hashes in any language.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Polyglot adapters + universal file hashes:</strong> Tree-sitter symbol &amp; test anchors for Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL, plus <code>[[file:...]]</code> content hashes in any language.</span></li>
                     </ul>
                     <div class="contrast-strip">
                       <div class="contrast-box"><strong>Before</strong>Docs silently rot after every refactor; new hires stop trusting <code>docs/</code>.</div>
@@ -1671,13 +1691,13 @@ authority: binding
         <div class="roadmap-grid scroll-reveal">
           <div class="ind-frame road-card">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-              <h3 style="margin:0;">Shipped Today (v0.2 + v0.3 PR Reports)</h3>
+              <h3 style="margin:0;">Shipped Today (v0.1 to v0.4)</h3>
               <span class="status-pill status-ok">Runnable Now</span>
             </div>
             <div class="road-item">
               <div>
                 <strong class="mono">Tree-sitter Index &amp; Universal File Hashes</strong>
-                <span>Formatter-stable <code>[[sym:...]]</code> &amp; <code>[[test:...]]</code> anchors for Rust, TypeScript, Python &amp; Go, plus <code>[[file:...]]</code> content hashes in any language.</span>
+                <span>Formatter-stable <code>[[sym:...]]</code> &amp; <code>[[test:...]]</code> anchors for Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto &amp; SQL, plus <code>[[file:...]]</code> content hashes in any language.</span>
               </div>
             </div>
             <div class="road-item">
@@ -1689,7 +1709,13 @@ authority: binding
             <div class="road-item">
               <div>
                 <strong class="mono">ply context · ply check · ply ack · ply graph</strong>
-                <span>Authority-ranked agent context bundles, lock ledger with evidence tiers (tested vs. code-only), CLI hover previews, and <code>ply-manifest.json</code> export.</span>
+                <span>Authority-ranked agent context bundles, lock ledger with evidence tiers (tested vs. code-only), scoped <code>ply ack &lt;doc-id&gt;</code>, drift severity by authority, and <code>ply-manifest.json</code> export.</span>
+              </div>
+            </div>
+            <div class="road-item">
+              <div>
+                <strong class="mono">ply lsp · ply ui · ply build · ply render</strong>
+                <span>Editor hover cards and drift diagnostics, a read-only local docs app and static site with a graph, spec board, and drift heatmap, and generated symbol, schema, coverage, and drift views that <code>ply render --check</code> keeps current.</span>
               </div>
             </div>
           </div>
@@ -1701,20 +1727,20 @@ authority: binding
             </div>
             <div class="road-item">
               <div>
-                <strong>v0.3 · Scoped <code>ply ack</code> &amp; Stdio <code>ply mcp</code> Server</strong>
-                <span>Scoped <code>ply ack &lt;doc-id&gt;</code>, an ADR on drift severity by authority, and a stdio MCP server for coding agents. The server waits for the agent context eval pilot, which hasn't run.</span>
+                <strong>v0.3 · Stdio <code>ply mcp</code> Server</strong>
+                <span>Ply's context, check, and diff as tools for coding agents. The server waits for the agent context eval pilot, which hasn't run.</span>
               </div>
             </div>
             <div class="road-item">
               <div>
-                <strong>v0.2.x · More Language Adapters</strong>
-                <span>JavaScript, Protobuf, and SQL Tree-sitter adapters with drift tests, plus incremental recomputation.</span>
+                <strong>v0.3.x · Agent-Run Docs Loop</strong>
+                <span>Hooks that run <code>ply context</code> before an agent's first edit and <code>ply render</code>, <code>ply check</code>, and <code>ply diff</code> when it stops. An agent's acknowledgment of a binding doc stays a proposal until a person approves it.</span>
               </div>
             </div>
             <div class="road-item">
               <div>
-                <strong>v0.4–v0.5 · Editor LSP, Local Studio &amp; Federation</strong>
-                <span><code>tower-lsp</code> editor hovers &amp; squiggles, embedded <code>ply ui</code> / static <code>ply build</code>, and signed cross-repo <code>ply.lock</code> + <code>--can-i-deploy</code>.</span>
+                <strong>v0.5 · Federation</strong>
+                <span>A contracts view from a pinned upstream manifest, then signed cross-repo <code>ply.lock</code> and <code>--can-i-deploy</code>.</span>
               </div>
             </div>
           </div>

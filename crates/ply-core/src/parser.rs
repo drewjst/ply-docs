@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::model::{
@@ -111,6 +112,13 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
     })
 }
 
+/// The most `[` and `{` characters that frontmatter may hold. `serde_yaml`
+/// takes time that grows with the square of the nesting depth of flow
+/// collections, so 64,000 unclosed `[` take seconds. Counting every bracket,
+/// quoted or not, bounds the depth, and no quoting can hide one from the count.
+/// Real frontmatter holds a few.
+const MAX_FLOW_OPENERS: usize = 1024;
+
 fn split_frontmatter(raw: &str) -> Result<(DocFrontmatter, &str, usize)> {
     let normalized = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let Some(rest) = normalized
@@ -137,6 +145,16 @@ fn split_frontmatter(raw: &str) -> Result<(DocFrontmatter, &str, usize)> {
                 ""
             };
             let offset = 1 + yaml_lines + 1;
+            let openers = yaml_str
+                .bytes()
+                .filter(|b| matches!(b, b'[' | b'{'))
+                .count();
+            if openers > MAX_FLOW_OPENERS {
+                bail!(
+                    "the frontmatter has {openers} `[` and `{{` characters, and Ply reads at most \
+                     {MAX_FLOW_OPENERS}: the YAML parser's time grows with the square of their nesting"
+                );
+            }
             let fm = if yaml_str.trim().is_empty() {
                 DocFrontmatter::default()
             } else {
@@ -228,7 +246,10 @@ fn scan_markdown_body(
     let mut graph_buf = String::new();
     let mut graph_start_line = 0;
     // Text that `ply render` writes produces no anchors.
-    let generated = crate::render::generated_line_ranges(body);
+    // Sorted and disjoint, so one cursor walks them with the lines.
+    let mut generated = crate::render::generated_line_ranges(body)
+        .into_iter()
+        .peekable();
 
     for (idx, line) in body.lines().enumerate() {
         let line_no = line_offset + idx + 1;
@@ -264,7 +285,8 @@ fn scan_markdown_body(
             current_section = Some(trimmed.to_string());
         }
 
-        if generated.iter().any(|r| r.contains(&idx)) {
+        while generated.next_if(|r| r.end <= idx).is_some() {}
+        if generated.peek().is_some_and(|r| r.contains(&idx)) {
             continue;
         }
 
@@ -288,51 +310,50 @@ fn scan_markdown_body(
     (title, anchors, query_blocks)
 }
 
+/// `line` without its code spans. A run of backticks opens a span that the
+/// next run of the same length closes. A run that nothing closes is text.
+///
+/// Each run's closer is found once, from a table built in one pass, so a line
+/// of runs that all differ in length costs time linear in its length.
 fn strip_inline_code_spans(line: &str) -> String {
     let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
+    let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
-
     while i < bytes.len() {
-        if bytes[i] != b'`' {
+        if bytes[i] == b'`' {
             let start = i;
-            while i < bytes.len() && bytes[i] != b'`' {
+            while i < bytes.len() && bytes[i] == b'`' {
                 i += 1;
             }
-            out.push_str(&line[start..i]);
-            continue;
-        }
-
-        let open_start = i;
-        while i < bytes.len() && bytes[i] == b'`' {
+            runs.push((start, i));
+        } else {
             i += 1;
         }
-        let n = i - open_start;
-
-        let mut j = i;
-        let mut matched_end = None;
-        while j < bytes.len() {
-            if bytes[j] != b'`' {
-                j += 1;
-                continue;
-            }
-            let run_start = j;
-            while j < bytes.len() && bytes[j] == b'`' {
-                j += 1;
-            }
-            if j - run_start == n {
-                matched_end = Some(j);
-                break;
-            }
-        }
-
-        if let Some(end) = matched_end {
-            i = end;
-        } else {
-            out.push_str(&line[open_start..i]);
-        }
+    }
+    if runs.is_empty() {
+        return line.to_string();
     }
 
+    // For each run, the index of the next run with the same length.
+    let mut closer = vec![None; runs.len()];
+    let mut next_of_len: HashMap<usize, usize> = HashMap::new();
+    for (k, &(start, end)) in runs.iter().enumerate().rev() {
+        closer[k] = next_of_len.insert(end - start, k);
+    }
+
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    let mut k = 0;
+    while k < runs.len() {
+        if let Some(close) = closer[k] {
+            out.push_str(&line[copied..runs[k].0]);
+            copied = runs[close].1;
+            k = close + 1;
+        } else {
+            k += 1;
+        }
+    }
+    out.push_str(&line[copied..]);
     out
 }
 
@@ -381,6 +402,97 @@ pub fn sha256_short(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The direct reading of the code span rule, which scans ahead from each
+    /// opening run. It is quadratic on some lines, so it serves only as the
+    /// reference that the table-driven version must agree with.
+    fn strip_inline_code_spans_reference(line: &str) -> String {
+        let bytes = line.as_bytes();
+        let mut out = String::with_capacity(line.len());
+        let mut i = 0;
+
+        while i < bytes.len() {
+            if bytes[i] != b'`' {
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'`' {
+                    i += 1;
+                }
+                out.push_str(&line[start..i]);
+                continue;
+            }
+
+            let open_start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let n = i - open_start;
+
+            let mut j = i;
+            let mut matched_end = None;
+            while j < bytes.len() {
+                if bytes[j] != b'`' {
+                    j += 1;
+                    continue;
+                }
+                let run_start = j;
+                while j < bytes.len() && bytes[j] == b'`' {
+                    j += 1;
+                }
+                if j - run_start == n {
+                    matched_end = Some(j);
+                    break;
+                }
+            }
+
+            if let Some(end) = matched_end {
+                i = end;
+            } else {
+                out.push_str(&line[open_start..i]);
+            }
+        }
+
+        out
+    }
+
+    /// Deep flow nesting makes YAML parsing quadratic, so 64,000 unclosed `[`
+    /// took seconds. The count is checked before the YAML parser runs.
+    #[test]
+    fn frontmatter_with_too_many_brackets_is_rejected_before_yaml_parsing() {
+        let over = format!("---\nid: \"{}\"\n---\n", "[".repeat(MAX_FLOW_OPENERS + 1));
+        let err = parse_document_str(Path::new("docs/x.md"), &over).expect_err("over the cap");
+        assert!(
+            format!("{err:#}").contains("Ply reads at most 1024"),
+            "{err:#}"
+        );
+
+        // At the cap, a quoted string of brackets is still ordinary YAML.
+        let at = format!("---\nid: \"{}\"\n---\n", "[".repeat(MAX_FLOW_OPENERS));
+        let doc = parse_document_str(Path::new("docs/x.md"), &at).expect("at the cap");
+        assert_eq!(doc.id.len(), MAX_FLOW_OPENERS);
+    }
+
+    #[test]
+    fn code_span_stripping_agrees_with_the_direct_reading() {
+        let pieces = ["`", "``", "```", "a", " ", "[[sym:x]]", "é", "\\"];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..20_000 {
+            let mut line = String::new();
+            for _ in 0..(seed % 14) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                line.push_str(pieces[usize::try_from(seed % 8).expect("small")]);
+            }
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            assert_eq!(
+                strip_inline_code_spans(&line),
+                strip_inline_code_spans_reference(&line),
+                "{line:?}"
+            );
+        }
+    }
 
     #[test]
     fn parses_frontmatter_and_anchors() {

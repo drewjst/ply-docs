@@ -11,10 +11,11 @@ use std::path::{Component, Path, PathBuf};
 
 use ply_core::lock::anchor_key;
 use ply_core::parser::parse_anchor_token;
+use ply_core::render::{is_begin_marker, is_end_marker};
 use ply_core::AnchorKind;
 use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag, TagEnd};
 
-use crate::snapshot::State;
+use crate::snapshot::{RegionView, State};
 
 /// What the renderer knows about the rest of the repository.
 pub struct RenderContext<'a> {
@@ -26,6 +27,11 @@ pub struct RenderContext<'a> {
     pub doc_ids_by_path: &'a HashMap<String, String>,
     /// Every doc ID, for `[[doc-id]]` references.
     pub doc_ids: &'a HashSet<String>,
+    /// The state of each generated region in the body, in order. The body's
+    /// regions were rendered from the working tree, so each one pairs with
+    /// one entry. Empty when the doc has no live regions, and then markers
+    /// are shown as text like any other raw HTML.
+    pub regions: &'a [RegionView],
 }
 
 /// Renders `body` to HTML that is safe to insert into the page.
@@ -37,6 +43,11 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
     let mut events: Vec<Event<'_>> = Vec::new();
     let mut in_code_block = false;
     let mut pending_text = String::new();
+    // The index in `events` of the paragraph that the open HTML block became.
+    let mut html_block: Option<usize> = None;
+    // True when the open HTML block was a marker that became a frame.
+    let mut framed_block = false;
+    let mut regions = Regions::new(cx.regions);
 
     for event in Parser::new_ext(body, options) {
         if let Event::Text(text) = &event {
@@ -45,11 +56,40 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
         }
         flush_text(&mut events, &mut pending_text, in_code_block, cx);
         match event {
+            // A generated region's markers become the frame that shows the
+            // region's state. Each marker is a one-line HTML block.
+            Event::Html(raw) if html_block.is_some() && !regions.is_done() => {
+                let trimmed = raw.trim();
+                let frame = if is_begin_marker(trimmed) {
+                    regions.open()
+                } else if is_end_marker(trimmed) {
+                    regions.close()
+                } else {
+                    None
+                };
+                match frame {
+                    Some(markup) => {
+                        if let Some(at) = html_block.take() {
+                            events[at] = Event::InlineHtml(CowStr::from(markup));
+                        }
+                        framed_block = true;
+                    }
+                    None => events.push(Event::Text(raw)),
+                }
+            }
             // Raw HTML is shown as text. An HTML block becomes a paragraph so
             // that its text keeps a block of its own.
             Event::Html(raw) | Event::InlineHtml(raw) => events.push(Event::Text(raw)),
-            Event::Start(Tag::HtmlBlock) => events.push(Event::Start(Tag::Paragraph)),
-            Event::End(TagEnd::HtmlBlock) => events.push(Event::End(TagEnd::Paragraph)),
+            Event::Start(Tag::HtmlBlock) => {
+                html_block = Some(events.len());
+                events.push(Event::Start(Tag::Paragraph));
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                html_block = None;
+                if !std::mem::take(&mut framed_block) {
+                    events.push(Event::End(TagEnd::Paragraph));
+                }
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 in_code_block = true;
                 events.push(Event::Start(Tag::CodeBlock(kind)));
@@ -88,6 +128,61 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
     let mut out = String::new();
     html::push_html(&mut out, events.into_iter());
     out
+}
+
+/// Walks a body's generated regions in order and writes each one's frame.
+struct Regions<'a> {
+    views: &'a [RegionView],
+    next: usize,
+    open: bool,
+}
+
+impl<'a> Regions<'a> {
+    fn new(views: &'a [RegionView]) -> Self {
+        Self {
+            views,
+            next: 0,
+            open: false,
+        }
+    }
+
+    /// True when every region is framed, so later markers are text.
+    fn is_done(&self) -> bool {
+        self.next >= self.views.len() && !self.open
+    }
+
+    /// The opening of the next region's frame, with a heading that names its
+    /// state and the command that fixes it.
+    fn open(&mut self) -> Option<String> {
+        if self.open {
+            return None;
+        }
+        let view = self.views.get(self.next)?;
+        self.next += 1;
+        self.open = true;
+        let state = match view.state.as_str() {
+            "current" => "Current: matches the working tree.".to_string(),
+            "stale" => "Stale: the committed text differs from the working tree. Run <code>ply render</code>.".to_string(),
+            "missing" => "Not committed: the doc has no region for this query. Run <code>ply render</code>.".to_string(),
+            _ => format!(
+                "Query failed: {}",
+                escape(view.message.as_deref().unwrap_or("unknown error"))
+            ),
+        };
+        Some(format!(
+            "<div class=\"view view-{}\" data-line=\"{}\"><div class=\"view-head\"><span class=\"view-label\">Generated view</span> <span class=\"view-state\">{state}</span></div>\n",
+            escape(&view.state),
+            view.line
+        ))
+    }
+
+    fn close(&mut self) -> Option<String> {
+        if !self.open {
+            return None;
+        }
+        self.open = false;
+        Some("</div>\n".to_string())
+    }
 }
 
 /// Emits buffered text. Outside code blocks, each `[[...]]` anchor becomes a
@@ -262,6 +357,7 @@ mod tests {
                 anchor_states: &states,
                 doc_ids_by_path: &by_path,
                 doc_ids: &ids,
+                regions: &[],
             },
         )
     }
@@ -352,6 +448,7 @@ mod tests {
                 anchor_states: &HashMap::new(),
                 doc_ids_by_path: &by_path,
                 doc_ids: &doc_ids,
+                regions: &[],
             },
         );
 

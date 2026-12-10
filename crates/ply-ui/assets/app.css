@@ -213,3 +213,13 @@ pre.diff .hunk { color: var(--note); }
 .anchor-error { background: var(--error-bg); }
 .anchor-missing { text-decoration: line-through; color: var(--error); }
 .empty { padding: 20px; color: var(--muted); }
+
+/* Generated regions, rendered from the working tree. */
+.view { margin: 12px 0; padding: 0 12px 4px; border: 1px solid var(--line); border-left-width: 4px; border-radius: 4px; overflow-x: auto; }
+.view-head { margin: 0 -12px 8px; padding: 6px 12px; font-size: 12.5px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.view-label { font-weight: 600; }
+.view-current { border-left-color: var(--clean); }
+.view-stale, .view-missing { border-left-color: var(--warning); }
+.view-stale .view-head, .view-missing .view-head { background: var(--warning-bg); }
+.view-failed { border-left-color: var(--error); }
+.view-failed .view-head { background: var(--error-bg); }

@@ -391,3 +391,70 @@ fn drift_view_follows_the_lock() {
     let err = run_query(&parse_query("drift(kind=invariant)").unwrap(), &fx.cx()).unwrap_err();
     assert!(err.contains("matches no doc"), "{err}");
 }
+
+/// `ply ui` shows the working tree. A committed region that is out of date
+/// must show the current result and say that it is stale, or the doc view
+/// contradicts the graph beside it.
+#[test]
+fn preview_renders_regions_from_the_working_tree_and_marks_stale_ones() {
+    let fx = billing();
+    let current = fx
+        .render(&query_doc("symbols(path=\"src/other.rs\")", ""))
+        .unwrap()
+        .rendered;
+    let stale_region = format!("{BEGIN_MARKER}\n\n| old |\n\n{END_MARKER}\n");
+    let raw = format!(
+        "{current}\n```ply-graph\nsymbols(path=\"src/billing.rs\")\n```\n\n{stale_region}\n```ply-graph\nsymbols(path=\"src/other.rs\")\n```\n"
+    );
+    let preview = preview_doc(Path::new("docs/view.md"), &raw, &fx.cx());
+    assert!(preview.errors.is_empty(), "{:?}", preview.errors);
+    let states: Vec<&RegionState> = preview.regions.iter().map(|r| &r.state).collect();
+    assert_eq!(
+        states,
+        [
+            &RegionState::Current,
+            &RegionState::Stale,
+            &RegionState::Missing
+        ]
+    );
+    assert!(!preview.body.contains("| old |"), "{}", preview.body);
+    assert!(preview.body.contains("`billing::Billing::charge`"));
+    assert!(
+        !preview.body.starts_with("---"),
+        "the body has no frontmatter"
+    );
+    // The preview is what `ply render` writes, after the frontmatter.
+    let written = fx.render(&raw).unwrap().rendered;
+    assert!(written.ends_with(&preview.body));
+}
+
+/// One failing query must not hide the other views, and its region must not
+/// show the last committed result as if it were current.
+#[test]
+fn preview_empties_a_failing_region_and_renders_the_rest() {
+    let fx = billing();
+    let raw = format!(
+        "# Views\n\n```ply-graph\nsymbols(path=\"src/missing.rs\")\n```\n\n{BEGIN_MARKER}\n\n| `billing::gone` | fn | `src/missing.rs` |\n\n{END_MARKER}\n\n```ply-graph\nsymbols(path=\"src/other.rs\")\n```\n"
+    );
+    assert!(fx.render(&raw).is_err(), "ply render refuses to write");
+    let preview = preview_doc(Path::new("docs/view.md"), &raw, &fx.cx());
+    assert!(matches!(
+        &preview.regions[0].state,
+        RegionState::Failed(m) if m.contains("matches no symbols")
+    ));
+    assert_eq!(preview.regions[0].line, 3);
+    assert_eq!(preview.regions[1].state, RegionState::Missing);
+    assert!(!preview.body.contains("billing::gone"), "{}", preview.body);
+    assert!(preview.body.contains("`other::other`"));
+}
+
+/// Markers that don't pair can't be matched to a query, so the doc is shown
+/// as committed and the problem is reported.
+#[test]
+fn preview_shows_a_doc_with_unpaired_markers_as_committed() {
+    let fx = billing();
+    let preview = preview_doc(Path::new("docs/view.md"), ORPHAN, &fx.cx());
+    assert!(preview.regions.is_empty());
+    assert_eq!(preview.errors.len(), 1);
+    assert!(preview.body.contains("Refunds are never automatic."));
+}

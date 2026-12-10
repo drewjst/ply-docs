@@ -19,7 +19,7 @@ When people and coding agents change code fast, two things break quietly:
 Ply works on both problems with plain Markdown and a CLI. It adds no runtime library to your application and no file format of its own:
 
 - **Anchors**: a doc links to code with `[[sym:BillingService::charge]]`, `[[file:...]]`, and `[[test:...]]` inside ordinary Markdown.
-- **Drift checks**: `ply check` compares formatter-stable Tree-sitter hashes of each anchored symbol's signature and body, and content hashes of anchored files, against `.ply/anchors.lock`. Symbol anchors work in Rust, TypeScript, JavaScript, Python, Go, Proto, and SQL. File anchors work in any language.
+- **Drift checks**: `ply check` compares formatter-stable Tree-sitter hashes of each anchored symbol's signature and body, and content hashes of anchored files, against `.ply/anchors.lock`. Symbol anchors work in Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL. File anchors work in any language.
 - **Pull request report**: `ply diff` turns the same comparison into a report, and a [GitHub Action](#add-the-pr-report-to-your-repository) posts it on each pull request.
 - **Agent context**: `ply context --for <file>` returns the docs anchored to that file inside a token budget, with active invariants and contracts ranked first. It leaves out superseded, deprecated, and archived docs and scratch notes, and it lists any doc that didn't fit as omitted.
 - **Generated views**: `ply render` writes symbol, schema, coverage, and drift inventories into your docs, and `ply render --check` fails when one is stale.
@@ -285,7 +285,7 @@ Only protocol tests check the server. No editor has run it end to end. VS Code, 
 ply-docs/
 ├── crates/
 │   ├── ply-core/         # Markdown parser, anchors, doc-source rules, lock, verifier, context compiler, generated views
-│   ├── ply-ast/          # Tree-sitter symbol index for seven languages, signature and body hashes, incremental cache
+│   ├── ply-ast/          # Tree-sitter symbol index for eight languages, signature and body hashes, incremental cache
 │   ├── ply-federation/   # ply-manifest.json export
 │   ├── ply-mcp/          # MCP tool manifest that `ply mcp` prints
 │   ├── ply-lsp/          # Editor server (`ply lsp`)
@@ -314,11 +314,11 @@ Version labels name milestones, not releases. No release is published, and the w
 | :--- | :--- | :--- |
 | v0.1 | Frontmatter parser, anchor extraction, the lock file, `ply context`, and CI that runs Ply on this repository. | [v0.1](./docs/specs/v0.1-drift-engine.md) |
 | v0.2 | Rust symbol index, suffix-resolved anchors, the lock as a ledger of acknowledged docs and code, test anchors and evidence tiers, `ply diff`, and a verifier that reports everything it can't check. | [v0.2](./docs/specs/v0.2-verified-foundation.md) |
-| v0.2.x | File anchors in any language, adapters for TypeScript, JavaScript, Python, Go, Proto, and SQL, and an incremental index. With no change, `ply check` on a 16,552-file JavaScript corpus takes 0.34 seconds instead of 12.2 seconds. | [v0.2.x](./docs/specs/v0.2.x-languages.md) |
+| v0.2.x | File anchors in any language, adapters for TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL, and an incremental index. With no change, `ply check` on a 16,552-file JavaScript corpus takes 0.34 seconds instead of 12.2 seconds. | [v0.2.x](./docs/specs/v0.2.x-languages.md) |
 | v0.3, Steps 0 and 2 to 4 | The PR report and its GitHub Action, with a triage comment, a job summary of doc sections beside code diffs, and a `fail-on` gate. Scoped `ply ack`, and drift severity by authority. Step 1, `ply scan`, was dropped after measurement found no true findings outside changelogs. | [v0.3](./docs/specs/v0.3-first-run-and-review-loop.md) |
 | v0.4, Steps 1, 2, and 4 to 6 | Hover cards matched by anchor resolution, `ply lsp`, `ply ui`, and `ply build`. | [v0.4](./docs/specs/v0.4-editor-server-and-local-ui.md) |
-| v0.4.x | Doc-source path rules, the `archived` status, and the OpenSpec preset. Generated views: `ply render` with the `symbols`, `schema`, `coverage`, and `drift` views. Both specs are proposed and await review. | [Doc sources](./docs/specs/v0.4.x-doc-sources.md), [generated views](./docs/specs/v0.4.x-generated-views.md) |
-| Hardening | Fixes from a four-lens audit of the shipped crates: repository boundaries, parse budgets, report escaping, and strict config loading. | None |
+| v0.4.x | Doc-source path rules, the `archived` status, and the OpenSpec preset. Generated views: `ply render` with the `symbols`, `schema`, `coverage`, and `drift` views, and live views in `ply ui` and `ply build`, which render each region from the working tree and mark a stale one. Both specs are proposed and await review. | [Doc sources](./docs/specs/v0.4.x-doc-sources.md), [generated views](./docs/specs/v0.4.x-generated-views.md) |
+| Hardening | Fixes from a four-lens audit of the shipped crates: repository boundaries, parse budgets, report escaping, and strict config loading. Property tests for the doc, anchor, and lock parsers, which found three inputs whose parse time grew faster than their size: deeply nested YAML frontmatter, many generated regions, and lines of backtick runs. | None |
 
 ### Next deliverables
 
@@ -334,7 +334,6 @@ The following close-out work has no technical gate and can land in any order:
 
 - **First release**: push the first tag, which runs the release workflow and lets the action download a checksummed binary. The tag must equal `v` plus the workspace version, so the version needs a decision first.
 - **Editor check (v0.4 Step 3)**: a headless Neovim script that checks hover cards and drift diagnostics against `ply lsp`, and a tested Helix entry in this README.
-- **Live views (generated views Step 4)**: `ply ui` and `ply build` render each region from the working tree and mark a committed region that is stale.
 - **Spec review**: accept or amend the doc sources and generated views specs, and settle their open questions.
 
 ### Later
