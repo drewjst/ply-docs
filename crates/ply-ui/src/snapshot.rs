@@ -722,9 +722,10 @@ fn heatmap_view(inputs: &Inputs<'_>, anchor_states: &AnchorStates) -> HeatmapVie
     }
     let mut hits: Vec<Hit<'_>> = Vec::new();
     for doc in inputs.kg.sorted_docs() {
-        // The verifier skips the anchors of inactive docs, so their state
-        // would read as clean. They stay off the heatmap.
-        if doc.is_inactive() {
+        // The verifier skips the anchors of inactive docs, and doesn't compare
+        // an unlocked doc's anchors with the lock, so either state would read
+        // as clean. Both stay off the heatmap.
+        if doc.is_inactive() || !doc.locked {
             continue;
         }
         for (anchor, key) in unique_anchors(doc) {

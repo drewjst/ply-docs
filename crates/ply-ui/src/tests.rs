@@ -300,6 +300,63 @@ fn heatmap_cell_takes_the_most_severe_state() {
     assert_eq!(drifted, [("sym:charge", "E_SIGNATURE_DRIFT")]);
 }
 
+/// Ply doesn't compare an unlocked doc's anchors with the lock, so their
+/// state reads as clean. A clean cell would tell a reviewer that the doc
+/// matches code that nobody checked it against.
+#[test]
+fn heatmap_leaves_out_unlocked_docs() {
+    let repo = Repo::with_config("heat-unlocked");
+    repo.write(
+        "src/lib.rs",
+        "pub fn charge(amount: u64) -> u64 {\n    amount\n}\n",
+    );
+    repo.write(
+        "docs/spec.md",
+        &doc(
+            "spec/billing",
+            "spec",
+            "active",
+            "[[sym:charge]] returns the amount.",
+        ),
+    );
+    // An in-flight OpenSpec change anchors the same symbol. The preset's
+    // `lock = false` rule leaves it unlocked.
+    repo.write(
+        "openspec/changes/add-refunds/design.md",
+        "# Design\n\nRefunds reuse [[sym:charge]].\n",
+    );
+    repo.ack();
+    repo.write(
+        "src/lib.rs",
+        "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n",
+    );
+    let snapshot = repo.snapshot(50);
+
+    let cfg = PlyConfig::load_or_default(&repo.root).unwrap();
+    let kg = KnowledgeGraph::build_from_repo(&repo.root, &cfg).unwrap();
+    let unlocked: Vec<&str> = kg
+        .docs
+        .values()
+        .filter(|d| !d.locked && !d.anchors.is_empty())
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(
+        unlocked.len(),
+        1,
+        "the fixture needs one unlocked doc with anchors"
+    );
+
+    let heat = &snapshot.heatmap;
+    assert!(!heat.rows.is_empty(), "the drifted locked doc has a row");
+    for row in &heat.rows {
+        assert!(
+            kg.docs[row].locked,
+            "unlocked doc `{row}` is on the heatmap"
+        );
+    }
+    assert!(heat.cells.iter().all(|c| c.state != State::Clean));
+}
+
 const V1: &str = "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n";
 const V2: &str = "pub fn charge(amount: u64) -> u64 {\n    amount + 2\n}\n";
 const V3: &str = "pub fn charge(amount: u64) -> u64 {\n    amount + 3\n}\n";
