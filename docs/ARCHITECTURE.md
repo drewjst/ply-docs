@@ -136,8 +136,8 @@ presets = ["openspec"]
 # Path rules for docs without frontmatter. The first matching glob wins,
 # frontmatter overrides a rule field by field, and no rule sets authority.
 [[sources.rules]]
-path = "notes/archive/**"
-status = "archived"
+path = "notes/drafts/**"
+status = "proposed"
 lock = false               # resolve this doc's anchors, but write no lock records
 
 [federation]
