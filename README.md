@@ -1,83 +1,220 @@
 # Ply (`ply-docs`)
 
-> **When a pull request changes code that your docs describe, Ply shows the reviewer which docs.**  
-> Plain Markdown in git, linked to real symbols, files, and tests in your codebase. A GitHub Action posts the report on each pull request, and `ply diff --json` pairs each doc section with the code diff. Agents that `AGENTS.md` tells to run `ply context` get the docs for the files they edit.
+> **When a pull request changes code that your docs describe, Ply shows the reviewer which docs.**
+> Plain Markdown in git, linked to real symbols, files, and tests in your codebase. Ply reports drift in the pull request, in your editor, and in a local or static docs site. Agents that `AGENTS.md` tells to run `ply context` get the docs for the files they edit.
 
-**Interactive Walkthrough:** https://drewjst.github.io/ply-docs/
+**Interactive walkthrough:** https://drewjst.github.io/ply-docs/
 
----
-
-## What Problem Does Ply Solve?
-
-When humans and AI coding agents move fast, two things break quietly:
-
-1. **Agents miss critical rules (or choke on doc bloat):** Dumping 30 Markdown files into an agent prompt wastes tokens and feeds it obsolete RFCs. Skipping docs means the agent silently violates an invariant buried in `docs/`.
-2. **Docs silently lie after refactors:** Rename a function, drop a parameter, or alter retry logic—tests pass on mocks, the PR merges, and the doc explaining how the system works is now wrong.
-
-**Ply** addresses both without forcing a wiki migration, a proprietary file format, or any runtime library in your app:
-
-- **Link rules in plain `.md`:** Reference functions (`[[sym:BillingService::charge]]`), files (`[[file:...]]`), and tests (`[[test:...]]`) right inside normal Markdown.
-- **Give agents surgical context:** `ply context --for crates/ply-core/src/config.rs` compiles the active specs and ADRs anchored to that file, plus every active invariant and contract ranked ahead of them—automatically pruning superseded docs and scratchpads, and listing any doc that doesn't fit the token budget as omitted.
-- **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, JavaScript, Python, Go, Proto, SQL) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` prints a crisp drift summary that the [PR report action](#add-the-pr-report-to-your-repository) posts on pull requests.
+**Docs site:** https://drewjst.github.io/ply-docs/docs/ shows this repository's docs, the context that `ply context` gives an agent for each source file, and the doc-to-code graph. Ply builds it on every push to `main`.
 
 ---
 
-## Monorepo Architecture
+## What Ply does
 
-```text
-ply-docs/
-├── crates/
-│   ├── ply-core/         # Epistemic Markdown parser, [[anchor]] extractor, lock ledger, verifier, context compiler
-│   ├── ply-ast/          # Tree-sitter symbol index (Rust, TypeScript, JavaScript, Python, Go, Proto, SQL) & dual sig_hash / body_hash drift fingerprints
-│   ├── ply-federation/   # ply-manifest.json export (ply.lock pinning and --can-i-deploy are v0.5)
-│   ├── ply-mcp/          # MCP tool manifest that `ply mcp` prints (the stdio server is not built)
-│   ├── ply-lsp/          # Editor server (`ply lsp`): hover cards and drift diagnostics over the Language Server Protocol
-│   ├── ply-ui/           # Snapshot, read-only local server (`ply ui`), and static export (`ply build`)
-│   └── ply-cli/          # `ply-docs` package shipping the `ply` binary (init, check, ack, diff, context, graph, manifest, hover, lsp, ui, build, mcp)
-├── docs/                 # Dogfooded invariants, ADRs, specs & full ARCHITECTURE.md
-├── web/landing/          # Interactive HTML concept showcase (deployed to GitHub Pages)
-├── action.yml            # GitHub Action that posts the PR report (uses: drewjst/ply-docs@…)
-├── ply.toml              # Repository configuration (optional — zero-ceremony defaults)
-└── AGENTS.md             # Dogfooded instructions pointing agents at Ply
-```
+When people and coding agents change code fast, two things break quietly:
 
-Read the full technical design in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), or open [web/landing/index.html](./web/landing/index.html) in a browser for an interactive walkthrough (scripted Code ↔ Doc drift walkthrough, multi-audience lenses, and a concept preview of cross-repo blast radius).
+1. **Agents miss rules or drown in docs**: pasting every Markdown file into a prompt wastes tokens and feeds the agent obsolete decisions. Skipping the docs means the agent breaks an invariant that it never read.
+2. **Docs go stale after refactors**: someone renames a function or changes retry logic, the tests pass, the pull request merges, and the doc that explains the system is wrong.
+
+Ply works on both problems with plain Markdown and a CLI. It adds no runtime library to your application and no file format of its own:
+
+- **Anchors**: a doc links to code with `[[sym:BillingService::charge]]`, `[[file:...]]`, and `[[test:...]]` inside ordinary Markdown.
+- **Drift checks**: `ply check` compares formatter-stable Tree-sitter hashes of each anchored symbol's signature and body, and content hashes of anchored files, against `.ply/anchors.lock`. Symbol anchors work in Rust, TypeScript, JavaScript, Python, Go, Proto, and SQL. File anchors work in any language.
+- **Pull request report**: `ply diff` turns the same comparison into a report, and a [GitHub Action](#add-the-pr-report-to-your-repository) posts it on each pull request.
+- **Agent context**: `ply context --for <file>` returns the docs anchored to that file inside a token budget, with active invariants and contracts ranked first. It leaves out superseded, deprecated, and archived docs and scratch notes, and it lists any doc that didn't fit as omitted.
+- **Generated views**: `ply render` writes symbol, schema, coverage, and drift inventories into your docs, and `ply render --check` fails when one is stale.
+- **Editor and browser**: `ply lsp` shows hover cards and drift diagnostics in an editor, `ply ui` serves a read-only graph, spec board, and drift heatmap, and `ply build` writes the same views as a static site.
+
+Ply doesn't judge whether a doc is still true. It reports that the code a doc cites changed, shows the evidence, and records each acknowledgment in `.ply/anchors.lock`, where a reviewer sees it in the diff.
 
 ---
 
-## Try It Right Now (Dogfooding This Repo)
+## Install
+
+Ply builds with Rust 1.100 or later. No release binary is published, so install from source:
 
 ```bash
-# 1. Verify every semantic anchor and drift lock in this repo
+cargo install --locked --git https://github.com/drewjst/ply-docs ply-docs
+```
+
+The command installs the `ply` binary.
+
+---
+
+## Get started in your repository
+
+A doc is a Markdown file under a doc root: `docs`, `rfcs`, or `adrs` by default. Frontmatter is optional. A doc without frontmatter is advisory, so a change to the body of a symbol that it cites is only a note, and `ply check --strict` passes. To make a rule that fails the build when its code changes, declare it binding:
+
+```markdown
+---
+id: inv/config-length
+kind: invariant
+status: active
+---
+
+# Config parsing
+
+[[sym:parse_config]] returns the length of the input.
+```
+
+To start checking docs, follow these steps:
+
+1. In the repository root, run `ply init`. Ply writes `ply.toml` with the defaults. The file is optional.
+2. Add a doc with an anchor, such as the preceding example, under `docs/`.
+3. Run `ply ack`. Ply records the current docs and code in `.ply/anchors.lock`. Commit the lock.
+4. In CI, run `ply check --strict`. It fails when an anchor breaks, a signature changes, an anchored file changes, a binding doc's code changes, or someone edits a binding doc's text, until you review the doc and run `ply ack` again.
+5. Optional: [add the PR report](#add-the-pr-report-to-your-repository) to your pull requests.
+
+After you confirm that a doc still holds, run `ply ack <doc-id>` to acknowledge only that doc.
+
+### Frontmatter and anchors
+
+The following fields and anchors are supported:
+
+- **`kind`**: `invariant`, `contract`, `spec`, `adr`, `runbook`, `view`, `scratch`, or `doc`. Without frontmatter, Ply infers the kind from folder names.
+- **`authority`**: `binding`, `advisory`, `historical`, or `ephemeral`. Invariants and contracts default to binding, specs, runbooks, and docs to advisory, ADRs to historical, and views and scratch notes to ephemeral. Ply never infers binding authority from a path. For the reasons, see [ADR-002](./docs/adrs/002-lock-as-ledger-and-evidence-tiers.md).
+- **`status`**: `superseded`, `deprecated`, and `archived` docs are inactive. They leave the lock and agent context.
+- **Anchors**: `ply check` verifies `sym`, `file`, and `test` anchors. It parses `route`, `proto`, `table`, and `ext` anchors and reports them as unverified notes. A `[[doc-id]]` link points to another doc, and a broken link is an error.
+
+### Drift severity
+
+By default, `ply check` reports the following:
+
+| Change since the last `ply ack` | Binding doc | Other docs |
+| :--- | :--- | :--- |
+| An anchor no longer resolves | Error | Error |
+| A symbol's signature changed | Error | Error |
+| A symbol's body changed | Warning | Note |
+| An anchored file's content changed | Warning | Warning |
+| The doc's own text changed | Warning | Not tracked |
+
+The `[drift]` table in `ply.toml` sets each severity. For the reasoning, see [ADR-003](./docs/adrs/003-drift-severity-by-authority.md).
+
+---
+
+## Commands
+
+| Command | What it does |
+| :--- | :--- |
+| `ply init` | Writes `ply.toml` with the defaults, unless the file exists. |
+| `ply check` | Resolves every anchor and compares hashes with `.ply/anchors.lock`. `--strict` fails on warnings too. `--json` prints the report. |
+| `ply ack [DOC_ID...]` | Records the current docs and code in the lock, for the whole repository or for the named docs. `--dry-run` shows what it would record. |
+| `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. `--summary-out <file>` writes the full job summary, and `--fail-on` exits with code 3 when findings reach a threshold. |
+| `ply context --for <file>...` | Prints the docs that govern the files, ranked by authority, inside the `--budget` token limit. |
+| `ply graph` | Prints the doc-to-symbol graph. |
+| `ply hover <symbol>` | Lists the docs bound to a symbol: the card that `ply lsp` shows on hover. |
+| `ply lsp` | Runs the editor server over standard input and output, with hover cards and drift diagnostics. |
+| `ply ui` | Serves the graph, spec board, and drift heatmap at `http://127.0.0.1:4173`. It's read-only and listens on loopback only. |
+| `ply build --out <dir>` | Writes the same views to a directory that opens from disk or publishes as a static site. The default directory is `ply-site`. |
+| `ply render` | Writes the result of each `ply-graph` query into its doc. `--check` writes nothing and fails if any result is stale. |
+| `ply manifest` | Prints `ply-manifest.json`, the contracts that this repository exports. |
+| `ply mcp` | Prints the MCP tools that the planned server offers. The server isn't built. |
+
+Every command takes `--root <dir>` to run on another repository.
+
+---
+
+## Configure Ply
+
+`ply.toml` is optional, and an unknown key fails the load, so a typo can't silently uncheck docs. This repository's file shows the main tables:
+
+```toml
+[project]
+name = "ply"
+docs = ["docs"]     # doc roots; default: docs, rfcs, adrs
+code = ["crates"]   # code roots; default: src, crates, packages
+
+[drift]
+broken_anchor = "error"
+signature_drift = "error"
+body_drift = "warn"
+
+[agent]
+default_token_budget = 6000
+exclude_kinds = ["scratch"]
+always_include_kinds = ["invariant", "contract"]
+```
+
+### Read docs from other tools
+
+A `[sources]` table sets `kind`, `status`, and locking for docs by path, which suits tools that keep docs in folders without frontmatter. Ply tests a doc's path against your rules in order, then against the rules of each preset, and the first match wins. Frontmatter in a file overrides a rule field by field. A rule can't set `authority`, or the kind `invariant` or `contract`.
+
+```toml
+[sources]
+presets = ["openspec"]      # the default; set presets = [] to turn it off
+
+[[sources.rules]]
+path = "notes/archive/**"
+status = "archived"
+lock = false                # leave these docs' anchors out of the lock
+```
+
+The `openspec` preset reads an [OpenSpec](https://github.com/Fission-AI/OpenSpec) folder as follows:
+
+| Path | Read as |
+| :--- | :--- |
+| `openspec/changes/archive/**` | Archived: not locked, left out of agent context, shown in the board's **Archived** column. |
+| `openspec/changes/**` | Proposed and unlocked: in agent context, with anchors resolved but not locked. |
+| `openspec/specs/**/spec.md` | An active, advisory spec. |
+
+When `openspec/specs` or `openspec/changes` exists, Ply adds `openspec` to the doc roots, even if `ply.toml` lists its own roots. OpenSpec files carry no anchors, so the preset gives you lifecycle and context pruning, not drift checks. Drift checks start when you add anchors to a living spec. For details, see the [doc sources spec](./docs/specs/v0.4.x-doc-sources.md).
+
+---
+
+## Generate views in your docs
+
+A `ply-graph` block holds one query. `ply render` writes the query's result into the same doc, directly after the block, between two HTML comments that Markdown renderers hide:
+
+````markdown
+```ply-graph
+symbols(path="crates/ply-cli/src", name="cmd_*", kind=fn)
+```
+
+<!-- ply:generated begin: edit the query above, then run ply render -->
+
+| Symbol | Kind | File |
+| :--- | :--- | :--- |
+| `ply_docs::cmd_ack` | fn | `crates/ply-cli/src/main.rs` |
+
+<!-- ply:generated end -->
+````
+
+Four views exist: `symbols`, `schema`, `coverage`, and `drift`. A generated region is plain Markdown in git, so it stays readable after Ply is removed. Ply leaves the region out of a binding doc's text hash, and the region produces no anchors. Edit the query, never the region. To keep regions current, run `ply render --check` in CI. Caller, callee, and dependency views aren't available, because Tree-sitter gives no name resolution. For the query grammar, see the [generated views spec](./docs/specs/v0.4.x-generated-views.md).
+
+---
+
+## Try it on this repository
+
+This repository runs Ply on its own docs. From a clone, run any of the following commands:
+
+```bash
+# Verify every anchor and lock record
 cargo run -p ply-docs -- check
 
-# 2. Compile an authority-ranked, token-budgeted context bundle for an agent
+# Compile a token-budgeted context bundle for an agent
 cargo run -p ply-docs -- context --for crates/ply-core/src/graph.rs
 
-# 3. Generate a PR review report (unacknowledged drift + acknowledgments since `main`)
+# Print the PR report for changes since main
 cargo run -p ply-docs -- diff main --format markdown
 
-# 4. Inspect the repository knowledge graph
-cargo run -p ply-docs -- graph
-
-# 5. List the docs bound to a symbol (the card that `ply lsp` shows on hover)
+# List the docs bound to a symbol
 cargo run -p ply-docs -- hover KnowledgeGraph::compile_context
 
-# 6. Browse the graph, spec board, and drift heatmap at http://127.0.0.1:4173 (read-only)
+# Check that every generated view is current
+cargo run -p ply-docs -- render --check
+
+# Browse the graph, spec board, and drift heatmap at http://127.0.0.1:4173
 cargo run -p ply-docs -- ui
 
-# 7. Write the same views to a directory that opens from disk or publishes as a static site
+# Write the same views to ply-site/
 cargo run -p ply-docs -- build --out ply-site
-
-# 8. Emit exported cross-repo contracts (ply-manifest.json)
-cargo run -p ply-docs -- manifest
 ```
 
 ---
 
 ## Add the PR report to your repository
 
-The PR report action runs `ply diff` on each pull request, writes the full rule-vs-code-diff breakdown to the job summary, and creates or updates one high-level triage comment on the pull request. By default, drift doesn't fail the job (`fail-on: none`). Set `fail-on: binding` (or `errors` / `strict`), or run `ply check --strict` in CI, to gate merges.
+The PR report action runs `ply diff` on each pull request. It writes the full report to the job summary, with each drifted doc section next to the code diff, and it creates or updates one triage comment on the pull request. By default, drift doesn't fail the job. To fail the job on drift, set the `fail-on` input, or run `ply check --strict` in CI.
 
 The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. On a repository without anchors, the report says that nothing was touched.
 
@@ -107,8 +244,8 @@ The action needs the full history to find the merge base, so `fetch-depth: 0` is
 
 The action gets `ply` in one of two ways:
 
-- **Release tag**: If you pin the action to a release tag, such as `drewjst/ply-docs@v0.1.0`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64. No release has been published yet, so pin a branch or a commit for now.
-- **Branch or commit**: If you pin the action to a branch or a commit SHA, it builds `ply` from that source with the pinned Rust toolchain. The runner caches the binary by a hash of the source, so the build runs once for each version.
+- **Release tag**: if you pin the action to a release tag, such as `drewjst/ply-docs@v0.1.0`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64. No release is published, so pin a branch or a commit.
+- **Branch or commit**: if you pin the action to a branch or a commit SHA, it builds `ply` from that source with the pinned Rust toolchain. The runner caches the binary by a hash of the source, so the build runs once for each version.
 
 Windows runners aren't supported.
 
@@ -120,28 +257,95 @@ The action accepts the following inputs:
 | `working-directory` | `.` | Directory to run `ply` in. Ply looks for `ply.toml` from there up to the repository root. |
 | `comment` | `true` | Set to `false` to skip the comment. The full report always goes to the job summary. |
 | `link-files` | `true` | Set to `false` to omit clickable GitHub file and line links in the report. |
-| `quiet-when-clean` | `false` | Set to `true` to skip creating a new comment when nothing documented was touched (still updates an existing Ply comment to all clear). |
-| `fail-on` | `none` | Fail the check when unacknowledged findings meet this threshold: `none`, `errors` (broken links and signature changes), `binding` (errors plus binding rule drift or edits), or `strict` (any error or warning). |
+| `quiet-when-clean` | `false` | Set to `true` to skip a new comment when the change touches nothing documented. The action still updates an existing Ply comment to say that all is clear. |
+| `fail-on` | `none` | Threshold of unacknowledged findings that fails the job. `errors` fails on broken links and signature changes. `binding` also fails on drift in, or edits to, binding docs. `strict` fails on any error or warning. `none` never fails. |
 | `install` | `auto` | `auto` downloads the release binary when the action is pinned to a release tag and builds from source otherwise. `release` only downloads. `source` only builds. |
 | `github-token` | `github.token` | Token that writes the comment. It needs the `pull-requests: write` permission. |
 | `comment-author` | `github-actions[bot]` | Login that posts the comment. Change it only when `github-token` isn't the default token. |
 
 For a pull request from a fork, GitHub gives the workflow a read-only token, so the report goes to the job summary only. The action doesn't use `pull_request_target`.
 
-The action sets two outputs: `report-path` (the PR comment Markdown) and `summary-path` (the full Job Summary Markdown with rule-vs-code diffs).
+The action sets two outputs: `report-path`, the path to the comment's Markdown, and `summary-path`, the path to the job summary's Markdown.
 
 ---
 
-## Roadmap
+## Use the editor server
 
-- [x] **v0.1 Workspace & Core Engine** — Epistemic frontmatter parser, `[[anchor]]` extraction, dual `sig_hash`/`body_hash` drift lockfile (`.ply/anchors.lock`), token-budgeted `ply context`, and self-dogfooding CI
-- [x] **v0.2 Verified Foundation** — Tree-sitter symbol index for Rust, suffix-resolved anchors with ambiguity errors, lock v2 as a ledger of acknowledged docs and code, `[[test:...]]` anchors and evidence tiers, `ply diff`, and a verifier that reports everything it cannot check ([spec](./docs/specs/v0.2-verified-foundation.md))
-- [x] **v0.2.x More Languages & Incremental Index** — Content hashes for `[[file:...]]` anchors in any language (lock v3), a language adapter interface, TypeScript with prettier-stable hashes and `describe`/`it` tests, JavaScript and JSX through the TypeScript adapter, Python with formatter-stable, indentation-aware hashes and pytest tests, Go with `gofmt -s`-stable hashes and `go test` tests and subtests, Proto with clang-format-stable hashes for messages, fields, enums, services, and RPCs, and SQL with keyword-case-stable hashes for tables, columns, views, functions, types, and indexes, and an incremental index: a cache of each file's symbols outside the repository, keyed by the file's content, with parallel parsing, so `ply check` with no change on a 16,552-file JavaScript corpus takes 0.34 s instead of 12.2 s ([spec](./docs/specs/v0.2.x-languages.md))
-- [ ] **v0.3 Review Loop & Agent Integration** — Done: Step 0 scan precision measurement (0% non-changelog precision across 3 outside repos, so `ply scan` without history was dropped), Step 2 pull request report (`ply diff --format markdown`, paired prose + symbol-diff evidence in `--json`, and a reusable GitHub Action in [`action.yml`](./action.yml) with a release workflow for prebuilt binaries), Step 3 scoped acknowledgment (`ply ack <doc-id>`, `--dry-run`), and Step 4 drift severity by authority ([ADR-003](./docs/adrs/003-drift-severity-by-authority.md): non-binding body drift as `note`, binding body drift as `warn`). Next: stdio MCP server (`ply mcp`) after the agent context eval pilot reports ([spec](./docs/specs/v0.3-first-run-and-review-loop.md))
-- [ ] **v0.3.x Agent-Run Docs Loop (planned)** — Hooks that ship with Ply (`ply graph` at session start, `ply context --for <file>` before the first edit to each file, and `ply render`, `ply check`, and `ply diff` when the agent stops), short decision records that the agent writes with anchors that Ply proposes from the symbols and tests in the diff, and a lock record of who acknowledged each drift. An agent's acknowledgment of a binding doc stays a proposal until a person approves it. This work starts after the eval pilot and the generated views. It needs a measurement of agent-written anchors and an ADR that amends ADR-002 first. No spec yet.
-- [ ] **v0.4 Editor Server & Embedded Local UI** — Done: hover cards matched by anchor resolution, the editor server (`ply lsp`) with hover cards and drift diagnostics over stdio, `ply ui` (knowledge graph, spec board, and drift heatmap with diffs from the acknowledged version, read-only on 127.0.0.1), and the static export (`ply build`). Next: check `ply lsp` in Neovim; until then, protocol tests are its only check. The HTTP transport for `ply mcp` waits on the v0.3 stdio server ([spec](./docs/specs/v0.4-editor-server-and-local-ui.md))
-- [ ] **v0.4.x Doc Sources & Generated Views (planned)** — An ordered path-rule table in `ply.toml` that sets `kind`, `status`, and whether anchors are locked for docs without frontmatter (never `authority: binding`), with a preset for OpenSpec folders. Also `ply render`, which writes the result of each `ply-graph` block into its doc, and `ply render --check`, which fails on a stale result. The views come from the symbol index and the doc graph: symbol and schema inventories, doc coverage, and drift status. Caller and dependency views stay out of scope, because they need name resolution. No spec yet.
-- [ ] **v0.5 Federated Org Graph (deferred)** — OCI/S3 manifest publishing (`ply publish`), `ply.lock` sync, `ply check --can-i-deploy`, and org-wide multi-repo graph aggregation. Federation stays on the roadmap, and it starts after the single-repo layers are complete. It also needs a signing and trust design first, because it places text from an upstream repo into the context of agents that work in a downstream repo. The planned first step avoids that: `ply render` writes an inventory of an upstream repo's exported contracts from a pinned copy of its `ply-manifest.json`, so upstream names, versions, and hashes arrive as a reviewed diff.
+`ply lsp` speaks the Language Server Protocol over standard input and output. To use it, configure your editor's generic language server client to start `ply lsp` in the repository root. Hover over an anchored symbol to see the docs bound to it, and save a change to see drift diagnostics.
+
+Only protocol tests check the server. No editor has run it end to end. VS Code, Cursor, and Zed start a language server only from an extension, and Ply ships none.
+
+---
+
+## Repository layout
+
+```text
+ply-docs/
+├── crates/
+│   ├── ply-core/         # Markdown parser, anchors, doc-source rules, lock, verifier, context compiler, generated views
+│   ├── ply-ast/          # Tree-sitter symbol index for seven languages, signature and body hashes, incremental cache
+│   ├── ply-federation/   # ply-manifest.json export
+│   ├── ply-mcp/          # MCP tool manifest that `ply mcp` prints
+│   ├── ply-lsp/          # Editor server (`ply lsp`)
+│   ├── ply-ui/           # Local UI (`ply ui`) and static export (`ply build`)
+│   └── ply-cli/          # `ply-docs` package that ships the `ply` binary
+├── docs/                 # This repository's invariants, ADRs, specs, and ARCHITECTURE.md
+├── eval/                 # Harness that measures whether Ply's context helps coding agents
+├── web/landing/          # Interactive walkthrough, deployed to GitHub Pages
+├── web/docs/             # Docs site that scripts/site/build-docs.js fills with `ply build` and `ply context` output
+├── action.yml            # GitHub Action that posts the PR report
+├── ply.toml              # This repository's Ply configuration
+└── AGENTS.md             # Instructions that point agents at Ply
+```
+
+For the technical design, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
+
+---
+
+## Status and roadmap
+
+Version labels name milestones, not releases. No release is published, and the workspace version is `0.1.0`.
+
+### Shipped on `main`
+
+| Milestone | What shipped | Spec |
+| :--- | :--- | :--- |
+| v0.1 | Frontmatter parser, anchor extraction, the lock file, `ply context`, and CI that runs Ply on this repository. | [v0.1](./docs/specs/v0.1-drift-engine.md) |
+| v0.2 | Rust symbol index, suffix-resolved anchors, the lock as a ledger of acknowledged docs and code, test anchors and evidence tiers, `ply diff`, and a verifier that reports everything it can't check. | [v0.2](./docs/specs/v0.2-verified-foundation.md) |
+| v0.2.x | File anchors in any language, adapters for TypeScript, JavaScript, Python, Go, Proto, and SQL, and an incremental index. With no change, `ply check` on a 16,552-file JavaScript corpus takes 0.34 seconds instead of 12.2 seconds. | [v0.2.x](./docs/specs/v0.2.x-languages.md) |
+| v0.3, Steps 0 and 2 to 4 | The PR report and its GitHub Action, with a triage comment, a job summary of doc sections beside code diffs, and a `fail-on` gate. Scoped `ply ack`, and drift severity by authority. Step 1, `ply scan`, was dropped after measurement found no true findings outside changelogs. | [v0.3](./docs/specs/v0.3-first-run-and-review-loop.md) |
+| v0.4, Steps 1, 2, and 4 to 6 | Hover cards matched by anchor resolution, `ply lsp`, `ply ui`, and `ply build`. | [v0.4](./docs/specs/v0.4-editor-server-and-local-ui.md) |
+| v0.4.x | Doc-source path rules, the `archived` status, and the OpenSpec preset. Generated views: `ply render` with the `symbols`, `schema`, `coverage`, and `drift` views. Both specs are proposed and await review. | [Doc sources](./docs/specs/v0.4.x-doc-sources.md), [generated views](./docs/specs/v0.4.x-generated-views.md) |
+| Hardening | Fixes from a four-lens audit of the shipped crates: repository boundaries, parse budgets, report escaping, and strict config loading. | None |
+
+### Next deliverables
+
+The build tracks run in the following order. Each one starts after its gate is met:
+
+| Order | Deliverable | Done when | Gate |
+| :--- | :--- | :--- | :--- |
+| 1 | Stdio MCP server (v0.3 Step 5) | An MCP client lists Ply's three tools, and each returns the same result as the matching CLI command with `--json`. | Stages 2 and 3 of the [agent context eval](./docs/specs/eval-agent-context.md) pilot show that Ply's context helps more than a plain reminder to read the docs. |
+| 2 | Agent-run docs loop (v0.3.x) | Hooks that ship with Ply run `ply context` before an agent's first edit to a file and `ply render`, `ply check`, and `ply diff` when it stops. The agent writes short decision records with anchors that Ply proposes from the diff. The lock records who acknowledged each drift, and an agent's acknowledgment of a binding doc stays a proposal until a person approves it. | A spec, an ADR that amends ADR-002, and a measurement: at least 8 of 10 sampled agent-written anchors point at the symbol that the sentence describes. |
+| 3 | Cross-repository contracts view (generated views Step 5) | A `contracts(manifest=...)` view lists the contracts in a committed copy of an upstream `ply-manifest.json`, and `ply render --check` reads only that copy, never the network. | The generated views spec is accepted. |
+
+The following close-out work has no technical gate and can land in any order:
+
+- **First release**: push the first tag, which runs the release workflow and lets the action download a checksummed binary. The tag must equal `v` plus the workspace version, so the version needs a decision first.
+- **Editor check (v0.4 Step 3)**: a headless Neovim script that checks hover cards and drift diagnostics against `ply lsp`, and a tested Helix entry in this README.
+- **Live views (generated views Step 4)**: `ply ui` and `ply build` render each region from the working tree and mark a committed region that is stale.
+- **Spec review**: accept or amend the doc sources and generated views specs, and settle their open questions.
+
+### Later
+
+- **Section-level context (v0.3.x)**: when a doc doesn't fit the token budget, `ply context` delivers the sections that anchor the target files, and it never slices a binding doc. The [spec](./docs/specs/v0.3.x-section-level-context.md) is proposed, and no code changes until the eval pilot ends, because the pilot measures `ply context`.
+- **MCP over HTTP (v0.4 Step 7)**: waits on the stdio server.
+- **Federated org graph (v0.5)**: manifest publishing, `ply.lock` sync, `ply check --can-i-deploy`, and a graph across repositories. It needs a signing and trust design first, because it places text from an upstream repository into the context of agents that work downstream.
+
+### Out of scope
+
+- Caller, callee, and dependency views, which need name resolution that Tree-sitter doesn't provide.
+- A model inside Ply. The agent that runs the workflow supplies the judgment.
+- A hosted docs site, an API playground, docs search, or a live issue-tracker integration.
 
 ---
 
