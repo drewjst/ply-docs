@@ -1,5 +1,6 @@
 //! Snapshot tests on small repositories built in a temporary directory.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -310,14 +311,21 @@ fn heatmap_leaves_out_unlocked_docs() {
         "src/lib.rs",
         "pub fn charge(amount: u64) -> u64 {\n    amount\n}\n",
     );
+    // Proposed, like the in-flight change below, but locked: status alone
+    // doesn't decide whether drift is tracked.
     repo.write(
         "docs/spec.md",
         &doc(
             "spec/billing",
             "spec",
-            "active",
+            "proposed",
             "[[sym:charge]] returns the amount.",
         ),
+    );
+    // A living OpenSpec spec: a path rule matches it, and it stays locked.
+    repo.write(
+        "openspec/specs/billing/spec.md",
+        "# Billing\n\n[[sym:charge]] returns the amount.\n",
     );
     // An in-flight OpenSpec change anchors the same symbol. The preset's
     // `lock = false` rule leaves it unlocked.
@@ -334,27 +342,27 @@ fn heatmap_leaves_out_unlocked_docs() {
 
     let cfg = PlyConfig::load_or_default(&repo.root).unwrap();
     let kg = KnowledgeGraph::build_from_repo(&repo.root, &cfg).unwrap();
-    let unlocked: Vec<&str> = kg
-        .docs
-        .values()
-        .filter(|d| !d.locked && !d.anchors.is_empty())
+    let anchored = || kg.docs.values().filter(|d| !d.anchors.is_empty());
+    let unlocked = anchored().filter(|d| !d.locked).count();
+    assert_eq!(unlocked, 1, "the fixture needs one unlocked doc");
+    let locked: BTreeSet<&str> = anchored()
+        .filter(|d| d.locked)
         .map(|d| d.id.as_str())
         .collect();
-    assert_eq!(
-        unlocked.len(),
-        1,
-        "the fixture needs one unlocked doc with anchors"
+    assert!(
+        locked.len() >= 2 && anchored().any(|d| d.locked && d.rule.is_some()),
+        "the fixture needs locked docs with and without a path rule: {locked:?}"
     );
 
-    let heat = &snapshot.heatmap;
-    assert!(!heat.rows.is_empty(), "the drifted locked doc has a row");
-    for row in &heat.rows {
-        assert!(
-            kg.docs[row].locked,
-            "unlocked doc `{row}` is on the heatmap"
-        );
-    }
-    assert!(heat.cells.iter().all(|c| c.state != State::Clean));
+    // Every locked doc keeps its row, whether or not a path rule matched it,
+    // and no unlocked doc has one.
+    let rows: BTreeSet<&str> = snapshot.heatmap.rows.iter().map(String::as_str).collect();
+    assert_eq!(rows, locked);
+    assert!(snapshot
+        .heatmap
+        .cells
+        .iter()
+        .all(|c| c.state != State::Clean));
 }
 
 const V1: &str = "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n";
