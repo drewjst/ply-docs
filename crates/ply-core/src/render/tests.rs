@@ -264,3 +264,21 @@ fn code_cells_escape_pipes_and_backticks() {
     assert_eq!(code("a`b"), "``a`b``");
     assert_eq!(code("`x"), "`` `x ``");
 }
+
+/// A region is machine output, so an anchor in it would be a binding that no
+/// human wrote and that the next `ply render` deletes. Anchors in an orphan
+/// region still count, because its text is prose.
+#[test]
+fn anchors_inside_a_region_are_ignored() {
+    let raw = query_doc(
+        "symbols(path=src)",
+        &format!("{BEGIN_MARKER}\n\n| [[sym:Billing::refund]] |\n\n{END_MARKER}\n\nAfter: [[sym:Billing::charge]].\n"),
+    );
+    let doc = parse_document_str(Path::new("docs/x.md"), &raw).unwrap();
+    let targets: Vec<&str> = doc.anchors.iter().map(|a| a.target.as_str()).collect();
+    assert_eq!(targets, vec!["Billing::charge"]);
+
+    let orphan = ORPHAN.replace("Refunds", "[[sym:Billing::refund]]");
+    let doc = parse_document_str(Path::new("docs/x.md"), &orphan).unwrap();
+    assert_eq!(doc.anchors.len(), 1);
+}
