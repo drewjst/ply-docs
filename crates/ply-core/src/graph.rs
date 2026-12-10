@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use petgraph::graph::{DiGraph, NodeIndex};
-use ply_ast::{path_matches, Resolution, SymbolIndex};
+use ply_ast::{is_within, path_matches, Resolution, SymbolIndex};
 
 /// Directories skipped when walking documentation roots (keeps `docs/build/` or `docs/vendor/` intact
 /// unless walking from `.`).
@@ -93,13 +93,30 @@ pub struct KnowledgeGraph {
 
 impl KnowledgeGraph {
     /// Walks configured documentation directories and compiles the in-memory knowledge graph.
+    ///
+    /// # Errors
+    ///
+    /// A doc root or a linked `.md` file that resolves outside `repo_root` is
+    /// an error. A repository under review must not pull a file from outside
+    /// itself into a check, a context bundle, or a published `ply build`.
     pub fn build_from_repo(repo_root: &Path, cfg: &PlyConfig) -> Result<Self> {
         let mut docs = Vec::new();
+        let canonical_root = repo_root.canonicalize().ok();
+        let inside = |path: &Path| {
+            canonical_root
+                .as_deref()
+                .is_some_and(|root| is_within(root, path))
+        };
 
         for doc_root in &cfg.project.docs {
             let abs_root = repo_root.join(doc_root);
             if !abs_root.exists() {
                 continue;
+            }
+            if !inside(&abs_root) {
+                bail!(
+                    "doc root `{doc_root}` in ply.toml resolves outside the repository; list only folders inside it"
+                );
             }
             for entry in WalkDir::new(&abs_root)
                 .sort_by_file_name()
@@ -109,10 +126,21 @@ impl KnowledgeGraph {
                         || !e.file_type().is_dir()
                         || !DOC_SKIPPED_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
                 })
-                .filter_map(Result::ok)
             {
+                // A folder that can't be read would drop its docs, binding
+                // ones included, and every error they would report.
+                let entry =
+                    entry.context("could not read a doc folder, so its docs can't be checked")?;
                 let path = entry.path();
                 if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
+                    // Links to directories are not followed, so only a linked
+                    // file can lead out of a root that is inside the repository.
+                    if entry.path_is_symlink() && !inside(path) {
+                        bail!(
+                            "{} links to a file outside the repository; Ply reads only docs inside it",
+                            path.strip_prefix(repo_root).unwrap_or(path).display()
+                        );
+                    }
                     docs.push(parse_document(repo_root, path)?);
                 }
             }
@@ -242,6 +270,7 @@ impl KnowledgeGraph {
             score: u32,
             reason: String,
             required: bool,
+            always: bool,
         }
 
         let mut superseded_by_other: HashSet<&str> = HashSet::new();
@@ -328,14 +357,19 @@ impl KnowledgeGraph {
                     score,
                     reason: reasons.join(", "),
                     required: direct && doc.is_binding(),
+                    always: always_include,
                 });
             }
         }
 
-        // Required docs first, then by relevance; ties break on doc ID.
+        // Required docs first, then the kinds that `always_include_kinds`
+        // names (invariants and contracts by default), then by relevance;
+        // ties break on doc ID. Authority comes before relevance, so a long
+        // advisory spec can't take the budget that a short invariant needs.
         candidates.sort_by(|a, b| {
             b.required
                 .cmp(&a.required)
+                .then(b.always.cmp(&a.always))
                 .then(b.score.cmp(&a.score))
                 .then_with(|| a.doc.id.cmp(&b.doc.id))
         });
@@ -496,6 +530,43 @@ mod tests {
         assert!(ctx.over_budget);
     }
 
+    /// The budget is the most the agent may receive, not a limit it must
+    /// stay under. A doc that fills it exactly fits, and leaving it out
+    /// would drop relevant context for no reason.
+    #[test]
+    fn a_doc_that_exactly_fills_the_budget_is_included() {
+        let spec = doc(
+            "spec/a",
+            "spec",
+            "",
+            "[[sym:Billing::charge]] retries once.",
+        );
+        let tokens = parse_document_str(Path::new("docs/a.md"), &spec)
+            .unwrap()
+            .approx_tokens;
+        let ctx = compile(&[("docs/a.md", &spec)], tokens);
+        assert_eq!(ids(&ctx), vec!["spec/a"]);
+        assert_eq!(ctx.tokens_used, tokens);
+        assert!(ctx.omitted.is_empty());
+    }
+
+    /// A human can declare any doc binding, not only an invariant or a
+    /// contract. A binding spec binds the agent the same way, so the agent
+    /// must be told it may not edit it; otherwise it could rewrite the rule
+    /// to match its change.
+    #[test]
+    fn a_binding_doc_of_any_kind_is_not_agent_editable() {
+        let spec = doc(
+            "spec/a",
+            "spec",
+            "authority: binding\n",
+            "[[sym:Billing::charge]]",
+        );
+        let ctx = compile(&[("docs/a.md", &spec)], 6000);
+        assert_eq!(ids(&ctx), vec!["spec/a"]);
+        assert!(!ctx.slices[0].editable_by_agent);
+    }
+
     /// The evidence label tells an agent how far to trust a doc. A citation of
     /// a test or a file that no longer exists is not evidence.
     #[test]
@@ -522,6 +593,92 @@ mod tests {
         assert_eq!(evidence("inv/c"), Evidence::Prose);
     }
 
+    /// A repository under review must not pull a file from outside itself
+    /// into a check, a context bundle, or a published `ply build`. A doc root
+    /// or a linked doc that leaves the repository stops the run with an error
+    /// that names it; a link that stays inside is read.
+    #[cfg(unix)]
+    #[test]
+    fn docs_outside_the_repository_are_refused() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("ply-graph-outside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("creds"), "AKIA-SECRET\n").unwrap();
+        fs::write(outside.join("notes.md"), "# Outside\n").unwrap();
+        fs::write(repo.join("README.md"), "# Readme\n").unwrap();
+        fs::write(repo.join("docs/a.md"), "# A\n").unwrap();
+        symlink(repo.join("README.md"), repo.join("docs/readme.md")).unwrap();
+
+        let build = |docs: &[&str]| {
+            let mut cfg = PlyConfig::default();
+            cfg.project.docs = docs.iter().map(|d| (*d).to_string()).collect();
+            KnowledgeGraph::build_from_repo(&repo, &cfg)
+        };
+        assert_eq!(
+            build(&["docs"]).unwrap().docs.len(),
+            2,
+            "inside link is read"
+        );
+
+        let err = build(&["docs", "../outside"]).err().unwrap().to_string();
+        assert!(
+            err.contains("`../outside`") && err.contains("outside the repository"),
+            "{err}"
+        );
+
+        symlink(&outside, repo.join("linked")).unwrap();
+        let err = build(&["linked"]).err().unwrap().to_string();
+        assert!(err.contains("`linked`"), "{err}");
+
+        symlink(outside.join("creds"), repo.join("docs/leak.md")).unwrap();
+        let err = build(&["docs"]).err().unwrap().to_string();
+        assert!(
+            err.contains("docs/leak.md links to a file outside"),
+            "{err}"
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A doc folder that can't be read must stop the run. Skipping it would
+    /// drop a binding contract and the broken anchor it reports, and
+    /// `ply check --strict` would pass.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_doc_folder_is_an_error() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo =
+            std::env::temp_dir().join(format!("ply-graph-unreadable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        let locked = repo.join("docs/contracts");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(
+            locked.join("x.md"),
+            "---\nid: contract/x\nkind: contract\n---\n# X\n",
+        )
+        .unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root can read any folder; the case only exists for other users.
+        let readable = fs::read_dir(&locked).is_ok();
+
+        let result = KnowledgeGraph::build_from_repo(&repo, &PlyConfig::default());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&repo).unwrap();
+        if readable {
+            return;
+        }
+        let err = format!("{:#}", result.err().unwrap());
+        assert!(err.contains("could not read a doc folder"), "{err}");
+        assert!(err.contains("contracts"), "{err}");
+    }
+
     /// When a relevant doc does not fit, the agent is told that it exists.
     #[test]
     fn docs_that_do_not_fit_are_listed_as_omitted_not_dropped() {
@@ -544,7 +701,36 @@ mod tests {
         );
         assert_eq!(ids(&ctx), vec!["inv/direct"]);
         let omitted: Vec<&str> = ctx.omitted.iter().map(|o| o.doc_id.as_str()).collect();
-        assert_eq!(omitted, vec!["spec/a", "inv/wide"]);
+        assert_eq!(omitted, vec!["inv/wide", "spec/a"]);
+        assert!(!ctx.over_budget);
+    }
+
+    /// `ply context` promises agents every active invariant and contract,
+    /// ahead of specs and ADRs. A spec that anchors the target scores higher
+    /// on relevance, but if it filled the budget first, the agent would edit
+    /// the code without the rules that bind it.
+    #[test]
+    fn repo_wide_invariants_rank_ahead_of_relevant_advisory_docs() {
+        let short = "word ".repeat(10);
+        let inv = doc("inv/wide", "invariant", "", &short);
+        let contract = doc("contract/api", "contract", "", &short);
+        let long_spec = doc(
+            "spec/big",
+            "spec",
+            "",
+            &format!("[[sym:Billing::charge]] {}", "word ".repeat(400)),
+        );
+        let small_spec = doc("spec/small", "spec", "", "[[sym:Billing::charge]]");
+        let docs = [
+            ("docs/a.md", inv.as_str()),
+            ("docs/b.md", contract.as_str()),
+            ("docs/c.md", long_spec.as_str()),
+            ("docs/d.md", small_spec.as_str()),
+        ];
+        let ctx = compile(&docs, 200);
+        assert_eq!(ids(&ctx), vec!["inv/wide", "contract/api", "spec/small"]);
+        let omitted: Vec<&str> = ctx.omitted.iter().map(|o| o.doc_id.as_str()).collect();
+        assert_eq!(omitted, vec!["spec/big"]);
         assert!(!ctx.over_budget);
     }
 
@@ -566,6 +752,18 @@ mod tests {
             None,
         );
         assert!(ctx.slices.is_empty());
+    }
+
+    /// A doc that anchors the whole file being edited, such as a spec for a
+    /// config or schema file, is about that file even though it names no
+    /// symbol in it. If the file anchor did not count as relevance, the
+    /// agent editing the file would never see the spec.
+    #[test]
+    fn a_doc_that_anchors_the_target_file_reaches_the_agent() {
+        let spec = doc("spec/billing", "spec", "", "[[file:src/billing.rs]]");
+        let ctx = compile(&[("docs/s.md", &spec)], 6000);
+        assert_eq!(ids(&ctx), vec!["spec/billing"]);
+        assert_eq!(ctx.slices[0].reason, "anchors file `src/billing.rs`");
     }
 
     /// If a second doc could reuse an ID, it would replace a binding doc in

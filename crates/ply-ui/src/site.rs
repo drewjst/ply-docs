@@ -6,6 +6,7 @@
 //! browsers block `fetch` of a local file.
 
 use std::fs;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -108,6 +109,15 @@ pub struct BuildSummary {
 /// Returns an error if `out` holds files that `ply build` did not write, if
 /// the snapshot cannot be built, or if a file cannot be written.
 pub fn build_site(root: &Path, out: &Path) -> Result<BuildSummary> {
+    // A cloned repository can ship `ply-site` as a link, or a "previous
+    // build" whose files are links. Writing through either would let the
+    // repository overwrite any file the user can write.
+    if is_symlink(out) {
+        bail!(
+            "`{}` is a symbolic link; `ply build` writes only into a real directory, so pass --out with a new or empty directory",
+            out.display()
+        );
+    }
     if out.exists() {
         if !out.is_dir() {
             bail!("`{}` exists and is not a directory", out.display());
@@ -116,7 +126,7 @@ pub fn build_site(root: &Path, out: &Path) -> Result<BuildSummary> {
             .with_context(|| format!("could not read `{}`", out.display()))?
             .next()
             .is_some();
-        if has_entries && !out.join(BUILD_MARKER).is_file() {
+        if has_entries && !is_regular_file(&out.join(BUILD_MARKER)) {
             bail!(
                 "`{}` is not empty and has no `{BUILD_MARKER}` file, so `ply build` did not write it; pass --out with a new or empty directory",
                 out.display()
@@ -128,7 +138,7 @@ pub fn build_site(root: &Path, out: &Path) -> Result<BuildSummary> {
 
     fs::create_dir_all(out).with_context(|| format!("could not create `{}`", out.display()))?;
     let write = |name: &str, bytes: &[u8]| {
-        fs::write(out.join(name), bytes)
+        replace_file(out, name, bytes)
             .with_context(|| format!("could not write `{}`", out.join(name).display()))
     };
     write(
@@ -144,4 +154,32 @@ pub fn build_site(root: &Path, out: &Path) -> Result<BuildSummary> {
         files: vec!["index.html", "app.js", "app.css", "snapshot.js"],
         docs: snapshot.docs.len(),
     })
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// Writes `bytes` to `dir/name` without following a link at either path.
+///
+/// The bytes go to a new file (`create_new` refuses an existing path, links
+/// included), which is then renamed over `name`. A rename replaces a link
+/// itself and never writes to the file the link points to.
+fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = dir.join(format!("{name}.ply-tmp"));
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    file.write_all(bytes)?;
+    drop(file);
+    fs::rename(&tmp, dir.join(name))
 }

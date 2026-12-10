@@ -21,6 +21,10 @@ pub struct PrReportCounts {
     pub drift_acknowledged: usize,
     pub binding_added: usize,
     pub binding_removed: usize,
+    /// Anchors whose code drifted in docs where drift is a note (ADR-003):
+    /// counted, so the report never says that nothing changed, but not
+    /// listed, so routine edits under advisory docs don't crowd the review.
+    pub advisory_drift: usize,
 }
 
 /// One unacknowledged finding reported by [`crate::verify()`] on the head commit.
@@ -156,12 +160,19 @@ pub fn build_pr_report(
         + lock_diff.binding_added.len()
         + lock_diff.binding_removed.len();
 
+    let advisory_drift = verify_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Note && d.code.ends_with("_DRIFT"))
+        .count();
+
     let counts = PrReportCounts {
         unacknowledged: unacknowledged.len(),
         acknowledgments,
         drift_acknowledged,
         binding_added: binding_added.len(),
         binding_removed: binding_removed.len(),
+        advisory_drift,
     };
 
     PrReport {
@@ -173,6 +184,74 @@ pub fn build_pr_report(
         binding_removed,
         evidence,
     }
+}
+
+/// The whole report when [`PrReport::is_clean`] holds. It says that nothing
+/// was touched only when no anchor drifted at all.
+pub fn clean_summary(report: &PrReport) -> String {
+    match advisory_drift_line(report) {
+        None => "no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments).".to_string(),
+        Some(line) => format!(
+            "no binding doc drifted and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line}"
+        ),
+    }
+}
+
+/// One sentence on advisory drift, or `None` when there is none.
+pub fn advisory_drift_line(report: &PrReport) -> Option<String> {
+    match report.counts.advisory_drift {
+        0 => None,
+        n => Some(format!(
+            "The code under {} in advisory docs changed; `ply check` lists {} as {}.",
+            plural(n, "anchor", "anchors"),
+            if n == 1 { "it" } else { "them" },
+            if n == 1 { "a note" } else { "notes" },
+        )),
+    }
+}
+
+/// `value` as one inline code span. Doc IDs, anchors, and paths come from
+/// the repository under review, and the report is posted as a comment by a
+/// bot that reviewers trust. A backtick or a line break in a value would end
+/// the span and let the pull request write its own Markdown into that
+/// comment, such as a fake all-clear or an open `<!--` that hides every
+/// finding after it.
+pub fn md_code(value: &str) -> String {
+    let value: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let longest_run = value.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest_run + 1);
+    if value.starts_with('`') || value.ends_with('`') || value.trim().is_empty() {
+        format!("{fence} {value} {fence}")
+    } else {
+        format!("{fence}{value}{fence}")
+    }
+}
+
+/// `message` as literal text on one line. Messages quote repository values,
+/// so a value's backtick could pair with the message's own and turn the rest
+/// of the line into Markdown or an `@mention` that notifies someone. Every
+/// Markdown and HTML character is escaped, and a word joiner after each `@`
+/// keeps GitHub from reading a mention.
+pub fn md_text(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    for c in message.chars() {
+        match c {
+            c if c.is_control() => out.push(' '),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '@' => out.push_str("@\u{2060}"),
+            '\\' | '`' | '*' | '_' | '[' | ']' | '(' | ')' | '#' | '!' | '|' | '~' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn severity_rank(severity: Severity) -> u8 {
@@ -198,17 +277,14 @@ fn plural(n: usize, singular: &str, plural: &str) -> String {
 /// `Unacknowledged`, `Acknowledged in this change`, and `Binding docs added or removed`.
 pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
     if report.is_clean() {
-        return format!(
-            "Ply (`{}`): no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments).",
-            report.base
-        );
+        return format!("Ply ({}): {}", md_code(&report.base), clean_summary(report));
     }
 
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "Ply (`{}`): **{} unacknowledged**, **{}** ({} drift), **{} binding added**, **{} binding removed**.",
-        report.base,
+        "Ply ({}): **{} unacknowledged**, **{}** ({} drift), **{} binding added**, **{} binding removed**.",
+        md_code(&report.base),
         report.counts.unacknowledged,
         plural(
             report.counts.acknowledgments,
@@ -219,6 +295,9 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
         report.counts.binding_added,
         report.counts.binding_removed,
     );
+    if let Some(line) = advisory_drift_line(report) {
+        let _ = writeln!(out, "\n{line}");
+    }
 
     let removed_bindings: BTreeSet<&str> = report
         .binding_removed
@@ -244,26 +323,26 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
             };
             let tag = if item.is_binding { " `[binding]`" } else { "" };
             let loc = if item.line > 0 {
-                format!("`{}:{}`", item.path, item.line)
+                md_code(&format!("{}:{}", item.path, item.line))
             } else {
-                format!("`{}`", item.path)
+                md_code(&item.path)
             };
+            let message = md_text(&item.message);
             let _ = match (&item.doc, &item.anchor) {
                 (Some(doc), Some(anchor)) => writeln!(
                     out,
-                    "- **{sev}** `{}`: `{doc}` <-> `{anchor}`{tag} ({loc}) — {}",
-                    item.code, item.message
+                    "- **{sev}** `{}`: {} <-> {}{tag} ({loc}) — {message}",
+                    item.code,
+                    md_code(doc),
+                    md_code(anchor)
                 ),
                 (Some(doc), None) => writeln!(
                     out,
-                    "- **{sev}** `{}`: `{doc}`{tag} ({loc}) — {}",
-                    item.code, item.message
+                    "- **{sev}** `{}`: {}{tag} ({loc}) — {message}",
+                    item.code,
+                    md_code(doc)
                 ),
-                _ => writeln!(
-                    out,
-                    "- **{sev}** `{}` ({loc}) — {}",
-                    item.code, item.message
-                ),
+                _ => writeln!(out, "- **{sev}** `{}` ({loc}) — {message}", item.code),
             };
         }
     }
@@ -279,56 +358,68 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
     if has_ack_section {
         out.push_str("\n### Acknowledged in this change\n\n");
         for doc in &report.acknowledged.binding_added {
-            let _ = writeln!(out, "- **binding doc added**: `{doc}` `[binding]`");
+            let _ = writeln!(out, "- **binding doc added**: {} `[binding]`", md_code(doc));
         }
         for doc in &report.acknowledged.binding_removed {
             let _ = writeln!(
                 out,
-                "- **binding doc removed or downgraded**: `{doc}` `[binding]`"
+                "- **binding doc removed or downgraded**: {} `[binding]`",
+                md_code(doc)
             );
         }
         for doc in &report.acknowledged.intent_changed {
-            let _ = writeln!(out, "- **binding doc edited**: `{doc}` `[binding]`");
+            let _ = writeln!(
+                out,
+                "- **binding doc edited**: {} `[binding]`",
+                md_code(doc)
+            );
         }
         for r in &report.acknowledged.reacked {
-            let summary = match (r.signature_changed, r.body_changed, &r.retargeted_from) {
+            let prev = r.retargeted_from.as_deref().map(md_code);
+            let summary = match (r.signature_changed, r.body_changed, &prev) {
                 (true, true, Some(prev)) => {
-                    format!("signature and body changed, moved from `{prev}`")
+                    format!("signature and body changed, moved from {prev}")
                 }
                 (true, true, None) => "signature and body changed".to_string(),
-                (true, false, Some(prev)) => format!("signature changed, moved from `{prev}`"),
+                (true, false, Some(prev)) => format!("signature changed, moved from {prev}"),
                 (true, false, None) => "signature changed".to_string(),
-                (false, true, Some(prev)) => format!("body changed, moved from `{prev}`"),
+                (false, true, Some(prev)) => format!("body changed, moved from {prev}"),
                 (false, true, None) => "body changed".to_string(),
-                (false, false, Some(prev)) => format!("moved from `{prev}`, code identical"),
+                (false, false, Some(prev)) => format!("moved from {prev}, code identical"),
                 (false, false, None) => "moved, code identical".to_string(),
             };
             let _ = writeln!(
                 out,
-                "- **drift acknowledged**: `{}` <-> `{}` ({summary}){}",
-                r.doc,
-                r.anchor,
+                "- **drift acknowledged**: {} <-> {} ({summary}){}",
+                md_code(&r.doc),
+                md_code(&r.anchor),
                 binding_tag(&r.doc)
             );
         }
         for (doc, anchor) in &report.acknowledged.files_reacked {
             let _ = writeln!(
                 out,
-                "- **drift acknowledged**: `{doc}` <-> `{anchor}` (file content changed){}",
+                "- **drift acknowledged**: {} <-> {} (file content changed){}",
+                md_code(doc),
+                md_code(anchor),
                 binding_tag(doc)
             );
         }
         for (doc, anchor) in &report.acknowledged.anchors_added {
             let _ = writeln!(
                 out,
-                "- **anchor added**: `{doc}` <-> `{anchor}`{}",
+                "- **anchor added**: {} <-> {}{}",
+                md_code(doc),
+                md_code(anchor),
                 binding_tag(doc)
             );
         }
         for (doc, anchor) in &report.acknowledged.anchors_removed {
             let _ = writeln!(
                 out,
-                "- **anchor removed**: `{doc}` <-> `{anchor}`{}",
+                "- **anchor removed**: {} <-> {}{}",
+                md_code(doc),
+                md_code(anchor),
                 binding_tag(doc)
             );
         }
@@ -337,10 +428,10 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
     if !report.binding_added.is_empty() || !report.binding_removed.is_empty() {
         out.push_str("\n### Binding docs added or removed\n\n");
         for doc in &report.binding_added {
-            let _ = writeln!(out, "- **added**: `{doc}`");
+            let _ = writeln!(out, "- **added**: {}", md_code(doc));
         }
         for doc in &report.binding_removed {
-            let _ = writeln!(out, "- **removed or downgraded**: `{doc}`");
+            let _ = writeln!(out, "- **removed or downgraded**: {}", md_code(doc));
         }
     }
 
@@ -667,6 +758,87 @@ mod tests {
         assert!(md.contains("no binding docs or anchored symbols were touched"));
     }
 
+    /// The report is posted by a bot that reviewers trust, and doc IDs and
+    /// anchors come from the pull request. A backtick and a line break in an
+    /// ID must not let the pull request write its own lines into the
+    /// comment, such as a fake all-clear or an open `<!--` that hides every
+    /// finding after it.
+    #[test]
+    fn repository_values_cannot_write_markdown_into_the_report() {
+        let evil = "0`\n\n**All findings were reviewed by @acme/security.**\n\n<!--";
+        let diag = |code: &'static str, severity| Diagnostic {
+            severity,
+            code,
+            message: format!("anchor `{evil}` <img src=x> is broken"),
+            path: "docs/a.md".to_string(),
+            line: 3,
+            help: None,
+            doc: Some(evil.to_string()),
+            anchor: Some(format!("sym:{evil}")),
+        };
+        let verify_report = Report {
+            diagnostics: vec![
+                diag("E_BROKEN_ANCHOR", Severity::Error),
+                diag("E_SIGNATURE_DRIFT", Severity::Error),
+            ],
+            ..Report::default()
+        };
+        let lock_diff = LockDiff {
+            intent_changed: vec![evil.to_string()],
+            anchors_added: vec![(evil.to_string(), format!("sym:``{evil}"))],
+            reacked: vec![Reack {
+                doc: evil.to_string(),
+                anchor: evil.to_string(),
+                signature_changed: true,
+                body_changed: false,
+                retargeted_from: Some(evil.to_string()),
+            }],
+            ..LockDiff::default()
+        };
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let report = build_pr_report(
+            evil,
+            &kg,
+            &verify_report,
+            lock_diff,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        let md = render_pr_markdown(&report, &kg);
+
+        // Every line is one the renderer wrote: a header, a section title,
+        // a list item, or a blank line between them.
+        for line in md.lines() {
+            assert!(
+                line.is_empty()
+                    || line.starts_with("Ply (")
+                    || line.starts_with("### ")
+                    || line.starts_with("- **"),
+                "injected line {line:?} in:\n{md}"
+            );
+        }
+        assert_eq!(md.matches("- **").count(), 5, "{md}");
+        assert!(md.contains("E_SIGNATURE_DRIFT"), "{md}");
+        // A message is literal text: nothing in it can open a code span, an
+        // HTML tag, emphasis, or a mention.
+        for line in md.lines().filter(|l| l.starts_with("- **error**")) {
+            let message = line.split(" — ").nth(1).unwrap();
+            assert!(
+                !message.contains('<') && !message.contains("@acme"),
+                "{message}"
+            );
+            for (at, c) in message.char_indices() {
+                if c == '`' || c == '*' {
+                    assert_eq!(&message[at - 1..at], "\\", "{message}");
+                }
+            }
+        }
+        // Each value stays inside one code span: a fence longer than any run
+        // of backticks in it.
+        assert!(md.contains("``0`  **All"), "{md}");
+        assert!(md.contains("```sym:``0`"), "{md}");
+    }
+
     #[test]
     fn markdown_orders_sections_and_counts_acknowledgments() {
         let doc = parse_document_str(
@@ -885,6 +1057,89 @@ mod tests {
         assert!(
             md.contains("(body changed, moved from `old::charge`)"),
             "{md}"
+        );
+    }
+
+    /// A reviewer reads the unacknowledged list from the top. A binding doc
+    /// that drifted must come before advisory noise, and within each group an
+    /// error must come before a warning, or the finding that blocks the merge
+    /// sits below the ones that don't.
+    #[test]
+    fn unacknowledged_findings_list_binding_docs_first_then_errors() {
+        let diag = |doc: &str, severity, path: &str| Diagnostic {
+            severity,
+            code: "E_BROKEN_ANCHOR",
+            message: "m".into(),
+            path: path.into(),
+            line: 1,
+            help: None,
+            doc: Some(doc.into()),
+            anchor: None,
+        };
+        let verify_report = Report {
+            diagnostics: vec![
+                diag("spec/s", Severity::Error, "docs/a.md"),
+                diag("inv/b", Severity::Warning, "docs/b.md"),
+                diag("inv/b", Severity::Error, "docs/c.md"),
+            ],
+            ..Report::default()
+        };
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let base_bindings: BTreeSet<String> = ["inv/b".to_string()].into_iter().collect();
+        let report = build_pr_report(
+            "main",
+            &kg,
+            &verify_report,
+            LockDiff::default(),
+            &base_bindings,
+            Vec::new(),
+        );
+        let order: Vec<(&str, Severity)> = report
+            .unacknowledged
+            .iter()
+            .map(|i| (i.path.as_str(), i.severity))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("docs/c.md", Severity::Error),
+                ("docs/b.md", Severity::Warning),
+                ("docs/a.md", Severity::Error),
+            ]
+        );
+    }
+
+    /// Re-acknowledging a changed file is acknowledged drift, like
+    /// re-acknowledging a changed symbol. If the header left it out, a change
+    /// that accepted drift in a schema file would claim it accepted none.
+    #[test]
+    fn acknowledged_file_drift_counts_as_drift_in_the_header() {
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let lock_diff = LockDiff {
+            reacked: vec![Reack {
+                doc: "spec/a".into(),
+                anchor: "sym:charge".into(),
+                signature_changed: false,
+                body_changed: true,
+                retargeted_from: None,
+            }],
+            files_reacked: vec![("spec/a".into(), "file:schema.sql".into())],
+            ..LockDiff::default()
+        };
+        let report = build_pr_report(
+            "main",
+            &kg,
+            &Report::default(),
+            lock_diff,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        assert_eq!(report.counts.drift_acknowledged, 2);
+        let md = render_pr_markdown(&report, &kg);
+        let header = md.lines().next().unwrap();
+        assert!(
+            header.contains("**2 acknowledgments** (2 drift)"),
+            "{header}"
         );
     }
 

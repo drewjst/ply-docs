@@ -854,6 +854,25 @@ mod tests {
         assert!(!report.passes(true));
     }
 
+    /// `compile_context` also drops every doc that a doc `supersedes`. A
+    /// binding doc that gains `supersedes:` silently takes another doc out of
+    /// every agent's context, so it must be reported like any other change to
+    /// what the binding doc claims.
+    #[test]
+    fn a_binding_doc_that_starts_superseding_another_is_an_intent_change() {
+        let spec = "---\nid: spec/x\nkind: spec\n---\n# X\n";
+        let retiring =
+            INVARIANT.replace("kind: invariant", "kind: invariant\nsupersedes: [spec/x]");
+        let before: &[(&str, &str)] = &[DOCS[0], ("docs/specs/x.md", spec)];
+        let after: &[(&str, &str)] = &[
+            ("docs/invariants/idempotent.md", &retiring),
+            ("docs/specs/x.md", spec),
+        ];
+        let report = run(after, CODE, &acked(before, CODE));
+        assert!(report.has("W_INTENT_CHANGED"), "{:?}", report.diagnostics);
+        assert!(!report.passes(true));
+    }
+
     #[test]
     fn code_and_binding_doc_changing_together_is_called_out() {
         let weakened = INVARIANT.replace("must persist", "may persist");
@@ -963,6 +982,30 @@ mod tests {
             .filter(|d| d.code == "E_BROKEN_ANCHOR" && d.message.contains("outside"))
             .count();
         assert_eq!(outside, 3);
+    }
+
+    /// `route`, `proto`, `table`, and `ext` anchors are never resolved, so a
+    /// binding doc that cites only those is backed by its prose alone.
+    /// Grading it `anchored` would tell a reviewer that Ply checks a claim it
+    /// can't check.
+    #[test]
+    fn unverifiable_anchors_are_not_evidence() {
+        let cites = |id: &str, anchor: &str| {
+            format!("---\nid: {id}\nkind: invariant\n---\n# {id}\n\nSee [[{anchor}]].\n")
+        };
+        let route = cites("inv/route", "route:POST /v1/charges");
+        let proto = cites("inv/proto", "proto:billing.v1.ChargeRequest");
+        let table = cites("inv/table", "table:public.invoices");
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/route.md", &route),
+            ("docs/invariants/proto.md", &proto),
+            ("docs/invariants/table.md", &table),
+        ];
+        let report = run(docs, CODE, &LockState::Missing);
+        assert_eq!(report.unverifiable_anchors, 3);
+        for id in ["inv/route", "inv/proto", "inv/table"] {
+            assert_eq!(report.binding_docs[id], Evidence::Prose, "{id}");
+        }
     }
 
     /// The evidence tier tells a reviewer and an agent how far to trust a
@@ -1132,6 +1175,36 @@ mod tests {
         assert!(help.contains("a::load") && help.contains("b::load"));
     }
 
+    /// An anchor that matches two symbols checks neither, so drift in the
+    /// one the doc meant goes unseen. It fails the check like a broken
+    /// anchor, at the severity `broken_anchor` sets; as a note, CI would pass
+    /// while the doc guards nothing.
+    #[test]
+    fn an_ambiguous_anchor_fails_the_check_at_the_broken_anchor_severity() {
+        let code = "pub mod a { pub fn load() {} }\npub mod b { pub fn load() {} }\n";
+        let doc = "---\nid: spec/l\nkind: spec\n---\n# L\n\n[[sym:load]]\n";
+        let docs: &[(&str, &str)] = &[("docs/specs/l.md", doc)];
+        let severity = |cfg: &PlyConfig| {
+            let report = verify(
+                Path::new("/nonexistent"),
+                &graph(docs),
+                &index(code),
+                &LockState::Missing,
+                cfg,
+            );
+            report
+                .diagnostics
+                .iter()
+                .find(|d| d.code == "E_AMBIGUOUS_ANCHOR")
+                .unwrap()
+                .severity
+        };
+        let mut cfg = PlyConfig::default();
+        assert_eq!(severity(&cfg), Severity::Error);
+        cfg.drift.broken_anchor = "warn".into();
+        assert_eq!(severity(&cfg), Severity::Warning);
+    }
+
     #[test]
     fn missing_or_legacy_lock_is_a_warning_when_there_is_something_to_track() {
         assert!(run(DOCS, CODE, &LockState::Missing).has("W_NO_LOCK"));
@@ -1270,6 +1343,34 @@ mod tests {
         assert!(!report.passes(true));
     }
 
+    /// A binding doc that supersedes another binding doc needs no extra
+    /// warning: the new doc is binding, so adding it already goes through
+    /// human review. Flagging it as unapproved would fail every strict check
+    /// that replaces one rule with another.
+    #[test]
+    fn a_binding_doc_may_supersede_another_binding_doc() {
+        let old = "---\nid: inv/rule\nkind: invariant\n---\n# Rule\n";
+        let new =
+            "---\nid: inv/rule-v2\nkind: invariant\nsupersedes:\n  - inv/rule\n---\n# Rule v2\n";
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/rule.md", old),
+            ("docs/invariants/rule-v2.md", new),
+        ];
+        let report = run(docs, CODE, &acked(docs, CODE));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+
+    /// A doc often cites the same symbol in several places. One broken
+    /// symbol is one problem: a diagnostic per mention would inflate the
+    /// count and bury other findings under copies.
+    #[test]
+    fn an_anchor_cited_twice_in_one_doc_is_reported_once() {
+        let doc = "---\nid: spec/s\nkind: spec\n---\n# S\n\n[[sym:Billing::gone]] and again [[sym: Billing::gone ]].\n";
+        let docs: &[(&str, &str)] = &[("docs/specs/s.md", doc)];
+        let report = run(docs, CODE, &LockState::Missing);
+        assert_eq!(report.count(Severity::Error), 1, "{:?}", report.diagnostics);
+    }
+
     #[test]
     fn unindexed_and_unreadable_source_files_are_reported_as_notes() {
         let root =
@@ -1309,9 +1410,11 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
         std::fs::write(root.join("src/b.rs"), "pub fn b() {}\npub fn c() {}\n").unwrap();
+        // Beside the repository: Ply never uses a cache inside it.
+        let cache_dir = root.with_file_name(format!("ply-verify-cache-{}-dir", std::process::id()));
         let options = ply_ast::IndexOptions {
             cache: Some(ply_ast::CacheConfig {
-                dir: root.join("cache"),
+                dir: cache_dir.clone(),
                 program: "ply".to_string(),
                 fingerprint: "test".to_string(),
             }),
@@ -1327,6 +1430,7 @@ mod tests {
         std::fs::write(root.join("src/b.rs"), "pub fn b() {}\n").unwrap();
         let warm = index_json();
         std::fs::remove_dir_all(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&cache_dir);
 
         assert_eq!(
             cold,

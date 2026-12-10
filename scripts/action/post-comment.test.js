@@ -88,5 +88,22 @@ async function test(name, fn) {
     const s = stub({ failWith: Object.assign(new Error('boom'), { status: 500 }) });
     await assert.rejects(postComment({ ...s, context: prContext() }, { reportPath }), /boom/);
   });
+  await test('report over the comment limit: cut at a line, under the limit, with a pointer to the summary', async () => {
+    // GitHub answers 422 to a body over 65,536 characters, which would fail
+    // the step and leave the pull request with no report at all.
+    const longPath = path.join(path.dirname(reportPath), 'long.md');
+    const line = '- **error** `E_BROKEN_ANCHOR`: `spec/x` <-> `sym:y` — anchor does not resolve\n';
+    fs.writeFileSync(longPath, 'Ply (`origin/main`): **2000 unacknowledged**\n' + line.repeat(2000));
+    const s = stub();
+    const r = await postComment({ ...s, context: prContext() }, { reportPath: longPath });
+    assert.strictEqual(r, 'created');
+    const body = s.calls.find((c) => c[0] === 'create')[1].body;
+    assert.ok(body.length <= 65536, `body is ${body.length} characters`);
+    assert.ok(body.startsWith(`${MARKER}\nPly`));
+    assert.ok(body.endsWith('The full report is in the job summary of this run._'));
+    const lines = body.split('\n');
+    const lastItem = lines[lines.length - 3];
+    assert.strictEqual(`${lastItem}\n`, line, 'the last item is whole');
+  });
   console.log(`${passed} passed`);
 })();

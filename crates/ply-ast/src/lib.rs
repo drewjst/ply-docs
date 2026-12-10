@@ -193,7 +193,13 @@ impl SymbolIndex {
         let Walked {
             outcomes,
             mut cache,
-        } = index_repo(repo_root, code_roots, options, &mut index.unsupported)?;
+        } = index_repo(
+            repo_root,
+            code_roots,
+            options,
+            &mut index.unsupported,
+            &mut index.unreadable,
+        )?;
         // When every file came from the cache and every entry was used, the
         // cache is current. Its entries then move into the index instead of
         // being copied, and it isn't written.
@@ -475,17 +481,32 @@ impl SymbolIndex {
 /// Passes each source file under `code_roots` that an adapter reads to
 /// `found`, in walk order, with its module scope. Counts the files that no
 /// adapter reads in `unsupported`.
+///
+/// A root or a linked file that resolves outside `repo_root` is not read: a
+/// repository under review could otherwise pull any file the user can read
+/// into the index and every view built from it. It is listed in `outside`.
 fn walk(
     repo_root: &Path,
     code_roots: &[String],
     unsupported: &mut BTreeMap<String, usize>,
+    outside: &mut Vec<(PathBuf, String)>,
     mut found: impl FnMut(SourceFile),
 ) {
     let mut manifests = lang::Manifests::new(repo_root);
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let canonical_root = repo_root.canonicalize().ok();
+    let inside = |path: &Path| {
+        canonical_root
+            .as_deref()
+            .is_some_and(|root| is_within(root, path))
+    };
     for root in code_roots {
         let abs = repo_root.join(root);
         if !abs.exists() {
+            continue;
+        }
+        if !inside(&abs) {
+            outside.push((PathBuf::from(root), OUTSIDE_ROOT.to_string()));
             continue;
         }
         for entry in WalkDir::new(&abs)
@@ -505,6 +526,13 @@ fn walk(
                 continue;
             }
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            // Links to directories are not followed, so only a linked file
+            // can lead out of a root that is itself inside the repository.
+            if entry.path_is_symlink() && lang::for_extension(ext).is_some() && !inside(path) {
+                let rel = path.strip_prefix(repo_root).unwrap_or(path).to_path_buf();
+                outside.push((rel, OUTSIDE_ROOT.to_string()));
+                continue;
+            }
             let Some(language) = lang::for_extension(ext) else {
                 if UNSUPPORTED_EXTENSIONS.contains(&ext) {
                     *unsupported.entry(ext.to_string()).or_default() += 1;
@@ -544,14 +572,124 @@ fn parse_file(
             entry.insert(parser)
         }
     };
-    let tree = parser
-        .parse(src, None)
-        .with_context(|| format!("failed to parse {}", rel.display()))?;
-    let mut records = Vec::new();
-    let mut cx = lang::Collector::new(src.as_bytes(), rel, language.normalization(), &mut records);
-    language.collect(tree.root_node(), &mut cx, &mut scope);
+    let budget = parse_budget(src.len());
+    let mut steps = 0u64;
+    let mut over_budget = |_: &tree_sitter::ParseState| {
+        steps += 1;
+        steps > budget
+    };
+    let options = tree_sitter::ParseOptions::new().progress_callback(&mut over_budget);
+    let bytes = src.as_bytes();
+    let tree = parser.parse_with_options(
+        &mut |i, _| bytes.get(i..).unwrap_or_default(),
+        None,
+        Some(options),
+    );
+    let Some(tree) = tree else {
+        // A cancelled parser resumes the same parse next time unless reset.
+        parser.reset();
+        if steps > budget {
+            return Err(Skipped(TOO_SLOW).into());
+        }
+        anyhow::bail!("failed to parse {}", rel.display());
+    };
+    let depth = tree_depth(&tree);
+    if depth > MAX_TREE_DEPTH {
+        return Err(Skipped(TOO_DEEP).into());
+    }
+    let mut collect = || {
+        let mut records = Vec::new();
+        let mut cx = lang::Collector::new(bytes, rel, language.normalization(), &mut records);
+        language.collect(tree.root_node(), &mut cx, &mut scope);
+        records
+    };
+    let records = if depth <= CALLER_STACK_DEPTH {
+        collect()
+    } else {
+        std::thread::scope(|threads| -> Result<_> {
+            let walker = std::thread::Builder::new()
+                .stack_size(DEEP_TREE_STACK)
+                .spawn_scoped(threads, collect)
+                .context("could not start a thread to index a deeply nested file")?;
+            Ok(walker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        })?
+    };
     Ok((records, tree.root_node().has_error()))
 }
+
+/// The adapters walk a tree recursively, and a debug build uses about
+/// 1.5 KiB of stack for each level. A source file nested a few thousand
+/// levels deep, such as a long `a + b + ...` chain, overflowed the 2 MiB
+/// stack of an indexing thread and aborted the process: no error, and no
+/// other file indexed.
+///
+/// A tree up to this deep is walked on the calling thread, which may be any
+/// thread with the default 2 MiB stack. Of 25,114 real files, 9 were deeper.
+const CALLER_STACK_DEPTH: usize = 400;
+
+/// The deepest tree that is indexed. The deepest of 25,114 real files was 967
+/// levels. A deeper file is listed as unreadable.
+const MAX_TREE_DEPTH: usize = 10_000;
+
+/// The stack of the thread that walks a tree deeper than
+/// [`CALLER_STACK_DEPTH`]: about four times what [`MAX_TREE_DEPTH`] levels
+/// take in a debug build. It is reserved address space, and only the pages
+/// that the walk touches are used.
+const DEEP_TREE_STACK: usize = 64 << 20;
+
+/// How many levels deep `tree` goes, found without recursion.
+fn tree_depth(tree: &tree_sitter::Tree) -> usize {
+    let mut cursor = tree.walk();
+    let (mut depth, mut deepest) = (0, 0);
+    loop {
+        if cursor.goto_first_child() {
+            depth += 1;
+            deepest = deepest.max(depth);
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return deepest;
+            }
+            depth -= 1;
+        }
+    }
+}
+
+/// How many progress callbacks a parse of `len` bytes may take before it
+/// stops. Some inputs send tree-sitter's error recovery into a search that
+/// takes minutes for a few bytes: `{r(()o=(=1}` as JavaScript took 121 s and
+/// 845,000 callbacks. One such file, committed by anyone, would hang every
+/// command that indexes the repository. The callback runs every hundred or
+/// so parser operations, so the count doesn't depend on machine speed.
+///
+/// Across 25,114 real files (332 MB of Go, Python, JavaScript, TypeScript,
+/// SQL, proto, and Rust, including 25 MB minified bundles and 1,529 SQL files
+/// with syntax errors) the most a file took was 0.053 callbacks per byte, and
+/// no file under 4 KB took more than 63. The budget of 1,000 plus a quarter
+/// of a callback per byte gives every one of those files at least twelve
+/// times the callbacks it used.
+fn parse_budget(len: usize) -> u64 {
+    1_000 + len as u64 / 4
+}
+
+/// A file that [`parse_file`] refused, with the reason. The file is listed
+/// as unreadable and the rest of the repository is indexed.
+#[derive(Debug)]
+struct Skipped(&'static str);
+
+const TOO_SLOW: &str = "parsing stopped because it took too long; Ply skipped this file";
+const TOO_DEEP: &str = "nested more than 10,000 levels deep; Ply skipped this file";
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Skipped {}
 
 /// A file, by its position in the walk, with what indexing it produced.
 type Done = (usize, SourceFile, Result<Outcome>);
@@ -633,13 +771,19 @@ impl<'a> Worker<'a> {
                 return Ok(Outcome::Cached);
             }
         }
-        let (records, syntax_error) = parse_file(
+        let parsed = parse_file(
             file.language,
             &file.rel,
             file.scope.clone(),
             src,
             &mut self.parsers,
-        )?;
+        );
+        let (records, syntax_error) = match parsed {
+            Err(err) if err.is::<Skipped>() => {
+                return Ok(Outcome::Unreadable(err.to_string()));
+            }
+            parsed => parsed?,
+        };
         let entry = content.and_then(|content| {
             cache::Entry::new(
                 &file.rel,
@@ -709,6 +853,7 @@ fn index_repo(
     code_roots: &[String],
     options: &IndexOptions,
     unsupported: &mut BTreeMap<String, usize>,
+    outside: &mut Vec<(PathBuf, String)>,
 ) -> Result<Walked> {
     let threads = match options.threads {
         0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
@@ -741,7 +886,7 @@ fn index_repo(
             })
             .collect();
         let mut walked = 0;
-        walk(repo_root, code_roots, unsupported, |file| {
+        walk(repo_root, code_roots, unsupported, outside, |file| {
             let _ = found.send((walked, file));
             walked += 1;
         });
@@ -781,6 +926,16 @@ impl<T> Drop for SetOnDrop<'_, T> {
     fn drop(&mut self) {
         let _ = self.0.set(None);
     }
+}
+
+const OUTSIDE_ROOT: &str = "links outside the repository root";
+
+/// True when `path` resolves (links followed) to a location inside
+/// `canonical_root`, which must already be canonical. A path that can't be
+/// resolved is not inside.
+pub fn is_within(canonical_root: &Path, path: &Path) -> bool {
+    path.canonicalize()
+        .is_ok_and(|resolved| resolved.starts_with(canonical_root))
 }
 
 fn normalize_rel_path(path: &Path) -> String {
@@ -1167,6 +1322,46 @@ mod tests {
         }
     }
 
+    /// A repository under review can ship links and a `ply.toml` that point
+    /// at the user's own files. Indexing them would put their names and code
+    /// into `ply check`, `ply ui`, and a published `ply build`, so they are
+    /// listed as unreadable instead. A link that stays inside is still read.
+    #[cfg(unix)]
+    #[test]
+    fn build_from_repo_reads_nothing_outside_the_repository() {
+        use std::os::unix::fs::symlink;
+
+        let outside = TempRepo::new("outside_target");
+        outside.write("secret.py", b"def outside_secret():\n    return 1\n");
+        outside.write("lib/more.py", b"def outside_more():\n    return 2\n");
+        let repo = TempRepo::new("outside_repo");
+        repo.write("src/real.py", b"def inside():\n    return 3\n");
+        repo.write("shared/util.py", b"def shared_util():\n    return 4\n");
+        symlink(outside.0.join("secret.py"), repo.0.join("src/leak.py")).unwrap();
+        symlink(repo.0.join("shared/util.py"), repo.0.join("src/util.py")).unwrap();
+        symlink(outside.0.join("lib"), repo.0.join("linked_root")).unwrap();
+        let escape = format!("../{}", outside.0.file_name().unwrap().to_string_lossy());
+
+        let roots = vec!["src".to_string(), "linked_root".to_string(), escape.clone()];
+        let idx = SymbolIndex::build_with(&repo.0, &roots, &IndexOptions::default()).unwrap();
+        let mut names: Vec<&str> = idx.symbols().iter().map(|s| s.fqn.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["src::real::inside", "src::util::shared_util"]);
+        let mut skipped: Vec<(String, &str)> = idx
+            .unreadable_files()
+            .iter()
+            .map(|(p, why)| (p.to_string_lossy().to_string(), why.as_str()))
+            .collect();
+        skipped.sort();
+        let mut expected = vec![
+            (escape, OUTSIDE_ROOT),
+            ("linked_root".to_string(), OUTSIDE_ROOT),
+            ("src/leak.py".to_string(), OUTSIDE_ROOT),
+        ];
+        expected.sort();
+        assert_eq!(skipped, expected);
+    }
+
     #[test]
     fn build_from_repo_skips_venv_and_vendor_dirs() {
         let repo = TempRepo::new("skips_dirs");
@@ -1191,6 +1386,108 @@ mod tests {
         assert_eq!(idx.unreadable_files().len(), 1);
         assert_eq!(idx.unreadable_files()[0].0, PathBuf::from("src/bad.rs"));
         assert!(!idx.unreadable_files()[0].1.is_empty());
+    }
+
+    /// Eleven bytes of JavaScript send tree-sitter's error recovery into a
+    /// search that took two minutes. Anyone can commit such a file, so it
+    /// must not hang every command that indexes the repository: its parse
+    /// stops, the file is listed as unreadable, and the rest is indexed.
+    #[test]
+    fn a_file_that_is_too_slow_to_parse_is_skipped() {
+        let repo = TempRepo::new("too_slow");
+        repo.write("src/ok.js", b"export function fine() {}\n");
+        repo.write("src/slow.js", b"{r(()o=(=1}");
+        repo.write("src/slow.tsx", b"{r(()o=(=1}");
+
+        let started = std::time::Instant::now();
+        let idx = SymbolIndex::build_from_repo(&repo.0, &["src".to_string()]).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(unique(&idx, "fine").fqn, "src::ok::fine");
+        let skipped: Vec<_> = idx
+            .unreadable_files()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(
+            skipped,
+            vec![PathBuf::from("src/slow.js"), PathBuf::from("src/slow.tsx")]
+        );
+        assert!(idx.unreadable_files()[0].1.contains("took too long"));
+    }
+
+    /// Each thread reuses one parser per grammar. A parser whose parse was
+    /// stopped resumes that parse the next time unless it is reset, so the
+    /// next file on the thread would get the slow file's tree, or none.
+    #[test]
+    fn a_stopped_parse_does_not_leak_into_the_next_file() {
+        let language = lang::for_extension("js").unwrap();
+        let mut parsers = Parsers::new();
+        let slow = parse_file(
+            language,
+            Path::new("slow.js"),
+            Vec::new(),
+            "{r(()o=(=1}",
+            &mut parsers,
+        );
+        assert!(slow.unwrap_err().is::<Skipped>());
+        let (records, syntax_error) = parse_file(
+            language,
+            Path::new("ok.js"),
+            Vec::new(),
+            "export function fine() {}\n",
+            &mut parsers,
+        )
+        .unwrap();
+        assert!(!syntax_error);
+        let names: Vec<&str> = records.iter().map(|r| r.fqn.as_str()).collect();
+        assert_eq!(names, vec!["fine"]);
+    }
+
+    /// A source file nested thousands of levels deep, such as a generated
+    /// `a + b + ...` chain, overflowed the stack and aborted every command
+    /// that indexes the repository. Such a file must index on any thread,
+    /// including one with the 2 MiB default stack, and a file deeper than
+    /// the limit is skipped, not fatal.
+    #[test]
+    fn deeply_nested_files_never_overflow_the_stack() {
+        let chain = |terms: usize| {
+            let terms = vec!["\"a\""; terms].join(" + ");
+            format!("export const s = {terms};\nexport function after() {{}}\n")
+        };
+        let parens = |n: usize| {
+            format!(
+                "pub fn deep() -> i32 {{ {}1{} }}\n",
+                "(".repeat(n),
+                ")".repeat(n)
+            )
+        };
+        let repo = TempRepo::new("deep");
+        repo.write("src/chain.ts", chain(5_000).as_bytes());
+        repo.write("src/parens.rs", parens(4_000).as_bytes());
+        repo.write("src/too_deep.ts", chain(12_000).as_bytes());
+
+        let idx = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let idx = SymbolIndex::build_from_repo(&repo.0, &["src".to_string()]).unwrap();
+                let single = SymbolIndex::index_single_source(
+                    &repo.0,
+                    Path::new("src/chain.ts"),
+                    &chain(5_000),
+                )
+                .unwrap();
+                assert_eq!(unique(&single, "after").fqn, "src::chain::after");
+                idx
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(unique(&idx, "after").fqn, "src::chain::after");
+        assert_eq!(unique(&idx, "deep").fqn, "parens::deep");
+        assert_eq!(
+            idx.unreadable_files().to_vec(),
+            vec![(PathBuf::from("src/too_deep.ts"), TOO_DEEP.to_string())]
+        );
     }
 
     /// Everything an index holds, for comparing two builds.
@@ -1264,6 +1561,48 @@ mod tests {
             program: "ply".to_string(),
             fingerprint: fingerprint.to_string(),
         }
+    }
+
+    /// A pull request controls every file in the checkout. If Ply read a
+    /// cache from there, the pull request could commit one whose entries
+    /// carry the hashes of the code before its change, and `ply check` would
+    /// pass on drifted code. A cache directory inside the repository is
+    /// neither read nor written, even when its cache is valid.
+    #[test]
+    fn a_cache_inside_the_repository_is_never_used() {
+        let repo = mixed_repo("cache_inside");
+        let outside = TempRepo::new("cache_inside_dir");
+        let warm = cache_in(&outside, "test");
+        build(&repo, Some(&warm), 0);
+        assert_eq!(build(&repo, Some(&warm), 0).stats().files_cached, 8);
+
+        // The same valid cache file, planted in the checkout.
+        let planted = repo.0.join(".ply-cache");
+        fs::create_dir_all(&planted).unwrap();
+        for entry in fs::read_dir(&outside.0).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), planted.join(entry.file_name())).unwrap();
+        }
+        let before = fs::read_dir(&planted).unwrap().count();
+        let inside = CacheConfig {
+            dir: planted.clone(),
+            ..warm.clone()
+        };
+        assert_eq!(build(&repo, Some(&inside), 0).stats().files_cached, 0);
+        // A link to the checkout is the checkout.
+        let link = TempRepo::new("cache_inside_link");
+        let linked = link.0.join("to-repo");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&repo.0, &linked).unwrap();
+            let via_link = CacheConfig {
+                dir: linked.join(".ply-cache").join("not-yet"),
+                ..warm
+            };
+            assert_eq!(build(&repo, Some(&via_link), 0).stats().files_cached, 0);
+            assert!(!planted.join("not-yet").exists(), "nothing written");
+        }
+        assert_eq!(fs::read_dir(&planted).unwrap().count(), before);
     }
 
     /// The cache and the threads change how long an index takes, never what

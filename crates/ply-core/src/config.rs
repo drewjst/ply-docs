@@ -5,7 +5,12 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+// Every section rejects keys it doesn't know. A misspelled key such as
+// `doc = ["design"]` would otherwise be ignored, the default doc roots would
+// apply, and the docs it meant to list would never be checked.
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlyConfig {
     #[serde(default)]
     pub project: ProjectConfig,
@@ -18,6 +23,7 @@ pub struct PlyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     #[serde(default = "default_project_name")]
     pub name: String,
@@ -38,6 +44,7 @@ impl Default for ProjectConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DriftConfig {
     #[serde(default = "default_error")]
     pub broken_anchor: String,
@@ -66,6 +73,7 @@ impl Default for DriftConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     #[serde(default = "default_budget")]
     pub default_token_budget: usize,
@@ -86,6 +94,7 @@ impl Default for AgentConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FederationConfig {
     pub registry: Option<String>,
     pub publish_on_branch: Option<String>,
@@ -94,6 +103,7 @@ pub struct FederationConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FederationDependency {
     pub package: String,
     pub version: String,
@@ -185,6 +195,35 @@ mod tests {
         assert!(cfg.project.code.contains(&"src".to_string()));
         assert_eq!(cfg.drift.signature_drift, "error");
         assert_eq!(cfg.agent.exclude_kinds, vec!["scratch"]);
+    }
+
+    /// A misspelled key was ignored. `doc` instead of `docs` left the
+    /// default doc roots in place, so the docs it named were never checked
+    /// and a binding contract among them could never fail. Each misspelling
+    /// must stop the run and name the key and the file.
+    #[test]
+    fn a_misspelled_key_in_ply_toml_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("ply-cfg-typo-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for (raw, key) in [
+            ("[project]\ndoc = [\"design\"]\n", "doc"),
+            ("[drift]\nbody-drift = \"off\"\n", "body-drift"),
+            (
+                "[agent]\nalways_include_kind = [\"spec\"]\n",
+                "always_include_kind",
+            ),
+            ("[project]\ndocs = [\"docs\"]\n[drfit]\n", "drfit"),
+            (
+                "[federation.dependencies]\nbilling = { package = \"b\", verison = \"1\" }\n",
+                "verison",
+            ),
+        ] {
+            fs::write(dir.join("ply.toml"), raw).unwrap();
+            let err = format!("{:#}", PlyConfig::load_or_default(&dir).unwrap_err());
+            assert!(err.contains("ply.toml"), "{err}");
+            assert!(err.contains(&format!("unknown field `{key}`")), "{err}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
