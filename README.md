@@ -337,6 +337,7 @@ The following close-out work has no technical gate and can land in any order:
 
 ### Later
 
+- **Section-level context (v0.3.x)**: when a doc doesn't fit the token budget, `ply context` delivers the sections that anchor the target files, and it never slices a binding doc. The [spec](./docs/specs/v0.3.x-section-level-context.md) is proposed, and no code changes until the eval pilot ends, because the pilot measures `ply context`.
 - **MCP over HTTP (v0.4 Step 7)**: waits on the stdio server.
 - **Federated org graph (v0.5)**: manifest publishing, `ply.lock` sync, `ply check --can-i-deploy`, and a graph across repositories. It needs a signing and trust design first, because it places text from an upstream repository into the context of agents that work downstream.
 
