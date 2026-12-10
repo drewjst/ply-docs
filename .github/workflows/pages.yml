@@ -27,9 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # `ply build` reads history to diff a drifted anchor against its
-          # acknowledged version. The site doesn't show those diffs yet, so
-          # a shallow clone builds the same site today.
+          # Full history: the site's Ledger tab reads every commit of
+          # .ply/anchors.lock, so a shallow clone can't build the site.
           fetch-depth: 0
       - name: Read pinned toolchain
         id: toolchain
