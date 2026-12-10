@@ -20,10 +20,16 @@ mod render_cmd;
 
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
-    parse_lock, render_pr_markdown, unified_diff, unified_diff_paths, verify, write_lock_atomic,
-    AnchorKind, DriftEvidence, DriftStatus, Evidence, KnowledgeGraph, Lock, LockDiff, LockState,
-    PlyConfig, PrReport, Severity, LOCK_PATH,
+    parse_lock, render_job_summary_markdown, render_pr_markdown_with, unified_diff,
+    unified_diff_paths, verify, write_lock_atomic, AnchorKind, Diagnostic, DriftEvidence,
+    DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport,
+    RenderOptions, Severity, LOCK_PATH,
 };
+
+/// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
+/// was generated cleanly but failed the requested gating threshold. Keeps policy
+/// failures distinct from runtime errors (1), CLI usage errors (2), and panics (101).
+const DIFF_GATE_EXIT_CODE: u8 = 3;
 
 #[derive(Parser)]
 #[command(
@@ -45,6 +51,26 @@ enum DiffFormat {
     Text,
     Markdown,
     Json,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+enum CliFailOn {
+    #[default]
+    None,
+    Errors,
+    Binding,
+    Strict,
+}
+
+impl From<CliFailOn> for FailOn {
+    fn from(value: CliFailOn) -> Self {
+        match value {
+            CliFailOn::None => Self::None,
+            CliFailOn::Errors => Self::Errors,
+            CliFailOn::Binding => Self::Binding,
+            CliFailOn::Strict => Self::Strict,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -79,6 +105,21 @@ enum Commands {
         /// Emit machine-readable JSON (shorthand for `--format json`).
         #[arg(long, conflicts_with = "format")]
         json: bool,
+        /// Base URL for clickable file links in Markdown output (for example `https://github.com/owner/repo/blob/<sha>`).
+        #[arg(long)]
+        link_base: Option<String>,
+        /// Optional repository-relative subdirectory prefix joined between `--link-base` and file paths (for monorepos).
+        #[arg(long)]
+        link_prefix: Option<String>,
+        /// URL to the full Job Summary, linked from the Markdown comment footer.
+        #[arg(long)]
+        summary_url: Option<String>,
+        /// Write the full Markdown Job Summary (with rule-vs-code diffs) to a file.
+        #[arg(long)]
+        summary_out: Option<PathBuf>,
+        /// Fail with exit code 3 when unacknowledged findings meet this threshold.
+        #[arg(long, value_enum, default_value_t = CliFailOn::None)]
+        fail_on: CliFailOn,
     },
     /// Compile an authority-ranked, token-budgeted context bundle for AI agents.
     Context {
@@ -177,13 +218,33 @@ fn run() -> Result<ExitCode> {
         Commands::Init => cmd_init(&root),
         Commands::Check { strict, json } => cmd_check(&root, strict, json),
         Commands::Ack { docs, dry_run } => cmd_ack(&root, &docs, dry_run),
-        Commands::Diff { base, format, json } => {
+        Commands::Diff {
+            base,
+            format,
+            json,
+            link_base,
+            link_prefix,
+            summary_url,
+            summary_out,
+            fail_on,
+        } => {
             let fmt = if json {
                 DiffFormat::Json
             } else {
                 format.unwrap_or(DiffFormat::Text)
             };
-            cmd_diff(&root, &base, fmt)
+            cmd_diff(
+                &root,
+                &base,
+                DiffOptions {
+                    format: fmt,
+                    link_base,
+                    link_prefix,
+                    summary_url,
+                    summary_out,
+                    fail_on: fail_on.into(),
+                },
+            )
         }
         Commands::Context {
             paths,
@@ -548,11 +609,11 @@ fn slice_lines(src: &str, start: usize, end: usize) -> String {
     lines[from..to].join("\n")
 }
 
-fn build_diff_report(
+fn build_diff_report_with_syms(
     root: &Path,
     base: &str,
     include_evidence: bool,
-) -> Result<(KnowledgeGraph, PrReport)> {
+) -> Result<(KnowledgeGraph, SymbolIndex, PrReport)> {
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
@@ -575,7 +636,27 @@ fn build_diff_report(
         LockState::Legacy => bail!("{LOCK_PATH} is version 1; run `ply ack` to rewrite it"),
     };
 
-    let verify_report = verify(root, &kg, &syms, &head_lock_state, &cfg);
+    let mut verify_report = verify(root, &kg, &syms, &head_lock_state, &cfg);
+    // Deleting an existing lock alongside removing every anchored/binding doc
+    // leaves `lockable == 0` in `verify()`, which would otherwise bypass `FailOn`.
+    let base_had_lock = !old.docs.is_empty() || !old.binds.is_empty() || !old.files.is_empty();
+    if matches!(head_lock_state, LockState::Missing)
+        && base_had_lock
+        && !verify_report.has("W_NO_LOCK")
+    {
+        verify_report.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            code: "W_NO_LOCK",
+            message: format!(
+                "`{LOCK_PATH}` was deleted, so drift and binding-doc removals are no longer tracked"
+            ),
+            path: LOCK_PATH.to_string(),
+            line: 0,
+            help: Some("restore the lock or review the removed docs and run `ply ack`".to_string()),
+            doc: None,
+            anchor: None,
+        });
+    }
     let lock_diff = diff_locks(&old, &new);
     let base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
     let evidence = if include_evidence {
@@ -600,6 +681,16 @@ fn build_diff_report(
         &base_binding_docs,
         evidence,
     );
+    Ok((kg, syms, pr_report))
+}
+
+#[cfg(test)]
+fn build_diff_report(
+    root: &Path,
+    base: &str,
+    include_evidence: bool,
+) -> Result<(KnowledgeGraph, PrReport)> {
+    let (kg, _syms, pr_report) = build_diff_report_with_syms(root, base, include_evidence)?;
     Ok((kg, pr_report))
 }
 
@@ -879,18 +970,50 @@ fn cached_git_show(
     Ok(loaded)
 }
 
-fn cmd_diff(root: &Path, base: &str, format: DiffFormat) -> Result<ExitCode> {
-    let include_evidence = format == DiffFormat::Json;
-    let (kg, report) = build_diff_report(root, base, include_evidence)?;
+struct DiffOptions {
+    format: DiffFormat,
+    link_base: Option<String>,
+    link_prefix: Option<String>,
+    summary_url: Option<String>,
+    summary_out: Option<PathBuf>,
+    fail_on: FailOn,
+}
 
-    match format {
-        DiffFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(&report)?);
+fn cmd_diff(root: &Path, base: &str, opts: DiffOptions) -> Result<ExitCode> {
+    let include_evidence = opts.format == DiffFormat::Json || opts.summary_out.is_some();
+    let (kg, syms, report) = build_diff_report_with_syms(root, base, include_evidence)?;
+    let render_opts = RenderOptions {
+        link_base: opts.link_base.as_deref(),
+        link_prefix: opts.link_prefix.as_deref(),
+        summary_url: opts.summary_url.as_deref(),
+        syms: Some(&syms),
+        include_evidence: false,
+    };
+
+    // Prepare stdout payload first so no partial summary file is written if serialization fails.
+    let stdout_payload = match opts.format {
+        DiffFormat::Json => Some(serde_json::to_string_pretty(&report)?),
+        DiffFormat::Markdown => Some(render_pr_markdown_with(&report, &kg, &render_opts)),
+        DiffFormat::Text => None,
+    };
+
+    if let Some(summary_path) = &opts.summary_out {
+        if let Some(parent) = summary_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create directory {}", parent.display()))?;
+            }
         }
-        DiffFormat::Markdown => {
-            println!("{}", render_pr_markdown(&report, &kg));
+        let summary_md = render_job_summary_markdown(&report, &kg, &render_opts);
+        fs::write(summary_path, format!("{summary_md}\n"))
+            .with_context(|| format!("failed to write summary to {}", summary_path.display()))?;
+    }
+
+    match (opts.format, stdout_payload) {
+        (DiffFormat::Json | DiffFormat::Markdown, Some(payload)) => {
+            println!("{payload}");
         }
-        DiffFormat::Text => {
+        _ => {
             if report.is_clean() {
                 println!("ply diff {base}: {}", clean_summary(&report));
             } else {
@@ -928,7 +1051,11 @@ fn cmd_diff(root: &Path, base: &str, format: DiffFormat) -> Result<ExitCode> {
             }
         }
     }
-    Ok(ExitCode::SUCCESS)
+    if report.passes(opts.fail_on) {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::from(DIFF_GATE_EXIT_CODE))
+    }
 }
 
 fn cmd_context(
@@ -1113,6 +1240,8 @@ fn cmd_mcp() -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    use ply_core::render_pr_markdown;
+
     use super::*;
 
     fn git(root: &Path, args: &[&str]) {
@@ -1223,7 +1352,11 @@ mod tests {
         assert!(report.is_clean(), "{report:?}");
         assert!(report.evidence.is_empty());
         assert_eq!(md.lines().count(), 1, "expected 1 line, got:\n{md}");
-        assert!(md.contains("no binding docs or anchored symbols were touched"));
+        assert!(md.contains("All clear"), "{md}");
+        assert!(
+            md.contains("no binding rules or documented code were touched"),
+            "{md}"
+        );
     }
 
     #[test]
@@ -1236,17 +1369,22 @@ mod tests {
         )
         .unwrap();
 
-        // Before `ply ack`: listed under "Unacknowledged" with paired evidence.
+        // Before `ply ack`: listed under "Needs review" with paired evidence.
         let (kg, before) = build_diff_report(&root, "main", true).unwrap();
         let md_before = render_pr_markdown(&before, &kg);
         assert_eq!(before.counts.unacknowledged, 1);
         assert_eq!(before.counts.acknowledgments, 0);
-        assert!(md_before.contains("### Unacknowledged"), "{md_before}");
+        assert!(md_before.starts_with("> [!WARNING]\n"), "{md_before}");
+        assert!(md_before.contains("#### Needs review (1)"), "{md_before}");
         assert!(
-            !md_before.contains("### Acknowledged in this change"),
+            !md_before.contains("#### Binding rules to spot-check"),
             "{md_before}"
         );
-        assert!(md_before.contains("sym:charge"), "{md_before}");
+        assert!(md_before.contains("`charge`"), "{md_before}");
+        assert!(
+            md_before.contains("must always add the flat fee"),
+            "1-line claim should appear in PR comment:\n{md_before}"
+        );
         assert_eq!(before.evidence.len(), 1);
         let ev = &before.evidence[0];
         assert_eq!(ev.status, DriftStatus::Unacknowledged);
@@ -1256,7 +1394,7 @@ mod tests {
         assert!(diff.contains("-    amount + 1"), "{diff}");
         assert!(diff.contains("+    amount + 2"), "{diff}");
 
-        // After `ply ack`: listed under "Acknowledged in this change" with paired evidence.
+        // After `ply ack`: moves to "Binding rules to spot-check" with paired evidence.
         assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
         let (kg, after) = build_diff_report(&root, "main", true).unwrap();
         let md_after = render_pr_markdown(&after, &kg);
@@ -1265,12 +1403,14 @@ mod tests {
         assert_eq!(after.counts.unacknowledged, 0);
         assert_eq!(after.counts.acknowledgments, 1);
         assert_eq!(after.counts.drift_acknowledged, 1);
-        assert!(!md_after.contains("### Unacknowledged"), "{md_after}");
+        assert!(md_after.starts_with("> [!NOTE]\n"), "{md_after}");
+        assert!(!md_after.contains("#### Needs review"), "{md_after}");
         assert!(
-            md_after.contains("### Acknowledged in this change"),
+            md_after.contains("#### Binding rules to spot-check (1)"),
             "{md_after}"
         );
-        assert!(md_after.contains("sym:charge"), "{md_after}");
+        assert!(md_after.contains("`charge`"), "{md_after}");
+        assert!(md_after.contains("Author reviewed"), "{md_after}");
         assert_eq!(after.evidence.len(), 1);
         let ev_after = &after.evidence[0];
         assert_eq!(ev_after.status, DriftStatus::Acknowledged);
@@ -1299,8 +1439,9 @@ mod tests {
 
         assert_eq!(report.binding_added, vec!["inv/new-rule"]);
         assert_eq!(report.counts.acknowledgments, 1);
-        assert!(md.contains("### Binding docs added or removed"), "{md}");
-        assert!(md.contains("inv/new-rule"), "{md}");
+        assert!(md.contains("#### Binding rules affected (1)"), "{md}");
+        assert!(md.contains("New rule"), "{md}");
+        assert!(md.contains("New binding rule"), "{md}");
     }
 
     #[test]
@@ -1884,10 +2025,85 @@ mod tests {
         // no anchored code changed: a reviewer would believe it.
         assert_eq!(report.counts.advisory_drift, 1);
         let md = render_pr_markdown(&report, &_kg);
-        assert!(!md.contains("anchored symbols were touched"), "{md}");
+        assert!(!md.contains("All clear"), "{md}");
         assert!(
-            md.contains("The code under 1 anchor in advisory docs changed"),
+            md.contains("code under 1 anchor in advisory docs changed"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn cmd_diff_writes_job_summary_with_links_and_enforces_fail_on() {
+        let root = init_fixture_repo("diff-summary-and-gate");
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 9\n}\n",
+        )
+        .unwrap();
+
+        let summary_path = root.join("summary-out/job-summary.md");
+        // Body drift on a binding doc passes `--fail-on errors` and fails `--fail-on binding`.
+        let code_errors = cmd_diff(
+            &root,
+            "main",
+            DiffOptions {
+                format: DiffFormat::Markdown,
+                link_base: Some("https://github.com/o/r/blob/abc123".to_string()),
+                link_prefix: Some("apps/(billing)".to_string()),
+                summary_url: Some("https://github.com/o/r/actions/runs/9".to_string()),
+                summary_out: Some(summary_path.clone()),
+                fail_on: FailOn::Errors,
+            },
+        )
+        .unwrap();
+        assert_eq!(code_errors, ExitCode::SUCCESS);
+
+        let summary = fs::read_to_string(&summary_path).unwrap();
+        assert!(
+            summary.contains("### Evidence: Rule wording vs. code diff (1)"),
+            "{summary}"
+        );
+        assert!(summary.contains("-    amount + 1"), "{summary}");
+        assert!(summary.contains("+    amount + 9"), "{summary}");
+        assert!(
+            summary.contains("https://github.com/o/r/blob/abc123/apps/%28billing%29/src/lib.rs#L1"),
+            "{summary}"
+        );
+
+        let code_binding = cmd_diff(
+            &root,
+            "main",
+            DiffOptions {
+                format: DiffFormat::Markdown,
+                link_base: None,
+                link_prefix: None,
+                summary_url: None,
+                summary_out: None,
+                fail_on: FailOn::Binding,
+            },
+        )
+        .unwrap();
+        assert_eq!(code_binding, ExitCode::from(DIFF_GATE_EXIT_CODE));
+
+        // Deleting both `.ply/anchors.lock` and all binding docs must still fail `--fail-on binding`.
+        fs::remove_file(root.join(LOCK_PATH)).unwrap();
+        fs::remove_file(root.join("docs/invariants/charge.md")).unwrap();
+        let code_deleted_lock = cmd_diff(
+            &root,
+            "main",
+            DiffOptions {
+                format: DiffFormat::Markdown,
+                link_base: None,
+                link_prefix: None,
+                summary_url: None,
+                summary_out: None,
+                fail_on: FailOn::Binding,
+            },
+        )
+        .unwrap();
+        assert_eq!(code_deleted_lock, ExitCode::from(DIFF_GATE_EXIT_CODE));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

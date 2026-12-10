@@ -5,6 +5,8 @@
 
 **Interactive walkthrough:** https://drewjst.github.io/ply-docs/
 
+**Docs site:** https://drewjst.github.io/ply-docs/docs/ shows this repository's docs, the context that `ply context` gives an agent for each source file, and the doc-to-code graph. Ply builds it on every push to `main`.
+
 ---
 
 ## What Ply does
@@ -97,7 +99,7 @@ The `[drift]` table in `ply.toml` sets each severity. For the reasoning, see [AD
 | `ply init` | Writes `ply.toml` with the defaults, unless the file exists. |
 | `ply check` | Resolves every anchor and compares hashes with `.ply/anchors.lock`. `--strict` fails on warnings too. `--json` prints the report. |
 | `ply ack [DOC_ID...]` | Records the current docs and code in the lock, for the whole repository or for the named docs. `--dry-run` shows what it would record. |
-| `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. |
+| `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. `--summary-out <file>` writes the full job summary, and `--fail-on` exits with code 3 when findings reach a threshold. |
 | `ply context --for <file>...` | Prints the docs that govern the files, ranked by authority, inside the `--budget` token limit. |
 | `ply graph` | Prints the doc-to-symbol graph. |
 | `ply hover <symbol>` | Lists the docs bound to a symbol: the card that `ply lsp` shows on hover. |
@@ -212,7 +214,7 @@ cargo run -p ply-docs -- build --out ply-site
 
 ## Add the PR report to your repository
 
-The PR report action runs `ply diff` on each pull request, writes the report to the job summary, and creates or updates one comment on the pull request. Drift doesn't fail the job. To fail the build on drift, run `ply check --strict` in CI.
+The PR report action runs `ply diff` on each pull request. It writes the full report to the job summary, with each drifted doc section next to the code diff, and it creates or updates one triage comment on the pull request. By default, drift doesn't fail the job. To fail the job on drift, set the `fail-on` input, or run `ply check --strict` in CI.
 
 The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. On a repository without anchors, the report says that nothing was touched.
 
@@ -253,14 +255,17 @@ The action accepts the following inputs:
 | :--- | :--- | :--- |
 | `base` | `origin/<base branch>` | Git ref to compare against. Set it for events other than `pull_request`. |
 | `working-directory` | `.` | Directory to run `ply` in. Ply looks for `ply.toml` from there up to the repository root. |
-| `comment` | `true` | Set to `false` to skip the comment. The report always goes to the job summary. |
+| `comment` | `true` | Set to `false` to skip the comment. The full report always goes to the job summary. |
+| `link-files` | `true` | Set to `false` to omit clickable GitHub file and line links in the report. |
+| `quiet-when-clean` | `false` | Set to `true` to skip a new comment when the change touches nothing documented. The action still updates an existing Ply comment to say that all is clear. |
+| `fail-on` | `none` | Threshold of unacknowledged findings that fails the job. `errors` fails on broken links and signature changes. `binding` also fails on drift in, or edits to, binding docs. `strict` fails on any error or warning. `none` never fails. |
 | `install` | `auto` | `auto` downloads the release binary when the action is pinned to a release tag and builds from source otherwise. `release` only downloads. `source` only builds. |
 | `github-token` | `github.token` | Token that writes the comment. It needs the `pull-requests: write` permission. |
 | `comment-author` | `github-actions[bot]` | Login that posts the comment. Change it only when `github-token` isn't the default token. |
 
 For a pull request from a fork, GitHub gives the workflow a read-only token, so the report goes to the job summary only. The action doesn't use `pull_request_target`.
 
-The action's `report-path` output is the path to the Markdown report.
+The action sets two outputs: `report-path`, the path to the comment's Markdown, and `summary-path`, the path to the job summary's Markdown.
 
 ---
 
@@ -287,6 +292,7 @@ ply-docs/
 ├── docs/                 # This repository's invariants, ADRs, specs, and ARCHITECTURE.md
 ├── eval/                 # Harness that measures whether Ply's context helps coding agents
 ├── web/landing/          # Interactive walkthrough, deployed to GitHub Pages
+├── web/docs/             # Docs site that scripts/site/build-docs.js fills with `ply build` and `ply context` output
 ├── action.yml            # GitHub Action that posts the PR report
 ├── ply.toml              # This repository's Ply configuration
 └── AGENTS.md             # Instructions that point agents at Ply
@@ -307,7 +313,7 @@ Version labels name milestones, not releases. No release is published, and the w
 | v0.1 | Frontmatter parser, anchor extraction, the lock file, `ply context`, and CI that runs Ply on this repository. | [v0.1](./docs/specs/v0.1-drift-engine.md) |
 | v0.2 | Rust symbol index, suffix-resolved anchors, the lock as a ledger of acknowledged docs and code, test anchors and evidence tiers, `ply diff`, and a verifier that reports everything it can't check. | [v0.2](./docs/specs/v0.2-verified-foundation.md) |
 | v0.2.x | File anchors in any language, adapters for TypeScript, JavaScript, Python, Go, Proto, and SQL, and an incremental index. With no change, `ply check` on a 16,552-file JavaScript corpus takes 0.34 seconds instead of 12.2 seconds. | [v0.2.x](./docs/specs/v0.2.x-languages.md) |
-| v0.3, Steps 0 and 2 to 4 | The PR report and its GitHub Action, scoped `ply ack`, and drift severity by authority. Step 1, `ply scan`, was dropped after measurement found no true findings outside changelogs. | [v0.3](./docs/specs/v0.3-first-run-and-review-loop.md) |
+| v0.3, Steps 0 and 2 to 4 | The PR report and its GitHub Action, with a triage comment, a job summary of doc sections beside code diffs, and a `fail-on` gate. Scoped `ply ack`, and drift severity by authority. Step 1, `ply scan`, was dropped after measurement found no true findings outside changelogs. | [v0.3](./docs/specs/v0.3-first-run-and-review-loop.md) |
 | v0.4, Steps 1, 2, and 4 to 6 | Hover cards matched by anchor resolution, `ply lsp`, `ply ui`, and `ply build`. | [v0.4](./docs/specs/v0.4-editor-server-and-local-ui.md) |
 | v0.4.x | Doc-source path rules, the `archived` status, and the OpenSpec preset. Generated views: `ply render` with the `symbols`, `schema`, `coverage`, and `drift` views. Both specs are proposed and await review. | [Doc sources](./docs/specs/v0.4.x-doc-sources.md), [generated views](./docs/specs/v0.4.x-generated-views.md) |
 | Hardening | Fixes from a four-lens audit of the shipped crates: repository boundaries, parse budgets, report escaping, and strict config loading. | None |

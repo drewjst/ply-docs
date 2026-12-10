@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ply docs</title>
+  <meta name="description" content="Ply's own docs, checked against its code: read each doc as people or agents read it, see the context an agent gets for each file, and see every link between docs, code, and tests.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#views">Skip to the content</a>
+
+  <header class="bar">
+    <a class="brand" href="../" aria-label="Ply home">
+      <svg viewBox="0 0 28 28" width="22" height="22" fill="none" aria-hidden="true">
+        <rect x="2" y="18" width="20" height="5" rx="1.5" fill="currentColor" opacity="0.3"/>
+        <rect x="4" y="11.5" width="20" height="5" rx="1.5" fill="#8b5cf6"/>
+        <rect x="6" y="5" width="20" height="5" rx="1.5" fill="#fc6d26"/>
+      </svg>
+      <span>Ply</span>
+    </a>
+    <nav class="tabs" aria-label="Views">
+      <a href="#/docs" data-tab="docs">Docs</a>
+      <a href="#/context" data-tab="context">Agent context</a>
+      <a href="#/graph" data-tab="graph">Graph</a>
+    </nav>
+    <p class="bar-meta" id="meta"></p>
+    <nav class="bar-links" aria-label="Elsewhere">
+      <a href="llms.txt">llms.txt</a>
+      <a href="https://github.com/drewjst/ply-docs" rel="noopener">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="views" id="views" tabindex="-1">
+
+    <section class="view" id="view-docs" data-view="docs" aria-label="Docs" hidden>
+      <div class="layout">
+        <aside class="rail" aria-label="Docs by kind">
+          <button type="button" class="rail-toggle" aria-expanded="false">All docs</button>
+          <div class="rail-body">
+            <nav id="doc-nav" class="doc-nav" aria-label="Docs"></nav>
+          </div>
+        </aside>
+        <main class="reader" id="reader" tabindex="-1"></main>
+      </div>
+    </section>
+
+    <section class="view" id="view-context" data-view="context" aria-label="Agent context" hidden>
+      <div class="layout">
+        <aside class="rail" aria-label="Source files">
+          <button type="button" class="rail-toggle" aria-expanded="false">Choose a file</button>
+          <div class="rail-body">
+            <label class="filter-label" for="filter">Find a file</label>
+            <input class="filter" id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="graph.rs">
+            <dl class="legend">
+              <div><dt><i class="tick" data-auth="binding"></i></dt><dd>A doc that anchors the file, in its bundle</dd></div>
+              <div><dt><i class="tick ghost" data-auth="advisory"></i></dt><dd>A doc that anchors the file, too large for the budget</dd></div>
+            </dl>
+            <nav id="tree" class="tree" aria-label="Files by crate"></nav>
+          </div>
+        </aside>
+
+        <main class="main" tabindex="-1">
+          <section class="head" aria-labelledby="path">
+            <p class="intro">Pick a file. The left column shows the docs that cover it the way people read them. The right column shows the exact context Ply gives an agent before it edits the file.</p>
+            <h1 class="path" id="path"></h1>
+            <p class="summary" id="summary"></p>
+            <figure class="budget" id="budget" aria-describedby="budget-caption">
+              <div class="budget-plot" id="budget-plot"></div>
+              <figcaption class="budget-caption" id="budget-caption"></figcaption>
+            </figure>
+          </section>
+
+          <div class="switch" role="group" aria-label="Choose a column">
+            <button type="button" data-show="human" aria-pressed="true">People read</button>
+            <button type="button" data-show="agent" aria-pressed="false">Agents receive</button>
+          </div>
+
+          <div class="panes" id="panes" data-show="human">
+            <section class="pane human" id="human" aria-labelledby="h-human" tabindex="0">
+              <div class="pane-head">
+                <h2 id="h-human">People read</h2>
+                <label class="align"><input type="checkbox" id="align" checked> Keep the columns aligned</label>
+              </div>
+              <div id="human-body"></div>
+            </section>
+            <section class="pane agent" id="agent" aria-labelledby="h-agent" tabindex="0">
+              <div class="pane-head">
+                <h2 id="h-agent">Agents receive</h2>
+                <div class="agent-actions">
+                  <button type="button" class="copy" id="copy">Copy the bundle</button>
+                  <a id="dl-md" href="#">Markdown</a>
+                  <a id="dl-json" href="#">JSON</a>
+                </div>
+              </div>
+              <p class="cmd"><span class="cmd-prompt" aria-hidden="true">$</span> <code id="cmd"></code></p>
+              <pre class="bundle" id="bundle"></pre>
+            </section>
+            <svg class="seam" id="seam" aria-hidden="true"></svg>
+          </div>
+        </main>
+      </div>
+    </section>
+
+    <section class="view" id="view-graph" data-view="graph" aria-label="Graph" hidden>
+      <div class="graph-page">
+        <div class="graph-head">
+          <h1 class="graph-title">How the docs connect to the code</h1>
+          <p class="graph-lede" id="graph-lede"></p>
+          <div class="graph-controls">
+            <div class="filters" role="group" aria-label="Show links">
+              <button type="button" data-filter="all" aria-pressed="true">All links to code</button>
+              <button type="button" data-filter="binding" aria-pressed="false">Binding docs only</button>
+              <button type="button" data-filter="tests" aria-pressed="false">Links to tests</button>
+              <button type="button" data-filter="refs" aria-pressed="false">Links between docs</button>
+            </div>
+            <span class="key">
+              <span><i class="sw" data-auth="binding"></i>Binding</span>
+              <span><i class="sw" data-auth="advisory"></i>Advisory</span>
+              <span><i class="sw" data-auth="historical"></i>Historical</span>
+            </span>
+          </div>
+        </div>
+        <div class="graph-scroll">
+          <div class="graph" id="graph" data-filter="all"></div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script src="site-data.js"></script>
+  <script src="site.js"></script>
+  <script src="docs.js"></script>
+  <script src="context.js"></script>
+  <script src="graph.js"></script>
+</body>
+</html>
