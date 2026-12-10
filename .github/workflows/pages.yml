@@ -27,8 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history: the site's Ledger tab reads every commit of
-          # .ply/anchors.lock, so a shallow clone can't build the site.
+          # Full history, for the docs site's Ledger tab (PR #28): it reads
+          # every commit of .ply/anchors.lock, so a shallow clone can't
+          # build it.
           fetch-depth: 0
       - name: Read pinned toolchain
         id: toolchain
