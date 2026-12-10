@@ -193,7 +193,13 @@ impl SymbolIndex {
         let Walked {
             outcomes,
             mut cache,
-        } = index_repo(repo_root, code_roots, options, &mut index.unsupported)?;
+        } = index_repo(
+            repo_root,
+            code_roots,
+            options,
+            &mut index.unsupported,
+            &mut index.unreadable,
+        )?;
         // When every file came from the cache and every entry was used, the
         // cache is current. Its entries then move into the index instead of
         // being copied, and it isn't written.
@@ -475,17 +481,32 @@ impl SymbolIndex {
 /// Passes each source file under `code_roots` that an adapter reads to
 /// `found`, in walk order, with its module scope. Counts the files that no
 /// adapter reads in `unsupported`.
+///
+/// A root or a linked file that resolves outside `repo_root` is not read: a
+/// repository under review could otherwise pull any file the user can read
+/// into the index and every view built from it. It is listed in `outside`.
 fn walk(
     repo_root: &Path,
     code_roots: &[String],
     unsupported: &mut BTreeMap<String, usize>,
+    outside: &mut Vec<(PathBuf, String)>,
     mut found: impl FnMut(SourceFile),
 ) {
     let mut manifests = lang::Manifests::new(repo_root);
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let canonical_root = repo_root.canonicalize().ok();
+    let inside = |path: &Path| {
+        canonical_root
+            .as_deref()
+            .is_some_and(|root| is_within(root, path))
+    };
     for root in code_roots {
         let abs = repo_root.join(root);
         if !abs.exists() {
+            continue;
+        }
+        if !inside(&abs) {
+            outside.push((PathBuf::from(root), OUTSIDE_ROOT.to_string()));
             continue;
         }
         for entry in WalkDir::new(&abs)
@@ -505,6 +526,13 @@ fn walk(
                 continue;
             }
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            // Links to directories are not followed, so only a linked file
+            // can lead out of a root that is itself inside the repository.
+            if entry.path_is_symlink() && lang::for_extension(ext).is_some() && !inside(path) {
+                let rel = path.strip_prefix(repo_root).unwrap_or(path).to_path_buf();
+                outside.push((rel, OUTSIDE_ROOT.to_string()));
+                continue;
+            }
             let Some(language) = lang::for_extension(ext) else {
                 if UNSUPPORTED_EXTENSIONS.contains(&ext) {
                     *unsupported.entry(ext.to_string()).or_default() += 1;
@@ -709,6 +737,7 @@ fn index_repo(
     code_roots: &[String],
     options: &IndexOptions,
     unsupported: &mut BTreeMap<String, usize>,
+    outside: &mut Vec<(PathBuf, String)>,
 ) -> Result<Walked> {
     let threads = match options.threads {
         0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
@@ -741,7 +770,7 @@ fn index_repo(
             })
             .collect();
         let mut walked = 0;
-        walk(repo_root, code_roots, unsupported, |file| {
+        walk(repo_root, code_roots, unsupported, outside, |file| {
             let _ = found.send((walked, file));
             walked += 1;
         });
@@ -781,6 +810,16 @@ impl<T> Drop for SetOnDrop<'_, T> {
     fn drop(&mut self) {
         let _ = self.0.set(None);
     }
+}
+
+const OUTSIDE_ROOT: &str = "links outside the repository root";
+
+/// True when `path` resolves (links followed) to a location inside
+/// `canonical_root`, which must already be canonical. A path that can't be
+/// resolved is not inside.
+pub fn is_within(canonical_root: &Path, path: &Path) -> bool {
+    path.canonicalize()
+        .is_ok_and(|resolved| resolved.starts_with(canonical_root))
 }
 
 fn normalize_rel_path(path: &Path) -> String {
@@ -1165,6 +1204,46 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A repository under review can ship links and a `ply.toml` that point
+    /// at the user's own files. Indexing them would put their names and code
+    /// into `ply check`, `ply ui`, and a published `ply build`, so they are
+    /// listed as unreadable instead. A link that stays inside is still read.
+    #[cfg(unix)]
+    #[test]
+    fn build_from_repo_reads_nothing_outside_the_repository() {
+        use std::os::unix::fs::symlink;
+
+        let outside = TempRepo::new("outside_target");
+        outside.write("secret.py", b"def outside_secret():\n    return 1\n");
+        outside.write("lib/more.py", b"def outside_more():\n    return 2\n");
+        let repo = TempRepo::new("outside_repo");
+        repo.write("src/real.py", b"def inside():\n    return 3\n");
+        repo.write("shared/util.py", b"def shared_util():\n    return 4\n");
+        symlink(outside.0.join("secret.py"), repo.0.join("src/leak.py")).unwrap();
+        symlink(repo.0.join("shared/util.py"), repo.0.join("src/util.py")).unwrap();
+        symlink(outside.0.join("lib"), repo.0.join("linked_root")).unwrap();
+        let escape = format!("../{}", outside.0.file_name().unwrap().to_string_lossy());
+
+        let roots = vec!["src".to_string(), "linked_root".to_string(), escape.clone()];
+        let idx = SymbolIndex::build_with(&repo.0, &roots, &IndexOptions::default()).unwrap();
+        let mut names: Vec<&str> = idx.symbols().iter().map(|s| s.fqn.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["src::real::inside", "src::util::shared_util"]);
+        let mut skipped: Vec<(String, &str)> = idx
+            .unreadable_files()
+            .iter()
+            .map(|(p, why)| (p.to_string_lossy().to_string(), why.as_str()))
+            .collect();
+        skipped.sort();
+        let mut expected = vec![
+            (escape, OUTSIDE_ROOT),
+            ("linked_root".to_string(), OUTSIDE_ROOT),
+            ("src/leak.py".to_string(), OUTSIDE_ROOT),
+        ];
+        expected.sort();
+        assert_eq!(skipped, expected);
     }
 
     #[test]

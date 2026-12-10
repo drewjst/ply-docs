@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use petgraph::graph::{DiGraph, NodeIndex};
-use ply_ast::{path_matches, Resolution, SymbolIndex};
+use ply_ast::{is_within, path_matches, Resolution, SymbolIndex};
 
 /// Directories skipped when walking documentation roots (keeps `docs/build/` or `docs/vendor/` intact
 /// unless walking from `.`).
@@ -93,13 +93,30 @@ pub struct KnowledgeGraph {
 
 impl KnowledgeGraph {
     /// Walks configured documentation directories and compiles the in-memory knowledge graph.
+    ///
+    /// # Errors
+    ///
+    /// A doc root or a linked `.md` file that resolves outside `repo_root` is
+    /// an error. A repository under review must not pull a file from outside
+    /// itself into a check, a context bundle, or a published `ply build`.
     pub fn build_from_repo(repo_root: &Path, cfg: &PlyConfig) -> Result<Self> {
         let mut docs = Vec::new();
+        let canonical_root = repo_root.canonicalize().ok();
+        let inside = |path: &Path| {
+            canonical_root
+                .as_deref()
+                .is_some_and(|root| is_within(root, path))
+        };
 
         for doc_root in &cfg.project.docs {
             let abs_root = repo_root.join(doc_root);
             if !abs_root.exists() {
                 continue;
+            }
+            if !inside(&abs_root) {
+                bail!(
+                    "doc root `{doc_root}` in ply.toml resolves outside the repository; list only folders inside it"
+                );
             }
             for entry in WalkDir::new(&abs_root)
                 .sort_by_file_name()
@@ -113,6 +130,14 @@ impl KnowledgeGraph {
             {
                 let path = entry.path();
                 if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
+                    // Links to directories are not followed, so only a linked
+                    // file can lead out of a root that is inside the repository.
+                    if entry.path_is_symlink() && !inside(path) {
+                        bail!(
+                            "{} links to a file outside the repository; Ply reads only docs inside it",
+                            path.strip_prefix(repo_root).unwrap_or(path).display()
+                        );
+                    }
                     docs.push(parse_document(repo_root, path)?);
                 }
             }
@@ -520,6 +545,58 @@ mod tests {
         assert_eq!(evidence("inv/a"), Evidence::Anchored);
         assert_eq!(evidence("inv/b"), Evidence::Prose);
         assert_eq!(evidence("inv/c"), Evidence::Prose);
+    }
+
+    /// A repository under review must not pull a file from outside itself
+    /// into a check, a context bundle, or a published `ply build`. A doc root
+    /// or a linked doc that leaves the repository stops the run with an error
+    /// that names it; a link that stays inside is read.
+    #[cfg(unix)]
+    #[test]
+    fn docs_outside_the_repository_are_refused() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("ply-graph-outside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("creds"), "AKIA-SECRET\n").unwrap();
+        fs::write(outside.join("notes.md"), "# Outside\n").unwrap();
+        fs::write(repo.join("README.md"), "# Readme\n").unwrap();
+        fs::write(repo.join("docs/a.md"), "# A\n").unwrap();
+        symlink(repo.join("README.md"), repo.join("docs/readme.md")).unwrap();
+
+        let build = |docs: &[&str]| {
+            let mut cfg = PlyConfig::default();
+            cfg.project.docs = docs.iter().map(|d| (*d).to_string()).collect();
+            KnowledgeGraph::build_from_repo(&repo, &cfg)
+        };
+        assert_eq!(
+            build(&["docs"]).unwrap().docs.len(),
+            2,
+            "inside link is read"
+        );
+
+        let err = build(&["docs", "../outside"]).err().unwrap().to_string();
+        assert!(
+            err.contains("`../outside`") && err.contains("outside the repository"),
+            "{err}"
+        );
+
+        symlink(&outside, repo.join("linked")).unwrap();
+        let err = build(&["linked"]).err().unwrap().to_string();
+        assert!(err.contains("`linked`"), "{err}");
+
+        symlink(outside.join("creds"), repo.join("docs/leak.md")).unwrap();
+        let err = build(&["docs"]).err().unwrap().to_string();
+        assert!(
+            err.contains("docs/leak.md links to a file outside"),
+            "{err}"
+        );
+        fs::remove_dir_all(&base).unwrap();
     }
 
     /// When a relevant doc does not fit, the agent is told that it exists.

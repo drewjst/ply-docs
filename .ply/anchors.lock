@@ -61,7 +61,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Sql","symbol":"ply_ast::lang::sql::Sql","sig":"ce8cda61a19c2d0e","body":"ce8cda61a19c2d0e"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:Structure","symbol":"ply_ast::lang::Structure","sig":"4e6fb201e34e9f9f","body":"7ff5dc1b99b78ae7"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::build_from_repo","symbol":"ply_ast::SymbolIndex::build_from_repo","sig":"081cad5cb67b601b","body":"daab5b98827c632a"}
-{"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::build_with","symbol":"ply_ast::SymbolIndex::build_with","sig":"051f8e8762ec163a","body":"79c146605e80e053"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::build_with","symbol":"ply_ast::SymbolIndex::build_with","sig":"051f8e8762ec163a","body":"1ca3789a27553da0"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:SymbolIndex::files_with_syntax_errors","symbol":"ply_ast::SymbolIndex::files_with_syntax_errors","sig":"3e13b4dc90f4f5d7","body":"83ad4ce31303d579"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:TypeScript","symbol":"ply_ast::lang::typescript::TypeScript","sig":"9a70ccecb64bb00c","body":"9a70ccecb64bb00c"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"ef132632d9a20b25"}
