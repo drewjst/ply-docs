@@ -1175,6 +1175,36 @@ mod tests {
         assert!(help.contains("a::load") && help.contains("b::load"));
     }
 
+    /// An anchor that matches two symbols checks neither, so drift in the
+    /// one the doc meant goes unseen. It fails the check like a broken
+    /// anchor, at the severity `broken_anchor` sets; as a note, CI would pass
+    /// while the doc guards nothing.
+    #[test]
+    fn an_ambiguous_anchor_fails_the_check_at_the_broken_anchor_severity() {
+        let code = "pub mod a { pub fn load() {} }\npub mod b { pub fn load() {} }\n";
+        let doc = "---\nid: spec/l\nkind: spec\n---\n# L\n\n[[sym:load]]\n";
+        let docs: &[(&str, &str)] = &[("docs/specs/l.md", doc)];
+        let severity = |cfg: &PlyConfig| {
+            let report = verify(
+                Path::new("/nonexistent"),
+                &graph(docs),
+                &index(code),
+                &LockState::Missing,
+                cfg,
+            );
+            report
+                .diagnostics
+                .iter()
+                .find(|d| d.code == "E_AMBIGUOUS_ANCHOR")
+                .unwrap()
+                .severity
+        };
+        let mut cfg = PlyConfig::default();
+        assert_eq!(severity(&cfg), Severity::Error);
+        cfg.drift.broken_anchor = "warn".into();
+        assert_eq!(severity(&cfg), Severity::Warning);
+    }
+
     #[test]
     fn missing_or_legacy_lock_is_a_warning_when_there_is_something_to_track() {
         assert!(run(DOCS, CODE, &LockState::Missing).has("W_NO_LOCK"));
