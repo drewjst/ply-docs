@@ -282,3 +282,112 @@ fn anchors_inside_a_region_are_ignored() {
     let doc = parse_document_str(Path::new("docs/x.md"), &orphan).unwrap();
     assert_eq!(doc.anchors.len(), 1);
 }
+
+fn fixture_with_docs(sources: &[(&str, &str)], docs: &[(&str, &str)]) -> Fixture {
+    let mut fx = Fixture::new(sources);
+    let parsed = docs
+        .iter()
+        .map(|(path, raw)| parse_document_str(Path::new(path), raw).unwrap())
+        .collect();
+    fx.kg = KnowledgeGraph::from_documents(parsed).unwrap();
+    fx
+}
+
+fn view(fx: &Fixture, q: &str) -> Vec<String> {
+    run_query(&parse_query(q).unwrap(), &fx.cx()).unwrap()
+}
+
+/// Members sort by name, not declaration order, so reordering columns in a
+/// migration or fields in a message doesn't rewrite the inventory.
+#[test]
+fn schema_view_lists_members_in_name_order() {
+    let fx = Fixture::new(&[
+        (
+            "db/billing.sql",
+            "CREATE TABLE billing.invoices (\n  id bigint PRIMARY KEY,\n  amount_cents bigint NOT NULL\n);\n",
+        ),
+        (
+            "proto/billing.proto",
+            "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice {\n  string id = 1;\n  int64 amount = 2;\n}\nmessage Empty {}\nservice Billing {\n  rpc Refund(Invoice) returns (Invoice);\n  rpc Charge(Invoice) returns (Invoice);\n}\n",
+        ),
+        ("src/billing.rs", CODE),
+    ]);
+    assert_eq!(
+        view(&fx, "schema()")[2..],
+        [
+            "| `billing::invoices` | table | `amount_cents`, `id` | `db/billing.sql` |",
+            "| `billing::v1::Billing` | service | `Charge`, `Refund` | `proto/billing.proto` |",
+            "| `billing::v1::Empty` | message | none | `proto/billing.proto` |",
+            "| `billing::v1::Invoice` | message | `amount`, `id` | `proto/billing.proto` |",
+        ]
+    );
+    assert_eq!(view(&fx, "schema(path=db)").len(), 3);
+    let err = run_query(&parse_query("schema(path=src)").unwrap(), &fx.cx()).unwrap_err();
+    assert!(err.contains("matches no SQL table"), "{err}");
+}
+
+/// A doc covers a file through a resolved symbol anchor or through a file or
+/// directory anchor; both must count, and a file with neither must show.
+#[test]
+fn coverage_view_joins_symbol_and_file_anchors() {
+    let fx = fixture_with_docs(
+        &[
+            ("src/billing.rs", CODE),
+            ("src/other.rs", "pub fn other() {}\n"),
+            ("lib/unanchored.rs", "pub fn alone() {}\n"),
+        ],
+        &[
+            ("docs/a.md", "# A\n\n[[sym:Billing::charge]]\n"),
+            ("docs/b.md", "# B\n\n[[file:src]]\n"),
+            (
+                "docs/c.md",
+                "---\nstatus: superseded\n---\n# C\n\n[[sym:alone]]\n",
+            ),
+            ("docs/d.md", "# D\n\n[[sym:no_such_symbol]]\n"),
+        ],
+    );
+    assert_eq!(
+        view(&fx, "coverage()")[2..],
+        [
+            "| `lib/unanchored.rs` | 1 | none |",
+            "| `src/billing.rs` | 4 | `docs/a`, `docs/b` |",
+            "| `src/other.rs` | 1 | `docs/b` |",
+            "",
+            "2 of 3 files have a doc that anchors them.",
+        ]
+    );
+}
+
+/// The drift view reports what `ply check` reports, so it must move with the
+/// lock: drift appears when the code changes and clears after `ply ack`.
+#[test]
+fn drift_view_follows_the_lock() {
+    let docs = [
+        ("docs/a.md", "# A\n\n[[sym:Billing::charge]]\n"),
+        ("docs/b.md", "# B\n\nProse only.\n"),
+    ];
+    let acked = fixture_with_docs(&[("src/billing.rs", CODE)], &docs);
+    let lock = crate::lock::build_lock(Path::new("."), &acked.kg, &acked.syms);
+
+    let changed = CODE.replace(
+        "pub fn charge(&self) {}",
+        "pub fn charge(&self) { refund() }",
+    );
+    let mut fx = fixture_with_docs(&[("src/billing.rs", &changed)], &docs);
+    fx.lock = LockState::Loaded(lock);
+    assert_eq!(
+        view(&fx, "drift(path=docs)")[2..],
+        [
+            "| `docs/a` | doc | advisory | anchored | `W_BODY_DRIFT` |",
+            "| `docs/b` | doc | advisory | prose | none |",
+        ]
+    );
+
+    fx.lock = LockState::Loaded(crate::lock::build_lock(Path::new("."), &fx.kg, &fx.syms));
+    assert_eq!(
+        view(&fx, "drift(path=docs/a.md)")[2..],
+        ["| `docs/a` | doc | advisory | anchored | none |"]
+    );
+    let err = run_query(&parse_query("drift(kind=invariant)").unwrap(), &fx.cx()).unwrap_err();
+    assert!(err.contains("matches no doc"), "{err}");
+}

@@ -53,7 +53,7 @@ const QUERY_FENCE: &str = "```ply-graph";
 
 /// Views that the spec rules out, with the reason that the error gives.
 const UNBUILT_VIEWS: &[&str] = &["callers", "callees", "dependencies", "linked"];
-const VIEWS: &[&str] = &["symbols"];
+const VIEWS: &[&str] = &["symbols", "schema", "coverage", "drift"];
 
 // ---------------------------------------------------------------------------
 // Query language
@@ -510,7 +510,6 @@ impl<'a> ViewContext<'a> {
         }
     }
 
-    #[expect(dead_code, reason = "the drift view in Step 2 reads the report")]
     fn report(&self) -> &Report {
         self.report.get_or_init(|| {
             crate::verify::verify(self.root, self.kg, self.syms, self.lock, self.cfg)
@@ -522,6 +521,9 @@ impl<'a> ViewContext<'a> {
 pub fn run_query(query: &Query, cx: &ViewContext<'_>) -> Result<Vec<String>, String> {
     match query.view.as_str() {
         "symbols" => view_symbols(query, cx),
+        "schema" => views::view_schema(query, cx),
+        "coverage" => views::view_coverage(query, cx),
+        "drift" => views::view_drift(query, cx),
         name if UNBUILT_VIEWS.contains(&name) => Err(unbuilt(name)),
         name => Err(format!(
             "unknown view `{name}`; the views are {}",
@@ -898,6 +900,8 @@ pub fn write_rendered(root: &Path, render: &RepoRender) -> Result<Vec<PathBuf>> 
     }
     Ok(written)
 }
+
+mod views;
 
 #[cfg(test)]
 mod tests;
