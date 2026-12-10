@@ -65,6 +65,34 @@ fn doc_without_a_region_keeps_its_main_hash() {
     assert_eq!(hash(ORPHAN), "895e8529fc73f397");
 }
 
+/// Generated text changes whenever the code changes. If it were hashed, every
+/// such change would ask a human to acknowledge text that no human wrote.
+#[test]
+fn binding_doc_hash_ignores_generated_text_only() {
+    let q = "symbols(path=\"src\")";
+    let a = query_doc(q, &format!("{BEGIN_MARKER}\n\n| old |\n\n{END_MARKER}\n"));
+    let b = query_doc(
+        q,
+        &format!("{BEGIN_MARKER}\n\n| new | rows |\n| more |\n\n{END_MARKER}\n"),
+    );
+    assert_eq!(hash(&a), hash(&b));
+
+    // The query is intent: changing it is an intent change.
+    let c = query_doc(
+        "symbols(path=\"src/billing.rs\")",
+        &format!("{BEGIN_MARKER}\n\n| old |\n\n{END_MARKER}\n"),
+    );
+    assert_ne!(hash(&a), hash(&c));
+
+    // Prose after the region is still hashed.
+    let d = format!("{a}\nRefunds are automatic.\n");
+    assert_ne!(hash(&a), hash(&d));
+
+    // An orphan region's text is hashed.
+    let e = ORPHAN.replace("never", "always");
+    assert_ne!(hash(ORPHAN), hash(&e));
+}
+
 #[test]
 fn render_inserts_a_region_and_is_idempotent() {
     let fx = billing();
