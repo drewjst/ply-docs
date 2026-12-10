@@ -159,9 +159,17 @@ fn statements<'t>(
             .take_while(|c| c.kind() == "heredoc_body")
             .collect()
     };
+    // Minitest runs only public `test_` methods, so after a bare `private` or
+    // `protected`, the `def`s that follow aren't tests until a `public`.
+    let mut public = true;
     for (idx, child) in children.iter().enumerate() {
         let child = *child;
         match child.kind() {
+            "identifier" => match cx.text(child) {
+                "private" | "protected" => public = false,
+                "public" => public = true,
+                _ => {}
+            },
             "module" | "class" => namespace(child, cx, scope, context, pending),
             "singleton_class" => {
                 // `class << self` opens the namespace's own singleton class. A
@@ -178,13 +186,17 @@ fn statements<'t>(
                 }
             }
             "method" | "singleton_method" => {
+                let here = Context {
+                    test_class: context.test_class && public,
+                    ..*context
+                };
                 method(
                     child,
                     child,
                     &heredocs_after(idx),
                     cx,
                     scope,
-                    context,
+                    &here,
                     pending,
                 );
             }
@@ -407,6 +419,7 @@ fn call<'t>(
                 if matches!(def.kind(), "method" | "singleton_method") {
                     let inner = Context {
                         singleton: context.singleton || name.ends_with("_class_method"),
+                        test_class: context.test_class && !matches!(name, "private" | "protected"),
                         ..*context
                     };
                     method(node, *def, heredocs, cx, scope, &inner, pending);
@@ -1732,6 +1745,55 @@ end
             unique(&idx, "#charge::rejects a duplicate key").fqn,
             "Billing::Service::#charge::rejects a duplicate key"
         );
+    }
+
+    /// Minitest runs only the public `test_` methods of a test class, so a
+    /// private or protected one, whether a visibility call wraps its `def` or
+    /// a bare `private` comes before it, is not a test.
+    #[test]
+    fn ruby_private_test_methods_are_not_tests() {
+        let src = r"
+class ServiceTest < Minitest::Test
+  def test_public_first; end
+
+  private def test_wrapped; end
+  protected def test_wrapped_protected; end
+
+  def test_public_second; end
+
+  protected
+
+  def test_after_protected; end
+
+  public
+
+  def test_public_again; end
+
+  private
+
+  def test_after_private; end
+end
+";
+        let idx = SymbolIndex::from_sources(&[("test/service_test.rb", src)]).unwrap();
+        let is_test = |t: &str| matches!(idx.resolve_test(t), Resolution::Unique(s) if s.is_test);
+        for public in [
+            "test_public_first",
+            "test_public_second",
+            "test_public_again",
+        ] {
+            assert!(is_test(&format!("ServiceTest::{public}")), "{public}");
+        }
+        for hidden in [
+            "test_wrapped",
+            "test_wrapped_protected",
+            "test_after_protected",
+            "test_after_private",
+        ] {
+            let target = format!("ServiceTest::{hidden}");
+            assert_eq!(idx.resolve_test(&target), Resolution::Missing, "{hidden}");
+            // Still a method, so a `[[sym:...]]` anchor finds it.
+            assert!(!unique(&idx, &target).is_test, "{hidden}");
+        }
     }
 
     /// Skipping an example, or the group around it, switches off the evidence
