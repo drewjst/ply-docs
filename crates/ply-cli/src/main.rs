@@ -15,6 +15,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
+use ply_core::report::{advisory_drift_line, clean_summary};
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
     parse_lock, render_pr_markdown, unified_diff, unified_diff_paths, verify, write_lock_atomic,
@@ -873,9 +874,7 @@ fn cmd_diff(root: &Path, base: &str, format: DiffFormat) -> Result<ExitCode> {
         }
         DiffFormat::Text => {
             if report.is_clean() {
-                println!(
-                    "ply diff {base}: no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments)"
-                );
+                println!("ply diff {base}: {}", clean_summary(&report));
             } else {
                 println!(
                     "ply diff {base}: {} unacknowledged, {} acknowledgments ({} drift), {} binding added, {} binding removed",
@@ -885,6 +884,9 @@ fn cmd_diff(root: &Path, base: &str, format: DiffFormat) -> Result<ExitCode> {
                     report.counts.binding_added,
                     report.counts.binding_removed
                 );
+                if let Some(line) = advisory_drift_line(&report) {
+                    println!("{line}");
+                }
                 if !report.unacknowledged.is_empty() {
                     println!("unacknowledged:");
                     for item in &report.unacknowledged {
@@ -1860,5 +1862,14 @@ mod tests {
 
         assert!(report.is_clean(), "{report:?}");
         assert!(report.evidence.is_empty(), "{:?}", report.evidence);
+        // The drift stays out of the list, but the report must not claim that
+        // no anchored code changed: a reviewer would believe it.
+        assert_eq!(report.counts.advisory_drift, 1);
+        let md = render_pr_markdown(&report, &_kg);
+        assert!(!md.contains("anchored symbols were touched"), "{md}");
+        assert!(
+            md.contains("The code under 1 anchor in advisory docs changed"),
+            "{md}"
+        );
     }
 }

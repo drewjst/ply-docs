@@ -21,6 +21,10 @@ pub struct PrReportCounts {
     pub drift_acknowledged: usize,
     pub binding_added: usize,
     pub binding_removed: usize,
+    /// Anchors whose code drifted in docs where drift is a note (ADR-003):
+    /// counted, so the report never says that nothing changed, but not
+    /// listed, so routine edits under advisory docs don't crowd the review.
+    pub advisory_drift: usize,
 }
 
 /// One unacknowledged finding reported by [`crate::verify()`] on the head commit.
@@ -156,12 +160,19 @@ pub fn build_pr_report(
         + lock_diff.binding_added.len()
         + lock_diff.binding_removed.len();
 
+    let advisory_drift = verify_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Note && d.code.ends_with("_DRIFT"))
+        .count();
+
     let counts = PrReportCounts {
         unacknowledged: unacknowledged.len(),
         acknowledgments,
         drift_acknowledged,
         binding_added: binding_added.len(),
         binding_removed: binding_removed.len(),
+        advisory_drift,
     };
 
     PrReport {
@@ -172,6 +183,30 @@ pub fn build_pr_report(
         binding_added,
         binding_removed,
         evidence,
+    }
+}
+
+/// The whole report when [`PrReport::is_clean`] holds. It says that nothing
+/// was touched only when no anchor drifted at all.
+pub fn clean_summary(report: &PrReport) -> String {
+    match advisory_drift_line(report) {
+        None => "no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments).".to_string(),
+        Some(line) => format!(
+            "no binding doc drifted and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line}"
+        ),
+    }
+}
+
+/// One sentence on advisory drift, or `None` when there is none.
+pub fn advisory_drift_line(report: &PrReport) -> Option<String> {
+    match report.counts.advisory_drift {
+        0 => None,
+        n => Some(format!(
+            "The code under {} in advisory docs changed; `ply check` lists {} as {}.",
+            plural(n, "anchor", "anchors"),
+            if n == 1 { "it" } else { "them" },
+            if n == 1 { "a note" } else { "notes" },
+        )),
     }
 }
 
@@ -198,10 +233,7 @@ fn plural(n: usize, singular: &str, plural: &str) -> String {
 /// `Unacknowledged`, `Acknowledged in this change`, and `Binding docs added or removed`.
 pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
     if report.is_clean() {
-        return format!(
-            "Ply (`{}`): no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments).",
-            report.base
-        );
+        return format!("Ply (`{}`): {}", report.base, clean_summary(report));
     }
 
     let mut out = String::new();
@@ -219,6 +251,9 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
         report.counts.binding_added,
         report.counts.binding_removed,
     );
+    if let Some(line) = advisory_drift_line(report) {
+        let _ = writeln!(out, "\n{line}");
+    }
 
     let removed_bindings: BTreeSet<&str> = report
         .binding_removed

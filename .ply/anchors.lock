@@ -155,11 +155,11 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:SymbolIndex::resolve","symbol":"ply_ast::SymbolIndex::resolve","sig":"a6e23fba205784e9","body":"87ec9c46544fc993"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:advertised_tools","symbol":"ply_mcp::advertised_tools","sig":"c7826972120c829d","body":"922c293bb9bf893d"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"ef132632d9a20b25"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_pr_report","symbol":"ply_core::report::build_pr_report","sig":"dd8cdfddc1824171","body":"c8f4da0da5075fb6"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_pr_report","symbol":"ply_core::report::build_pr_report","sig":"dd8cdfddc1824171","body":"068fb7b34b9b9b40"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_scoped_lock","symbol":"ply_core::lock::build_scoped_lock","sig":"4e51de97b237e78c","body":"4ac609711b62838c"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:extract_doc_section","symbol":"ply_core::report::extract_doc_section","sig":"7c42581dc72a1938","body":"6a52a358d55f4b71"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:render_pr_markdown","symbol":"ply_core::report::render_pr_markdown","sig":"583e13baf6149851","body":"a7d1ef3890c74dde"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:render_pr_markdown","symbol":"ply_core::report::render_pr_markdown","sig":"583e13baf6149851","body":"b29fdac29d5fc3ab"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:strip_inline_code_spans","symbol":"ply_core::parser::strip_inline_code_spans","sig":"803a98a8a13cffb3","body":"4bd41e3102ed3926"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:unified_diff","symbol":"ply_core::report::unified_diff","sig":"04c908d118458531","body":"903e2d1023424d25"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"64d663b30d4bf723"}
