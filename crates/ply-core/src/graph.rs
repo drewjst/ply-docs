@@ -267,6 +267,7 @@ impl KnowledgeGraph {
             score: u32,
             reason: String,
             required: bool,
+            always: bool,
         }
 
         let mut superseded_by_other: HashSet<&str> = HashSet::new();
@@ -353,14 +354,19 @@ impl KnowledgeGraph {
                     score,
                     reason: reasons.join(", "),
                     required: direct && doc.is_binding(),
+                    always: always_include,
                 });
             }
         }
 
-        // Required docs first, then by relevance; ties break on doc ID.
+        // Required docs first, then the kinds that `always_include_kinds`
+        // names (invariants and contracts by default), then by relevance;
+        // ties break on doc ID. Authority comes before relevance, so a long
+        // advisory spec can't take the budget that a short invariant needs.
         candidates.sort_by(|a, b| {
             b.required
                 .cmp(&a.required)
+                .then(b.always.cmp(&a.always))
                 .then(b.score.cmp(&a.score))
                 .then_with(|| a.doc.id.cmp(&b.doc.id))
         });
@@ -621,7 +627,36 @@ mod tests {
         );
         assert_eq!(ids(&ctx), vec!["inv/direct"]);
         let omitted: Vec<&str> = ctx.omitted.iter().map(|o| o.doc_id.as_str()).collect();
-        assert_eq!(omitted, vec!["spec/a", "inv/wide"]);
+        assert_eq!(omitted, vec!["inv/wide", "spec/a"]);
+        assert!(!ctx.over_budget);
+    }
+
+    /// `ply context` promises agents every active invariant and contract,
+    /// ahead of specs and ADRs. A spec that anchors the target scores higher
+    /// on relevance, but if it filled the budget first, the agent would edit
+    /// the code without the rules that bind it.
+    #[test]
+    fn repo_wide_invariants_rank_ahead_of_relevant_advisory_docs() {
+        let short = "word ".repeat(10);
+        let inv = doc("inv/wide", "invariant", "", &short);
+        let contract = doc("contract/api", "contract", "", &short);
+        let long_spec = doc(
+            "spec/big",
+            "spec",
+            "",
+            &format!("[[sym:Billing::charge]] {}", "word ".repeat(400)),
+        );
+        let small_spec = doc("spec/small", "spec", "", "[[sym:Billing::charge]]");
+        let docs = [
+            ("docs/a.md", inv.as_str()),
+            ("docs/b.md", contract.as_str()),
+            ("docs/c.md", long_spec.as_str()),
+            ("docs/d.md", small_spec.as_str()),
+        ];
+        let ctx = compile(&docs, 200);
+        assert_eq!(ids(&ctx), vec!["inv/wide", "contract/api", "spec/small"]);
+        let omitted: Vec<&str> = ctx.omitted.iter().map(|o| o.doc_id.as_str()).collect();
+        assert_eq!(omitted, vec!["spec/big"]);
         assert!(!ctx.over_budget);
     }
 

@@ -17,7 +17,7 @@ When humans and AI coding agents move fast, two things break quietly:
 **Ply** addresses both without forcing a wiki migration, a proprietary file format, or any runtime library in your app:
 
 - **Link rules in plain `.md`:** Reference functions (`[[sym:BillingService::charge]]`), files (`[[file:...]]`), and tests (`[[test:...]]`) right inside normal Markdown.
-- **Give agents surgical context:** `ply context --for crates/ply-core/src/config.rs` compiles the active specs and ADRs anchored to that file, plus every active invariant and contract—automatically pruning superseded docs and scratchpads.
+- **Give agents surgical context:** `ply context --for crates/ply-core/src/config.rs` compiles the active specs and ADRs anchored to that file, plus every active invariant and contract ranked ahead of them—automatically pruning superseded docs and scratchpads, and listing any doc that doesn't fit the token budget as omitted.
 - **Catch doc drift in CI & PRs:** `ply check` verifies formatter-stable Tree-sitter signature & body hashes (Rust, TypeScript, JavaScript, Python, Go, Proto, SQL) and file hashes in any language against `.ply/anchors.lock`, while `ply diff main --format markdown` prints a crisp drift summary that the [PR report action](#add-the-pr-report-to-your-repository) posts on pull requests.
 
 ---
