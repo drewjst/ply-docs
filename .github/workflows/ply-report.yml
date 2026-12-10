@@ -3,9 +3,16 @@ name: Ply PR Report
 # Dogfoods the PR report action in action.yml. `uses: ./` builds ply from this
 # pull request's own source, so every change to the action or the CLI runs here
 # before it reaches another repository.
+#
+# It also runs on pushes to main. GitHub scopes a cache that a pull request
+# saves to that pull request, so only a run on main saves the ply binary and
+# compiled dependencies where every new pull request can restore them. That run
+# compares against the previous tip of main and posts no comment.
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -20,3 +27,6 @@ jobs:
           fetch-depth: 0
       - name: Ply PR report
         uses: ./
+        with:
+          base: ${{ github.event_name == 'push' && github.event.before || format('origin/{0}', github.base_ref) }}
+          comment: ${{ github.event_name == 'pull_request' }}
