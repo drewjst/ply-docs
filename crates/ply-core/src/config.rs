@@ -5,6 +5,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::sources::SourcesConfig;
+
 // Every section rejects keys it doesn't know. A misspelled key such as
 // `doc = ["design"]` would otherwise be ignored, the default doc roots would
 // apply, and the docs it meant to list would never be checked.
@@ -20,6 +22,9 @@ pub struct PlyConfig {
     pub agent: AgentConfig,
     #[serde(default)]
     pub federation: FederationConfig,
+    /// Path rules that set a doc's kind, status, and locking from its path.
+    #[serde(default)]
+    pub sources: SourcesConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +180,30 @@ impl PlyConfig {
         let cfg: Self =
             toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
         Ok(cfg)
+    }
+}
+
+impl PlyConfig {
+    /// The doc roots to walk: the configured roots, plus each enabled preset's
+    /// root when one of its marker folders exists and no listed root already
+    /// covers it. A repository with no preset folder gets exactly the
+    /// configured roots.
+    pub fn doc_roots(&self, repo_root: &Path) -> Vec<String> {
+        let mut roots = self.project.docs.clone();
+        for preset in &self.sources.presets {
+            let root = preset.root();
+            let present = preset
+                .markers()
+                .iter()
+                .any(|marker| repo_root.join(marker).is_dir());
+            let covered = roots
+                .iter()
+                .any(|r| ply_ast::path_matches(Path::new(root), r));
+            if present && !covered {
+                roots.push(root.to_string());
+            }
+        }
+        roots
     }
 }
 

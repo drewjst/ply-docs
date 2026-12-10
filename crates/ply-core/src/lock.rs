@@ -411,7 +411,7 @@ fn insert_doc_records(repo_root: &Path, doc: &Document, syms: &SymbolIndex, lock
     if doc.is_binding() {
         lock.docs.insert(doc.id.clone(), doc_text_hash(doc));
     }
-    if doc.is_inactive() {
+    if doc.is_inactive() || !doc.locked {
         return;
     }
     for anchor in &doc.anchors {

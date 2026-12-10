@@ -373,7 +373,7 @@ impl Server {
             })
         };
         let (docs, code) = match &self.analysis {
-            Some(a) => (a.cfg.project.docs.clone(), a.cfg.project.code.clone()),
+            Some(a) => (a.cfg.doc_roots(&self.root), a.cfg.project.code.clone()),
             None => return !in_skipped_dir(is_skipped_dir_name),
         };
         (ext == "md" && under(&docs) && !in_skipped_dir(is_skipped_doc_dir_name))

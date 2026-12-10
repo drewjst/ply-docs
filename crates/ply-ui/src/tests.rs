@@ -1,5 +1,6 @@
 //! Snapshot tests on small repositories built in a temporary directory.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -191,7 +192,8 @@ fn snapshot_board_orders_columns_by_lifecycle() {
             "active",
             "implemented",
             "verified",
-            "closed"
+            "closed",
+            "archived"
         ]
     );
     let placed: Vec<(&str, Vec<&str>)> = snapshot
@@ -208,6 +210,54 @@ fn snapshot_board_orders_columns_by_lifecycle() {
             ("accepted", vec!["spec/next"]),
             ("implemented", vec!["spec/done"]),
             ("closed", vec!["spec/old"]),
+        ]
+    );
+}
+
+/// An archived change shipped; a deprecated spec says not to follow it. One
+/// column for both would tell a reader to ignore work that landed.
+#[test]
+fn board_separates_archived_from_deprecated() {
+    let repo = Repo::with_config("board-archived");
+    repo.write("src/lib.rs", "pub fn charge() {}\n");
+    repo.write(
+        "docs/old.md",
+        &doc("spec/old", "spec", "deprecated", "Text."),
+    );
+    repo.write(
+        "docs/shipped.md",
+        &doc("spec/shipped", "spec", "archived", "Text."),
+    );
+    // With the OpenSpec preset, an archived change's delta spec has no
+    // frontmatter and lands in the archived column too.
+    repo.write(
+        "ply.toml",
+        "[project]\nname = \"fixture\"\ndocs = [\"docs\", \"openspec\"]\ncode = [\"src\"]\n",
+    );
+    repo.write(
+        "openspec/changes/archive/2025-01-01-add-x/specs/billing/spec.md",
+        "# Billing delta\n\n## ADDED Requirements\n",
+    );
+    let snapshot = repo.snapshot(50);
+
+    let placed: Vec<(&str, Vec<&str>)> = snapshot
+        .board
+        .columns
+        .iter()
+        .filter(|c| !c.cards.is_empty())
+        .map(|c| (c.key, c.cards.iter().map(|card| card.id.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ("closed", vec!["spec/old"]),
+            (
+                "archived",
+                vec![
+                    "openspec/changes/archive/2025-01-01-add-x/specs/billing/spec",
+                    "spec/shipped"
+                ]
+            ),
         ]
     );
 }
@@ -249,6 +299,70 @@ fn heatmap_cell_takes_the_most_severe_state() {
         .map(|d| (d.anchor.as_str(), d.code.as_str()))
         .collect();
     assert_eq!(drifted, [("sym:charge", "E_SIGNATURE_DRIFT")]);
+}
+
+/// Ply doesn't compare an unlocked doc's anchors with the lock, so their
+/// state reads as clean. A clean cell would tell a reviewer that the doc
+/// matches code that nobody checked it against.
+#[test]
+fn heatmap_leaves_out_unlocked_docs() {
+    let repo = Repo::with_config("heat-unlocked");
+    repo.write(
+        "src/lib.rs",
+        "pub fn charge(amount: u64) -> u64 {\n    amount\n}\n",
+    );
+    // Proposed, like the in-flight change below, but locked: status alone
+    // doesn't decide whether drift is tracked.
+    repo.write(
+        "docs/spec.md",
+        &doc(
+            "spec/billing",
+            "spec",
+            "proposed",
+            "[[sym:charge]] returns the amount.",
+        ),
+    );
+    // A living OpenSpec spec: a path rule matches it, and it stays locked.
+    repo.write(
+        "openspec/specs/billing/spec.md",
+        "# Billing\n\n[[sym:charge]] returns the amount.\n",
+    );
+    // An in-flight OpenSpec change anchors the same symbol. The preset's
+    // `lock = false` rule leaves it unlocked.
+    repo.write(
+        "openspec/changes/add-refunds/design.md",
+        "# Design\n\nRefunds reuse [[sym:charge]].\n",
+    );
+    repo.ack();
+    repo.write(
+        "src/lib.rs",
+        "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n",
+    );
+    let snapshot = repo.snapshot(50);
+
+    let cfg = PlyConfig::load_or_default(&repo.root).unwrap();
+    let kg = KnowledgeGraph::build_from_repo(&repo.root, &cfg).unwrap();
+    let anchored = || kg.docs.values().filter(|d| !d.anchors.is_empty());
+    let unlocked = anchored().filter(|d| !d.locked).count();
+    assert_eq!(unlocked, 1, "the fixture needs one unlocked doc");
+    let locked: BTreeSet<&str> = anchored()
+        .filter(|d| d.locked)
+        .map(|d| d.id.as_str())
+        .collect();
+    assert!(
+        locked.len() >= 2 && anchored().any(|d| d.locked && d.rule.is_some()),
+        "the fixture needs locked docs with and without a path rule: {locked:?}"
+    );
+
+    // Every locked doc keeps its row, whether or not a path rule matched it,
+    // and no unlocked doc has one.
+    let rows: BTreeSet<&str> = snapshot.heatmap.rows.iter().map(String::as_str).collect();
+    assert_eq!(rows, locked);
+    assert!(snapshot
+        .heatmap
+        .cells
+        .iter()
+        .all(|c| c.state != State::Clean));
 }
 
 const V1: &str = "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n";
