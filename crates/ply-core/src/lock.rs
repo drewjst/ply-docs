@@ -779,6 +779,39 @@ mod tests {
         );
     }
 
+    /// When a re-ack moves an anchor to a different symbol, the doc now
+    /// guards other code than before. The diff must name the old symbol so
+    /// the PR report can say "moved from", or a reviewer would read the move
+    /// as an ordinary edit to the same function.
+    #[test]
+    fn diff_records_the_old_symbol_when_a_reack_moves_an_anchor() {
+        let old = lock(
+            &[],
+            &[
+                bind("inv/a", "sym:charge", "s", "b1"),
+                bind("inv/a", "sym:refund", "s", "b1"),
+            ],
+        );
+        let moved = BindRecord {
+            symbol: "payments::charge".into(),
+            ..bind("inv/a", "sym:charge", "s", "b2")
+        };
+        let new = lock(&[], &[moved, bind("inv/a", "sym:refund", "s", "b2")]);
+        let diff = diff_locks(&old, &new);
+        let from: Vec<(&str, Option<&str>)> = diff
+            .reacked
+            .iter()
+            .map(|r| (r.anchor.as_str(), r.retargeted_from.as_deref()))
+            .collect();
+        assert_eq!(
+            from,
+            vec![
+                ("sym:charge", Some("billing::charge")),
+                ("sym:refund", None)
+            ]
+        );
+    }
+
     #[test]
     fn scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted() {
         use crate::config::PlyConfig;
