@@ -16,6 +16,7 @@ pub fn cmd_render(root: &Path, check: bool) -> Result<ExitCode> {
     let cx = ViewContext::new(root, &cfg, &kg, &syms, &lock);
     let render = render_repo(&cx)?;
 
+    let regions: usize = render.docs.iter().map(|d| d.regions).sum();
     for err in &render.errors {
         eprintln!("error: {err}");
     }
@@ -36,7 +37,8 @@ pub fn cmd_render(root: &Path, check: bool) -> Result<ExitCode> {
         let clean = render.is_clean();
         if clean {
             println!(
-                "ply render --check: {} docs with views, all regions current",
+                "ply render --check: {} region(s) in {} doc(s), all current",
+                regions,
                 render.docs.len()
             );
         } else {
@@ -64,7 +66,7 @@ pub fn cmd_render(root: &Path, check: bool) -> Result<ExitCode> {
         println!("wrote {}", path.display());
     }
     println!(
-        "ply render: {} docs with views, {} rewritten",
+        "ply render: {regions} region(s) in {} doc(s), {} rewritten",
         render.docs.len(),
         written.len()
     );

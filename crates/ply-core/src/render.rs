@@ -696,6 +696,8 @@ pub struct RenderedDoc {
     pub original: String,
     pub rendered: String,
     pub stale: Vec<StaleRegion>,
+    /// How many query blocks the doc holds.
+    pub regions: usize,
 }
 
 impl RenderedDoc {
@@ -826,13 +828,14 @@ pub fn render_doc(
         original: raw.to_string(),
         rendered,
         stale,
+        regions: found.blocks.len(),
     })
 }
 
 /// The result of rendering every doc in the repository.
 #[derive(Debug, Default)]
 pub struct RepoRender {
-    /// Docs that hold at least one query or marker, in path order.
+    /// Docs that hold at least one query, in path order.
     pub docs: Vec<RenderedDoc>,
     pub errors: Vec<ViewError>,
 }
@@ -869,7 +872,8 @@ pub fn render_repo(cx: &ViewContext<'_>) -> Result<RepoRender> {
         let raw = fs::read_to_string(&abs)
             .with_context(|| format!("failed to read doc {}", abs.display()))?;
         match render_doc(rel, &raw, cx) {
-            Ok(doc) => out.docs.push(doc),
+            Ok(doc) if doc.regions > 0 => out.docs.push(doc),
+            Ok(_) => {}
             Err(errors) => out.errors.extend(errors),
         }
     }
