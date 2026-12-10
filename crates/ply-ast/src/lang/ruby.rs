@@ -150,6 +150,15 @@ fn statements<'t>(
         .named_children(&mut cursor)
         .filter(|c| c.kind() != "comment")
         .collect();
+    // A heredoc's text follows the statement that opens it, as a sibling. It
+    // belongs to the symbol that the statement declares.
+    let heredocs_after = |idx: usize| -> Vec<Node<'t>> {
+        children[idx + 1..]
+            .iter()
+            .copied()
+            .take_while(|c| c.kind() == "heredoc_body")
+            .collect()
+    };
     for (idx, child) in children.iter().enumerate() {
         let child = *child;
         match child.kind() {
@@ -168,19 +177,19 @@ fn statements<'t>(
                     statements(inner, cx, scope, &inner_context, pending);
                 }
             }
-            "method" | "singleton_method" => method(child, child, cx, scope, context, pending),
-            "assignment" => {
-                // A heredoc's text follows the statement that opens it, as a
-                // sibling. It belongs to the constant that the statement
-                // assigns.
-                let heredocs: Vec<Node<'t>> = children[idx + 1..]
-                    .iter()
-                    .copied()
-                    .take_while(|c| c.kind() == "heredoc_body")
-                    .collect();
-                constant(child, heredocs, cx, scope, context, pending);
+            "method" | "singleton_method" => {
+                method(
+                    child,
+                    child,
+                    &heredocs_after(idx),
+                    cx,
+                    scope,
+                    context,
+                    pending,
+                );
             }
-            "call" => call(child, cx, scope, context, pending),
+            "assignment" => constant(child, heredocs_after(idx), cx, scope, context, pending),
+            "call" => call(child, &heredocs_after(idx), cx, scope, context, pending),
             _ => {}
         }
     }
@@ -259,10 +268,13 @@ fn namespace<'t>(
 }
 
 /// Records a `def`. `line_node` is the statement that holds it: the `def`
-/// itself, or a call that wraps it, such as `private def x`.
+/// itself, or a call that wraps it, such as `private def x`. `heredocs` are
+/// the texts of the heredocs that the statement opens, as in
+/// `def sql = <<~EOS`, which belong to the method's body.
 fn method<'t>(
     line_node: Node<'t>,
     node: Node<'t>,
+    heredocs: &[Node<'t>],
     cx: &mut Collector<'_>,
     scope: &[String],
     context: &Context,
@@ -288,7 +300,11 @@ fn method<'t>(
             is_test,
             node: line_node,
             declaration: vec![line_node],
-            body: node.child_by_field_name("body").into_iter().collect(),
+            body: node
+                .child_by_field_name("body")
+                .into_iter()
+                .chain(heredocs.iter().copied())
+                .collect(),
         },
     );
 }
@@ -356,6 +372,7 @@ const ATTRIBUTES: &[&str] = &["attr_reader", "attr_writer", "attr_accessor"];
 
 fn call<'t>(
     node: Node<'t>,
+    heredocs: &[Node<'t>],
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
     context: &Context,
@@ -392,7 +409,7 @@ fn call<'t>(
                         singleton: context.singleton || name.ends_with("_class_method"),
                         ..*context
                     };
-                    method(node, *def, cx, scope, &inner, pending);
+                    method(node, *def, heredocs, cx, scope, &inner, pending);
                 }
             }
         }
@@ -1590,6 +1607,25 @@ end
             hashes(&src("SELECT 1"), "A::SQL"),
             hashes(&src("SELECT 2"), "A::SQL")
         );
+    }
+
+    /// An endless method that returns a heredoc is that heredoc's text, so an
+    /// edit to the text is a body change, though the grammar puts the text
+    /// after the method.
+    #[test]
+    fn ruby_heredoc_text_belongs_to_its_endless_method() {
+        for def in [
+            "def sql = <<~EOS",
+            "def self.sql = <<~EOS",
+            "private def sql = <<~EOS",
+        ] {
+            let src = |text: &str| format!("class A\n  {def}\n    {text}\n  EOS\nend\n");
+            assert_ne!(
+                hashes(&src("SELECT 1"), "A::sql").1,
+                hashes(&src("DELETE FROM t"), "A::sql").1,
+                "{def}"
+            );
+        }
     }
 
     #[test]
