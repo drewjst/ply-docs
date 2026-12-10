@@ -741,13 +741,16 @@ pub struct RegionPreview {
 /// that shows the working tree and writes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocPreview {
-    /// The body after the frontmatter. Each region holds its query's result
-    /// from the working tree, and the region of a failing query is empty.
-    /// When `errors` isn't empty, this is the committed body.
+    /// The body after the frontmatter, with each region holding its query's
+    /// result from the working tree and the region of a failing query empty.
+    /// When the doc's markers or `ply-graph` fences don't pair, the committed
+    /// body after the frontmatter. When the doc doesn't parse, the whole
+    /// file, frontmatter included.
     pub body: String,
     /// Each query block, in the order of the doc. Empty when `errors` isn't.
     pub regions: Vec<RegionPreview>,
-    /// Problems with the doc's markers, which leave its regions unpaired.
+    /// Why no region was rendered: markers or `ply-graph` fences that don't
+    /// pair, or the error that stopped the doc from parsing.
     pub errors: Vec<ViewError>,
 }
 
@@ -948,8 +951,12 @@ pub fn render_doc(
 
 /// Renders a doc's regions from the working tree for display, and writes
 /// nothing. Unlike [`render_doc`], a failing query doesn't stop the others:
-/// its region is emptied and its state carries the error. A doc whose
-/// markers don't pair is shown as committed, with the problems in
+/// its region is emptied and its state carries the error.
+///
+/// When the doc's markers or `ply-graph` fences don't pair, the preview holds
+/// the committed body after the frontmatter, no regions, and the problems.
+/// When the doc doesn't parse, it holds the whole file, frontmatter included,
+/// no regions, and the parse error. Both kinds of problem are in
 /// [`DocPreview::errors`].
 pub fn preview_doc(rel_path: &Path, raw: &str, cx: &ViewContext<'_>) -> DocPreview {
     let plan = match plan(rel_path, raw, cx) {
