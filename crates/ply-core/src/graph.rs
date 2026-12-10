@@ -717,6 +717,18 @@ mod tests {
         assert!(ctx.slices.is_empty());
     }
 
+    /// A doc that anchors the whole file being edited, such as a spec for a
+    /// config or schema file, is about that file even though it names no
+    /// symbol in it. If the file anchor did not count as relevance, the
+    /// agent editing the file would never see the spec.
+    #[test]
+    fn a_doc_that_anchors_the_target_file_reaches_the_agent() {
+        let spec = doc("spec/billing", "spec", "", "[[file:src/billing.rs]]");
+        let ctx = compile(&[("docs/s.md", &spec)], 6000);
+        assert_eq!(ids(&ctx), vec!["spec/billing"]);
+        assert_eq!(ctx.slices[0].reason, "anchors file `src/billing.rs`");
+    }
+
     /// If a second doc could reuse an ID, it would replace a binding doc in
     /// every check and bundle. The graph refuses to build instead.
     #[test]
