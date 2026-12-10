@@ -916,7 +916,6 @@ struct ReportAnalysis<'a> {
     binding_anchors_removed_count: usize,
     binding_drift_docs: BTreeSet<&'a str>,
     ref_drift_docs: BTreeSet<&'a str>,
-    ref_drift_changes: usize,
     ref_links_added_count: usize,
     ref_links_added_docs: BTreeSet<&'a str>,
     ref_links_removed_count: usize,
@@ -1047,13 +1046,11 @@ impl<'a> ReportAnalysis<'a> {
 
         let mut binding_drift_docs: BTreeSet<&'a str> = BTreeSet::new();
         let mut ref_drift_docs: BTreeSet<&'a str> = BTreeSet::new();
-        let mut ref_drift_changes = 0usize;
         for r in &report.acknowledged.reacked {
             if binding_docs.contains(r.doc.as_str()) {
                 binding_drift_docs.insert(r.doc.as_str());
             } else {
                 ref_drift_docs.insert(r.doc.as_str());
-                ref_drift_changes += 1;
             }
         }
         for (doc, _) in &report.acknowledged.files_reacked {
@@ -1061,7 +1058,6 @@ impl<'a> ReportAnalysis<'a> {
                 binding_drift_docs.insert(doc.as_str());
             } else {
                 ref_drift_docs.insert(doc.as_str());
-                ref_drift_changes += 1;
             }
         }
 
@@ -1089,7 +1085,6 @@ impl<'a> ReportAnalysis<'a> {
             binding_anchors_removed_count,
             binding_drift_docs,
             ref_drift_docs,
-            ref_drift_changes,
             ref_links_added_count,
             ref_links_added_docs,
             ref_links_removed_count,
@@ -1332,13 +1327,13 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         if !a.binding_drift_docs.is_empty() {
             let _ = writeln!(
                 out,
-                "> **Ply: {} touched (marked reviewed by author)**",
+                "> **Ply: {} touched (acknowledged by the author)**",
                 plural(a.binding_drift_docs.len(), "binding rule", "binding rules")
             );
         } else if !a.added_bindings.is_empty() {
             let _ = writeln!(
                 out,
-                "> **Ply: {} added (marked reviewed)**",
+                "> **Ply: {} added (acknowledged by the author)**",
                 plural(
                     a.added_bindings.len(),
                     "new binding rule",
@@ -1348,7 +1343,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         } else if !a.binding_links_added_docs.is_empty() {
             let _ = writeln!(
                 out,
-                "> **Ply: {} updated with new code links (marked reviewed)**",
+                "> **Ply: {} updated with new code links (acknowledged by the author)**",
                 plural(
                     a.binding_links_added_docs.len(),
                     "binding rule",
@@ -1358,16 +1353,17 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         } else {
             let _ = writeln!(
                 out,
-                "> **Ply: No binding rules affected — reference doc updates reviewed**"
+                "> **Ply: No binding rules affected — reference doc updates acknowledged by the author**"
             );
         }
 
         let mut extra = Vec::new();
         if !a.ref_drift_docs.is_empty() {
+            // The change count is in the reference section's <summary>,
+            // which renders whenever this line does.
             extra.push(format!(
-                "{} had code changes ({})",
-                plural(a.ref_drift_docs.len(), "reference doc", "reference docs"),
-                plural(a.ref_drift_changes, "change", "changes")
+                "{} had code changes",
+                plural(a.ref_drift_docs.len(), "reference doc", "reference docs")
             ));
         }
         if a.ref_links_added_count > 0 {
@@ -1385,7 +1381,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
             ));
         }
 
-        let mut body = String::from("No broken links, no rule edits, and no unreviewed drift.");
+        let mut body = String::from("No broken links, no rule edits, and no unacknowledged drift.");
         if !extra.is_empty() {
             let _ = write!(body, " {}.", capitalize_first(&join_english(&extra)));
         }
@@ -1876,7 +1872,7 @@ fn render_reference_docs_section(
     let _ = writeln!(out, "\n{tag}");
     let _ = writeln!(
         out,
-        "<summary>Reference docs affected ({} · {}, all reviewed)</summary>\n",
+        "<summary>Reference docs affected ({} · {}, all acknowledged by the author)</summary>\n",
         plural(doc_count, "doc", "docs"),
         plural(change_count, "code change", "code changes")
     );
@@ -2034,15 +2030,23 @@ fn format_link_group(
     }
     let counts = kind_parts.join(", ");
 
-    if opts.include_evidence || anchors.len() <= 6 {
-        let list: Vec<String> = anchors
-            .iter()
-            .map(|anc| format_anchor_cell(anc, opts, false, allow_link))
-            .collect();
-        format!("{verb} {counts}: {}", list.join(", "))
+    // Like the changed-code table's MAX_ROW_ANCHORS: the comment names the
+    // first few links and counts the rest, so a reviewer always sees names.
+    // The Job Summary lists every link.
+    const MAX_GROUP_ANCHORS: usize = 6;
+    let shown = if opts.include_evidence {
+        anchors.len()
     } else {
-        format!("{verb} {counts}")
+        anchors.len().min(MAX_GROUP_ANCHORS)
+    };
+    let mut list: Vec<String> = anchors[..shown]
+        .iter()
+        .map(|anc| format_anchor_cell(anc, opts, false, allow_link))
+        .collect();
+    if shown < anchors.len() {
+        list.push(format!("+{} more", anchors.len() - shown));
     }
+    format!("{verb} {counts}: {}", list.join(", "))
 }
 
 fn truncate_line(line: &str, max_chars: usize) -> String {
@@ -3027,8 +3031,9 @@ mod tests {
         );
         assert_eq!(report.counts.drift_acknowledged, 2);
         let md = render_pr_markdown(&report, &kg);
+        assert!(md.contains("1 reference doc had code changes."), "{md}");
         assert!(
-            md.contains("1 reference doc had code changes (2 changes)"),
+            md.contains("Reference docs affected (1 doc · 2 code changes,"),
             "{md}"
         );
         assert!(md.contains("`schema.sql`"), "{md}");
@@ -3119,7 +3124,7 @@ mod tests {
 
         assert!(md.starts_with("> [!NOTE]\n"), "{md}");
         assert!(
-            md.contains("1 binding rule touched (marked reviewed by author)"),
+            md.contains("1 binding rule touched (acknowledged by the author)"),
             "{md}"
         );
         assert!(md.contains("#### Binding rules to spot-check (1)"), "{md}");
@@ -3137,14 +3142,17 @@ mod tests {
             md.contains("parse\\_document must parse standard CommonMark/GFM files without error."),
             "{md}"
         );
-        // Routine links collapsed and summarized (> 6 links omits per-symbol spam in PR comment).
+        // Routine links collapse into a <details> block that names the first
+        // six links and counts the rest.
         assert!(
             md.contains("<details>\n<summary>New doc links added (8 links in 1 doc)</summary>"),
             "{md}"
         );
+        assert!(md.contains("Sym5"), "{md}");
+        assert!(md.contains(", +2 more"), "{md}");
         assert!(
             !md.contains("Sym7"),
-            "PR comment should collapse >6 links:\n{md}"
+            "PR comment should cap the list at six links:\n{md}"
         );
         // Footer links to Job Summary.
         assert!(
@@ -3158,6 +3166,44 @@ mod tests {
             summary.contains("Sym7"),
             "Job Summary should list all added links:\n{summary}"
         );
+    }
+
+    /// A doc that gains many links must still name some of them in the PR
+    /// comment. Counts alone ("added 1 symbol, 12 tests") give a reviewer
+    /// nothing to check, so the comment names the first six and counts the
+    /// rest, and the Job Summary names all of them.
+    #[test]
+    fn link_group_over_the_cap_names_the_first_six_and_counts_the_rest() {
+        let anchors: Vec<String> = std::iter::once("sym:preview_doc".to_string())
+            .chain((0..12).map(|i| format!("test:renders_case_{i:02}")))
+            .collect();
+        let refs: Vec<&str> = anchors.iter().map(String::as_str).collect();
+
+        let comment = format_link_group("added", &refs, &RenderOptions::default(), true);
+        assert!(
+            comment.starts_with("added 1 symbol, 12 tests: "),
+            "{comment}"
+        );
+        for name in [
+            "preview_doc",
+            "renders_case_00",
+            "renders_case_01",
+            "renders_case_02",
+            "renders_case_03",
+            "renders_case_04",
+        ] {
+            assert!(comment.contains(name), "missing {name}: {comment}");
+        }
+        assert!(!comment.contains("renders_case_05"), "{comment}");
+        assert!(comment.ends_with(", +7 more"), "{comment}");
+
+        let summary_opts = RenderOptions {
+            include_evidence: true,
+            ..RenderOptions::default()
+        };
+        let summary = format_link_group("added", &refs, &summary_opts, true);
+        assert!(summary.contains("renders_case_11"), "{summary}");
+        assert!(!summary.contains("more"), "{summary}");
     }
 
     #[test]
