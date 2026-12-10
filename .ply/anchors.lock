@@ -68,13 +68,16 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_content_hash","symbol":"ply_core::lock::file_content_hash","sig":"94c86f54bbd89774","body":"d2c27f59d2efaece"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_target","symbol":"ply_core::lock::file_target","sig":"2ddb12a38356ec4b","body":"8d36c3aeebf58ebe"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:parse_budget","symbol":"ply_ast::parse_budget","sig":"b53a05cf60395236","body":"b3107cdf569da1a7"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"03e567a5ff4303c3"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"2f658d2b22b84702"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"64d663b30d4bf723"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_cache_inside_the_repository_is_never_used","symbol":"ply_ast::tests::a_cache_inside_the_repository_is_never_used","sig":"4c645286eaca75ff","body":"984620955cc2bf97"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_damaged_or_foreign_cache_is_ignored_and_replaced","symbol":"ply_ast::tests::a_damaged_or_foreign_cache_is_ignored_and_replaced","sig":"3e26a2e854c12487","body":"9a15301a85a94bc7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_deleted_file_leaves_the_index_and_the_cache","symbol":"ply_ast::tests::a_deleted_file_leaves_the_index_and_the_cache","sig":"859fa1ec97cf0925","body":"276bb9cf0f2ff1eb"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:a_file_that_is_too_slow_to_parse_is_skipped","symbol":"ply_ast::tests::a_file_that_is_too_slow_to_parse_is_skipped","sig":"4e011f957e9dc59a","body":"a25055af74c44d9c"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_manifest_change_reindexes_the_files_whose_names_change","symbol":"ply_ast::tests::a_manifest_change_reindexes_the_files_whose_names_change","sig":"bd8ee4a0117fb70a","body":"e1c8f15e38e913b7"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:a_stopped_parse_does_not_leak_into_the_next_file","symbol":"ply_ast::tests::a_stopped_parse_does_not_leak_into_the_next_file","sig":"ae1800d1e6b99364","body":"4407540b31279342"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:an_edit_that_keeps_size_and_modification_time_is_indexed","symbol":"ply_ast::tests::an_edit_that_keeps_size_and_modification_time_is_indexed","sig":"982d764ad51828df","body":"f439203c21144656"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:an_unwritable_cache_directory_does_not_change_the_index","symbol":"ply_ast::tests::an_unwritable_cache_directory_does_not_change_the_index","sig":"d9d3c556de884d29","body":"27c034fc5cf706c7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:build_from_repo_records_non_utf8_files_without_aborting","symbol":"ply_ast::tests::build_from_repo_records_non_utf8_files_without_aborting","sig":"1aedf126199f4d03","body":"cf21101df15a54e4"}

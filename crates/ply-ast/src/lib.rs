@@ -572,14 +572,61 @@ fn parse_file(
             entry.insert(parser)
         }
     };
-    let tree = parser
-        .parse(src, None)
-        .with_context(|| format!("failed to parse {}", rel.display()))?;
+    let budget = parse_budget(src.len());
+    let mut steps = 0u64;
+    let mut over_budget = |_: &tree_sitter::ParseState| {
+        steps += 1;
+        steps > budget
+    };
+    let options = tree_sitter::ParseOptions::new().progress_callback(&mut over_budget);
+    let bytes = src.as_bytes();
+    let tree = parser.parse_with_options(
+        &mut |i, _| bytes.get(i..).unwrap_or_default(),
+        None,
+        Some(options),
+    );
+    let Some(tree) = tree else {
+        // A cancelled parser resumes the same parse next time unless reset.
+        parser.reset();
+        if steps > budget {
+            return Err(TooSlowToParse.into());
+        }
+        anyhow::bail!("failed to parse {}", rel.display());
+    };
     let mut records = Vec::new();
-    let mut cx = lang::Collector::new(src.as_bytes(), rel, language.normalization(), &mut records);
+    let mut cx = lang::Collector::new(bytes, rel, language.normalization(), &mut records);
     language.collect(tree.root_node(), &mut cx, &mut scope);
     Ok((records, tree.root_node().has_error()))
 }
+
+/// How many progress callbacks a parse of `len` bytes may take before it
+/// stops. Some inputs send tree-sitter's error recovery into a search that
+/// takes minutes for a few bytes: `{r(()o=(=1}` as JavaScript took 121 s and
+/// 845,000 callbacks. One such file, committed by anyone, would hang every
+/// command that indexes the repository. The callback runs every hundred or
+/// so parser operations, so the count doesn't depend on machine speed.
+///
+/// Across 9,933 real files (198 MB of Go, Python, JavaScript, TypeScript,
+/// and Rust, including 25 MB minified bundles) the most a file took was 0.022
+/// callbacks per byte, and no file under 4 KB took more than 63. The budget
+/// of 1,000 plus a quarter of a callback per byte gives every one of those
+/// files at least twelve times the callbacks it used.
+fn parse_budget(len: usize) -> u64 {
+    1_000 + len as u64 / 4
+}
+
+/// A parse that used up [`parse_budget`]. The file is listed as unreadable
+/// and the rest of the repository is indexed.
+#[derive(Debug)]
+struct TooSlowToParse;
+
+impl std::fmt::Display for TooSlowToParse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("parsing stopped because it took too long; Ply skipped this file")
+    }
+}
+
+impl std::error::Error for TooSlowToParse {}
 
 /// A file, by its position in the walk, with what indexing it produced.
 type Done = (usize, SourceFile, Result<Outcome>);
@@ -661,13 +708,19 @@ impl<'a> Worker<'a> {
                 return Ok(Outcome::Cached);
             }
         }
-        let (records, syntax_error) = parse_file(
+        let parsed = parse_file(
             file.language,
             &file.rel,
             file.scope.clone(),
             src,
             &mut self.parsers,
-        )?;
+        );
+        let (records, syntax_error) = match parsed {
+            Err(err) if err.is::<TooSlowToParse>() => {
+                return Ok(Outcome::Unreadable(err.to_string()));
+            }
+            parsed => parsed?,
+        };
         let entry = content.and_then(|content| {
             cache::Entry::new(
                 &file.rel,
@@ -1270,6 +1323,61 @@ mod tests {
         assert_eq!(idx.unreadable_files().len(), 1);
         assert_eq!(idx.unreadable_files()[0].0, PathBuf::from("src/bad.rs"));
         assert!(!idx.unreadable_files()[0].1.is_empty());
+    }
+
+    /// Eleven bytes of JavaScript send tree-sitter's error recovery into a
+    /// search that took two minutes. Anyone can commit such a file, so it
+    /// must not hang every command that indexes the repository: its parse
+    /// stops, the file is listed as unreadable, and the rest is indexed.
+    #[test]
+    fn a_file_that_is_too_slow_to_parse_is_skipped() {
+        let repo = TempRepo::new("too_slow");
+        repo.write("src/ok.js", b"export function fine() {}\n");
+        repo.write("src/slow.js", b"{r(()o=(=1}");
+        repo.write("src/slow.tsx", b"{r(()o=(=1}");
+
+        let started = std::time::Instant::now();
+        let idx = SymbolIndex::build_from_repo(&repo.0, &["src".to_string()]).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(unique(&idx, "fine").fqn, "src::ok::fine");
+        let skipped: Vec<_> = idx
+            .unreadable_files()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(
+            skipped,
+            vec![PathBuf::from("src/slow.js"), PathBuf::from("src/slow.tsx")]
+        );
+        assert!(idx.unreadable_files()[0].1.contains("took too long"));
+    }
+
+    /// Each thread reuses one parser per grammar. A parser whose parse was
+    /// stopped resumes that parse the next time unless it is reset, so the
+    /// next file on the thread would get the slow file's tree, or none.
+    #[test]
+    fn a_stopped_parse_does_not_leak_into_the_next_file() {
+        let language = lang::for_extension("js").unwrap();
+        let mut parsers = Parsers::new();
+        let slow = parse_file(
+            language,
+            Path::new("slow.js"),
+            Vec::new(),
+            "{r(()o=(=1}",
+            &mut parsers,
+        );
+        assert!(slow.unwrap_err().is::<TooSlowToParse>());
+        let (records, syntax_error) = parse_file(
+            language,
+            Path::new("ok.js"),
+            Vec::new(),
+            "export function fine() {}\n",
+            &mut parsers,
+        )
+        .unwrap();
+        assert!(!syntax_error);
+        let names: Vec<&str> = records.iter().map(|r| r.fqn.as_str()).collect();
+        assert_eq!(names, vec!["fine"]);
     }
 
     /// Everything an index holds, for comparing two builds.
