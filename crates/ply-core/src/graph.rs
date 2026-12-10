@@ -530,6 +530,43 @@ mod tests {
         assert!(ctx.over_budget);
     }
 
+    /// The budget is the most the agent may receive, not a limit it must
+    /// stay under. A doc that fills it exactly fits, and leaving it out
+    /// would drop relevant context for no reason.
+    #[test]
+    fn a_doc_that_exactly_fills_the_budget_is_included() {
+        let spec = doc(
+            "spec/a",
+            "spec",
+            "",
+            "[[sym:Billing::charge]] retries once.",
+        );
+        let tokens = parse_document_str(Path::new("docs/a.md"), &spec)
+            .unwrap()
+            .approx_tokens;
+        let ctx = compile(&[("docs/a.md", &spec)], tokens);
+        assert_eq!(ids(&ctx), vec!["spec/a"]);
+        assert_eq!(ctx.tokens_used, tokens);
+        assert!(ctx.omitted.is_empty());
+    }
+
+    /// A human can declare any doc binding, not only an invariant or a
+    /// contract. A binding spec binds the agent the same way, so the agent
+    /// must be told it may not edit it; otherwise it could rewrite the rule
+    /// to match its change.
+    #[test]
+    fn a_binding_doc_of_any_kind_is_not_agent_editable() {
+        let spec = doc(
+            "spec/a",
+            "spec",
+            "authority: binding\n",
+            "[[sym:Billing::charge]]",
+        );
+        let ctx = compile(&[("docs/a.md", &spec)], 6000);
+        assert_eq!(ids(&ctx), vec!["spec/a"]);
+        assert!(!ctx.slices[0].editable_by_agent);
+    }
+
     /// The evidence label tells an agent how far to trust a doc. A citation of
     /// a test or a file that no longer exists is not evidence.
     #[test]
