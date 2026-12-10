@@ -156,6 +156,15 @@ fn run() -> Result<ExitCode> {
         }
     };
 
+    // A mistyped `--root` must not pass as an empty repository: `ply check
+    // --strict` in CI would report 0 errors and succeed.
+    if !root.is_dir() {
+        anyhow::bail!(
+            "repository root `{}` does not exist or is not a directory",
+            root.display()
+        );
+    }
+
     match cli.command {
         Commands::Init => cmd_init(&root),
         Commands::Check { strict, json } => cmd_check(&root, strict, json),
