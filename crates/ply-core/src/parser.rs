@@ -7,9 +7,20 @@ use sha2::{Digest, Sha256};
 use crate::model::{
     Anchor, AnchorKind, Authority, DocFrontmatter, DocKind, DocStatus, Document, GraphQueryBlock,
 };
+use crate::sources::DocRules;
 
 /// Parses a Markdown document (with optional YAML frontmatter) into a typed Ply `Document`.
 pub fn parse_document(repo_root: &Path, abs_path: &Path) -> Result<Document> {
+    parse_document_with(repo_root, abs_path, &DocRules::none())
+}
+
+/// Parses a Markdown document, filling the fields that its frontmatter leaves
+/// unset from the first path rule in `rules` that matches it.
+pub fn parse_document_with(
+    repo_root: &Path,
+    abs_path: &Path,
+    rules: &DocRules,
+) -> Result<Document> {
     let raw = fs::read_to_string(abs_path)
         .with_context(|| format!("failed to read doc {}", abs_path.display()))?;
     let rel_path = abs_path
@@ -17,12 +28,20 @@ pub fn parse_document(repo_root: &Path, abs_path: &Path) -> Result<Document> {
         .unwrap_or(abs_path)
         .to_path_buf();
 
-    parse_document_str(&rel_path, &raw)
+    parse_document_str_with(&rel_path, &raw, rules)
 }
 
 pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
+    parse_document_str_with(rel_path, raw, &DocRules::none())
+}
+
+/// Parses Markdown text. Frontmatter wins over the matching rule field by
+/// field, and a field that neither sets takes the default: the kind from the
+/// folder names, and the status `active`.
+pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> Result<Document> {
     let (frontmatter, body, body_line_offset) = split_frontmatter(raw)
         .with_context(|| format!("could not read the frontmatter of {}", rel_path.display()))?;
+    let rule = rules.matching(rel_path);
 
     let fallback_id = rel_path
         .with_extension("")
@@ -32,11 +51,16 @@ pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
 
     let kind = frontmatter
         .kind
+        .or(rule.and_then(|r| r.kind))
         .unwrap_or_else(|| infer_kind_from_path(rel_path));
-    let status = frontmatter.status.unwrap_or(DocStatus::Active);
+    let status = frontmatter
+        .status
+        .or(rule.and_then(|r| r.status))
+        .unwrap_or(DocStatus::Active);
     // Binding authority is always declared, never inferred. A doc becomes
     // binding only when its frontmatter states `kind` or `authority`, so a file
-    // that lands in the wrong directory cannot bind agents by accident.
+    // that lands in the wrong directory cannot bind agents by accident. A path
+    // rule is inference too, and validation rejects a rule with a binding kind.
     let authority = frontmatter.authority.unwrap_or_else(|| {
         let default = kind.default_authority();
         if frontmatter.kind.is_none() && default == Authority::Binding {
@@ -57,6 +81,9 @@ pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
     anchors.extend(inline_anchors);
 
     let title = title.unwrap_or_else(|| id.clone());
+    // A binding doc is always locked: unreported drift on it is what the lock
+    // exists to prevent.
+    let locked = authority == Authority::Binding || rule.and_then(|r| r.lock).unwrap_or(true);
     let content_hash = sha256_short(body);
     let approx_tokens = (body.len() / 4).max(1);
 
@@ -79,6 +106,8 @@ pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
         body_line_offset,
         content_hash,
         approx_tokens,
+        locked,
+        rule: rule.map(|r| r.path.clone()),
     })
 }
 

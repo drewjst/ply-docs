@@ -33,7 +33,7 @@ Every managed document declares its **epistemic kind** (how authoritative it is)
 ---
 id: inv/idempotent-writes
 kind: invariant            # invariant | spec | adr | contract | runbook | view | scratch
-status: active             # draft | active | implemented | verified | deprecated | superseded
+status: active             # draft | active | implemented | verified | deprecated | superseded | archived
 authority: binding         # binding | advisory | historical | ephemeral
 owners: ["@payments-core"]
 tags: ["billing", "stripe", "reliability"]
@@ -129,6 +129,17 @@ file_drift = "warn"
 default_token_budget = 6000
 exclude_kinds = ["scratch"]
 always_include_kinds = ["invariant", "contract"]
+
+[sources]
+# Built-in path rules; the default. `presets = []` turns them off.
+presets = ["openspec"]
+
+# Path rules for docs without frontmatter. The first matching glob wins,
+# frontmatter overrides a rule field by field, and no rule sets authority.
+[[sources.rules]]
+path = "notes/drafts/**"
+status = "proposed"
+lock = false               # resolve this doc's anchors, but write no lock records
 
 [federation]
 registry = "oci://ghcr.io/acme/ply-contracts"

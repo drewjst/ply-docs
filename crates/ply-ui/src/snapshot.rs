@@ -638,8 +638,9 @@ fn graph_view(
     }
 }
 
-/// The board's columns, in lifecycle order. The last column holds every doc
-/// that is out of use.
+/// The board's columns, in lifecycle order. The "closed" column holds every
+/// doc that is out of use, and the last column holds docs that shipped and
+/// are kept for history.
 const COLUMNS: &[(&str, &str, &[DocStatus])] = &[
     ("draft", "Draft", &[DocStatus::Draft]),
     ("proposed", "Proposed", &[DocStatus::Proposed]),
@@ -657,17 +658,22 @@ const COLUMNS: &[(&str, &str, &[DocStatus])] = &[
             DocStatus::Superseded,
         ],
     ),
+    ("archived", "Archived", &[DocStatus::Archived]),
 ];
 
 fn board_view(docs: &[DocView]) -> BoardView {
+    let closed = COLUMNS.len() - 2;
     let column_of = |doc: &DocView| {
-        if doc.inactive {
-            return COLUMNS.len() - 1;
-        }
-        COLUMNS
+        let by_status = COLUMNS
             .iter()
-            .position(|(_, _, statuses)| statuses.contains(&doc.status))
-            .unwrap_or(COLUMNS.len() - 1)
+            .position(|(_, _, statuses)| statuses.contains(&doc.status));
+        if doc.status == DocStatus::Archived {
+            return by_status.unwrap_or(closed);
+        }
+        if doc.inactive {
+            return closed;
+        }
+        by_status.unwrap_or(closed)
     };
     let mut columns: Vec<BoardColumn> = COLUMNS
         .iter()
@@ -716,9 +722,10 @@ fn heatmap_view(inputs: &Inputs<'_>, anchor_states: &AnchorStates) -> HeatmapVie
     }
     let mut hits: Vec<Hit<'_>> = Vec::new();
     for doc in inputs.kg.sorted_docs() {
-        // The verifier skips the anchors of inactive docs, so their state
-        // would read as clean. They stay off the heatmap.
-        if doc.is_inactive() {
+        // The verifier skips the anchors of inactive docs, and doesn't compare
+        // an unlocked doc's anchors with the lock, so either state would read
+        // as clean. Both stay off the heatmap.
+        if doc.is_inactive() || !doc.locked {
             continue;
         }
         for (anchor, key) in unique_anchors(doc) {
