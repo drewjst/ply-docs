@@ -27,6 +27,7 @@ pub mod go;
 pub mod javascript;
 pub mod proto;
 pub mod python;
+pub mod ruby;
 pub mod rust;
 pub mod sql;
 pub mod typescript;
@@ -37,6 +38,7 @@ const LANGUAGES: &[&dyn Language] = &[
     &typescript::TypeScript,
     &javascript::JavaScript,
     &python::Python,
+    &ruby::Ruby,
     &go::Go,
     &proto::Proto,
     &sql::Sql,
