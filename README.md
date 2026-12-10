@@ -90,6 +90,8 @@ By default, `ply check` reports the following:
 
 The `[drift]` table in `ply.toml` sets each severity. For the reasoning, see [ADR-003](./docs/adrs/003-drift-severity-by-authority.md).
 
+Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't follow calls, so if an anchored function delegates its rule to a helper, a change to the helper isn't drift on that anchor. Anchor the function that holds the rule, or anchor the helper too.
+
 ---
 
 ## Commands
@@ -318,7 +320,7 @@ Version labels name milestones, not releases. No release is published, and the w
 | v0.3, Steps 0 and 2 to 4 | The PR report and its GitHub Action, with a triage comment, a job summary of doc sections beside code diffs, and a `fail-on` gate. Scoped `ply ack`, and drift severity by authority. Step 1, `ply scan`, was dropped after measurement found no true findings outside changelogs. | [v0.3](./docs/specs/v0.3-first-run-and-review-loop.md) |
 | v0.4, Steps 1, 2, and 4 to 6 | Hover cards matched by anchor resolution, `ply lsp`, `ply ui`, and `ply build`. | [v0.4](./docs/specs/v0.4-editor-server-and-local-ui.md) |
 | v0.4.x | Doc-source path rules, the `archived` status, and the OpenSpec preset. Generated views: `ply render` with the `symbols`, `schema`, `coverage`, and `drift` views, and live views in `ply ui` and `ply build`, which render each region from the working tree and mark a stale one. Both specs are proposed and await review. | [Doc sources](./docs/specs/v0.4.x-doc-sources.md), [generated views](./docs/specs/v0.4.x-generated-views.md) |
-| Hardening | Fixes from a four-lens audit of the shipped crates: repository boundaries, parse budgets, report escaping, and strict config loading. Property tests for the doc, anchor, and lock parsers, which found three inputs whose parse time grew faster than their size: deeply nested YAML frontmatter, many generated regions, and lines of backtick runs. | None |
+| Hardening | Fixes from a four-lens audit of the shipped crates: repository boundaries, parse budgets, report escaping, and strict config loading. Property tests for the doc, anchor, and lock parsers, which found three inputs whose parse time grew faster than their size: deeply nested YAML frontmatter, many generated regions, and lines of backtick runs. Frontmatter with more than 1,024 `[` and `{` characters fails to parse. | [Doc parser](./docs/specs/v0.2-verified-foundation.md#doc-parser) |
 
 ### Next deliverables
 
@@ -335,6 +337,7 @@ The following close-out work has no technical gate and can land in any order:
 - **First release**: push the first tag, which runs the release workflow and lets the action download a checksummed binary. The tag must equal `v` plus the workspace version, so the version needs a decision first.
 - **Editor check (v0.4 Step 3)**: a headless Neovim script that checks hover cards and drift diagnostics against `ply lsp`, and a tested Helix entry in this README.
 - **Spec review**: accept or amend the doc sources and generated views specs, and settle their open questions.
+- **Measurements you can rerun**: commit the scripts behind each adapter's measured-stability table, starting with Ruby's RuboCop run, so each published percentage can be reproduced from the repository.
 
 ### Later
 
@@ -344,7 +347,7 @@ The following close-out work has no technical gate and can land in any order:
 
 ### Out of scope
 
-- Caller, callee, and dependency views, which need name resolution that Tree-sitter doesn't provide.
+- Caller, callee, and dependency views, and drift that follows calls from an anchored symbol, which need name resolution that Tree-sitter doesn't provide.
 - A model inside Ply. The agent that runs the workflow supplies the judgment.
 - A hosted docs site, an API playground, docs search, or a live issue-tracker integration.
 
