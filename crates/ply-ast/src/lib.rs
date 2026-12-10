@@ -626,10 +626,10 @@ fn parse_file(
 /// other file indexed.
 ///
 /// A tree up to this deep is walked on the calling thread, which may be any
-/// thread with the default 2 MiB stack. Of 9,933 real files, 6 were deeper.
+/// thread with the default 2 MiB stack. Of 25,114 real files, 9 were deeper.
 const CALLER_STACK_DEPTH: usize = 400;
 
-/// The deepest tree that is indexed. The deepest of 9,933 real files was 967
+/// The deepest tree that is indexed. The deepest of 25,114 real files was 967
 /// levels. A deeper file is listed as unreadable.
 const MAX_TREE_DEPTH: usize = 10_000;
 
@@ -665,11 +665,12 @@ fn tree_depth(tree: &tree_sitter::Tree) -> usize {
 /// command that indexes the repository. The callback runs every hundred or
 /// so parser operations, so the count doesn't depend on machine speed.
 ///
-/// Across 9,933 real files (198 MB of Go, Python, JavaScript, TypeScript,
-/// and Rust, including 25 MB minified bundles) the most a file took was 0.022
-/// callbacks per byte, and no file under 4 KB took more than 63. The budget
-/// of 1,000 plus a quarter of a callback per byte gives every one of those
-/// files at least twelve times the callbacks it used.
+/// Across 25,114 real files (332 MB of Go, Python, JavaScript, TypeScript,
+/// SQL, proto, and Rust, including 25 MB minified bundles and 1,529 SQL files
+/// with syntax errors) the most a file took was 0.053 callbacks per byte, and
+/// no file under 4 KB took more than 63. The budget of 1,000 plus a quarter
+/// of a callback per byte gives every one of those files at least twelve
+/// times the callbacks it used.
 fn parse_budget(len: usize) -> u64 {
     1_000 + len as u64 / 4
 }
