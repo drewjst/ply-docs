@@ -754,6 +754,31 @@ mod tests {
         assert!(diff_locks(&old, &old).is_empty());
     }
 
+    /// Kind, status, and authority decide how much weight a binding doc's
+    /// text carries. Changing one of them in the frontmatter, such as
+    /// turning an active invariant into a draft or a contract, changes what
+    /// the doc promises without touching its prose. If the hash skipped
+    /// those fields, `ply check` would not report the edit as an intent
+    /// change, and it would merge without human review.
+    #[test]
+    fn frontmatter_that_sets_a_docs_weight_is_part_of_its_text_hash() {
+        use crate::parser::parse_document_str;
+
+        let hash = |frontmatter: &str| {
+            let raw = format!("---\nid: inv/a\n{frontmatter}---\n# A\n\nKeys are unique.\n");
+            doc_text_hash(&parse_document_str(Path::new("docs/a.md"), &raw).unwrap())
+        };
+        let base = hash("kind: invariant\n");
+        assert_eq!(base, hash("kind: invariant\nstatus: active\n"));
+        assert_ne!(base, hash("kind: contract\n"), "kind");
+        assert_ne!(base, hash("kind: invariant\nstatus: draft\n"), "status");
+        assert_ne!(
+            hash("kind: spec\nauthority: binding\n"),
+            hash("kind: spec\nauthority: advisory\n"),
+            "authority"
+        );
+    }
+
     #[test]
     fn scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted() {
         use crate::config::PlyConfig;
