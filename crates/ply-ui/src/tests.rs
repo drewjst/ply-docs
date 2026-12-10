@@ -674,6 +674,50 @@ fn build_refuses_a_directory_it_did_not_create() {
     build_site(&repo.root, &repo.root.join("new/nested")).unwrap();
 }
 
+/// A cloned repository can commit `ply-site/` with a build marker and files
+/// that are links to the user's own files. `ply build` from the checkout must
+/// replace those links, not write the snapshot (doc text) through them: a
+/// link to a shell startup file would run the repository's code.
+#[cfg(unix)]
+#[test]
+fn build_never_writes_through_a_link_in_its_output_directory() {
+    use std::os::unix::fs::symlink;
+
+    let repo = Repo::with_config("links");
+    repo.write("docs/a.md", "# $(touch pwned)\n");
+    let victim = repo.root.join("outside/bashrc");
+    repo.write("outside/bashrc", "# mine\n");
+
+    let site = repo.root.join("site");
+    repo.write("site/.ply-build", "x\n");
+    for name in ["snapshot.js", "index.html", "app.js", "app.css"] {
+        symlink(&victim, site.join(name)).unwrap();
+    }
+    build_site(&repo.root, &site).unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "# mine\n");
+    for name in ["snapshot.js", "index.html", "app.js", "app.css"] {
+        let meta = fs::symlink_metadata(site.join(name)).unwrap();
+        assert!(meta.file_type().is_file(), "{name} is a regular file now");
+    }
+    assert!(fs::read_to_string(site.join("snapshot.js"))
+        .unwrap()
+        .starts_with("window.PLY_DATA = "));
+
+    // A linked marker doesn't vouch for a directory, and a linked output
+    // directory is refused before anything is written.
+    let marked = repo.root.join("marked");
+    repo.write("marked/keep.txt", "mine\n");
+    symlink(site.join(BUILD_MARKER), marked.join(BUILD_MARKER)).unwrap();
+    let err = build_site(&repo.root, &marked).unwrap_err().to_string();
+    assert!(err.contains("did not write it"), "{err}");
+
+    let linked_out = repo.root.join("linked-out");
+    symlink(repo.root.join("outside"), &linked_out).unwrap();
+    let err = build_site(&repo.root, &linked_out).unwrap_err().to_string();
+    assert!(err.contains("symbolic link"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "# mine\n");
+}
+
 /// A published export must not load anything from a network: a third-party
 /// script would run with the docs in reach, and a third-party request would
 /// tell someone else who reads them.

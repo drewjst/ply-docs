@@ -174,7 +174,7 @@
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:SymbolIndex::index_single_source","symbol":"ply_ast::SymbolIndex::index_single_source","sig":"67889525b8be10f8","body":"1ed9991a7d2a5ecf"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:SymbolIndex::symbol_at","symbol":"ply_ast::SymbolIndex::symbol_at","sig":"161d77c2bd284ec5","body":"217467244aefddd3"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:UiServer::bind","symbol":"ply_ui::server::UiServer::bind","sig":"19278c0a2f696fc1","body":"c255d2c21c0c4309"}
-{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:build_site","symbol":"ply_ui::site::build_site","sig":"7181773c114bff80","body":"039e443a366c9134"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:build_site","symbol":"ply_ui::site::build_site","sig":"7181773c114bff80","body":"eefd560937650cee"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:build_snapshot","symbol":"ply_ui::snapshot::build_snapshot","sig":"4d09d82e2a66e8cf","body":"4c400c9f13d410cf"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:extract_doc_section","symbol":"ply_core::report::extract_doc_section","sig":"7c42581dc72a1938","body":"6a52a358d55f4b71"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:file_content_hash","symbol":"ply_core::lock::file_content_hash","sig":"94c86f54bbd89774","body":"d2c27f59d2efaece"}
