@@ -78,9 +78,11 @@
       el('p', { class: 'lede-2' }, [
         'Open a doc to read it as people do, or as the Markdown an agent reads. Each doc lists the code it names and the files whose agents receive it. ',
         el('a', { href: '#/context' }, 'Agent context'),
-        ' shows the bundle an agent gets for each file, and ',
+        ' shows the bundle an agent gets for each file, ',
         el('a', { href: '#/graph' }, 'Graph'),
-        ' shows every link at once.',
+        ' shows every link at once, and ',
+        el('a', { href: '#/ledger' }, 'Ledger'),
+        ' shows when each link was added or re-confirmed.',
       ]),
     ];
     for (const { g, docs } of groups()) {
@@ -147,6 +149,25 @@
             ])))),
         ]))),
       ]));
+    }
+
+    const hist = P.ledgerByDoc.get(d.id) || [];
+    if (hist.length) {
+      const ref = (ev) => el('a', { href: `#/ledger/${ev.sha.slice(0, 7)}`, text: ev.pr ? `#${ev.pr}` : ev.sha.slice(0, 7) });
+      const firstLink = hist.find((ev) => ev.added.some(([doc]) => doc === d.id));
+      const lastConfirm = [...hist].reverse().find((ev) => ev.reconfirmed.some((x) => x.doc === d.id));
+      const textRec = hist.find((ev) => ev.binding_added.includes(d.id));
+      const textChanged = hist.filter((ev) => ev.intent_changed.includes(d.id));
+      const kids = [el('h2', { text: 'History in the lock' })];
+      if (firstLink) kids.push(el('p', null, ['First linked to code in ', ref(firstLink), ` on ${firstLink.date}.`]));
+      if (lastConfirm) kids.push(el('p', null, ['Last re-confirmed in ', ref(lastConfirm), ` on ${lastConfirm.date}, after its code’s hash changed.`]));
+      if (textRec) {
+        kids.push(textChanged.length
+          ? el('p', null, ['Its text last changed in ', ref(textChanged[textChanged.length - 1]), '.'])
+          : el('p', null, ['The lock began recording its text in ', ref(textRec), ', and the text hasn’t changed since.']));
+      }
+      kids.push(el('p', { text: `${plural(hist.length, 'commit', 'commits')} changed its record in the lock.` }));
+      out.push(el('section', { class: 'side-block' }, kids));
     }
 
     const r = reach.get(d.id);

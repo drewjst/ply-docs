@@ -1,5 +1,5 @@
 // Ply docs site: shared data, helpers, and the router. Each view (docs.js,
-// context.js, graph.js) registers itself in Ply.views and renders from
+// context.js, graph.js, ledger.js) registers itself in Ply.views and renders from
 // window.PLY_SITE, which scripts/site/build-docs.js writes from `ply` output.
 'use strict';
 
@@ -92,6 +92,20 @@ window.Ply = (function () {
   }
   for (const d of D.docs) reachOf(d.id);
 
+  // Each doc's history in the lock: the ledger events that touched its links
+  // or its text, oldest first.
+  const ledgerByDoc = new Map();
+  for (const ev of D.ledger || []) {
+    const docs = new Set([
+      ...ev.added.map(([doc]) => doc), ...ev.removed.map(([doc]) => doc), ...ev.reconfirmed.map((r) => r.doc),
+      ...ev.binding_added, ...ev.intent_changed, ...ev.binding_removed,
+    ]);
+    for (const doc of docs) {
+      if (!ledgerByDoc.has(doc)) ledgerByDoc.set(doc, []);
+      ledgerByDoc.get(doc).push(ev);
+    }
+  }
+
   const sortedDocs = [...D.docs].sort((a, b) =>
     (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) || a.id.localeCompare(b.id));
 
@@ -172,14 +186,14 @@ window.Ply = (function () {
     }).join('\n');
   }
 
-  // Router: #/docs[/id], #/context[/path], #/graph. The old #file=path still
+  // Router: #/docs[/id], #/context[/path], #/graph, #/ledger[/sha]. The old #file=path still
   // opens the Agent context view.
   const views = {};
   function parse() {
     const h = location.hash;
     let m = h.match(/^#file=(.+)$/);
     if (m) return { view: 'context', arg: decodeURIComponent(m[1]) };
-    m = h.match(/^#\/(docs|context|graph)(?:\/(.+))?$/);
+    m = h.match(/^#\/(docs|context|graph|ledger)(?:\/(.+))?$/);
     if (m) return { view: m[1], arg: m[2] ? decodeURIComponent(m[2]) : null };
     return { view: 'docs', arg: null };
   }
@@ -227,7 +241,7 @@ window.Ply = (function () {
 
   return {
     D, $, el, fmt, list, plural, auth, KIND, KIND_ORDER, shortTitle, blob, fileHref,
-    docsById, nodesById, anchorNode, docsByNode, nodesByFile, anchorsByDoc, refsByDoc, filesByPath, reach, sortedDocs,
+    docsById, nodesById, anchorNode, docsByNode, nodesByFile, anchorsByDoc, refsByDoc, filesByPath, reach, sortedDocs, ledgerByDoc,
     docProse, facts, esc, highlight, views, start, route,
     reduceMotion: window.matchMedia('(prefers-reduced-motion: reduce)'),
     narrow: window.matchMedia('(max-width: 900px)'),

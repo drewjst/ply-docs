@@ -27,6 +27,7 @@
       <a href="#/docs" data-tab="docs">Docs</a>
       <a href="#/context" data-tab="context">Agent context</a>
       <a href="#/graph" data-tab="graph">Graph</a>
+      <a href="#/ledger" data-tab="ledger">Ledger</a>
     </nav>
     <p class="bar-meta" id="meta"></p>
     <nav class="bar-links" aria-label="Elsewhere">
@@ -131,6 +132,19 @@
       </div>
     </section>
 
+    <section class="view" id="view-ledger" data-view="ledger" aria-label="Ledger" hidden>
+      <div class="ledger-page">
+        <div class="ledger-head">
+          <h1 class="graph-title">Every change to the lock, commit by commit</h1>
+          <p class="graph-lede" id="ledger-lede"></p>
+          <p class="ledger-summary" id="ledger-summary"></p>
+        </div>
+        <div class="ledger-body">
+          <table class="ledger" id="ledger-table"></table>
+        </div>
+      </div>
+    </section>
+
   </div>
 
   <script src="site-data.js"></script>
@@ -138,5 +152,6 @@
   <script src="docs.js"></script>
   <script src="context.js"></script>
   <script src="graph.js"></script>
+  <script src="ledger.js"></script>
 </body>
 </html>
