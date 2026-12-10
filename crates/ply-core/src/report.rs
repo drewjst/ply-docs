@@ -216,7 +216,7 @@ pub fn advisory_drift_line(report: &PrReport) -> Option<String> {
 /// the span and let the pull request write its own Markdown into that
 /// comment, such as a fake all-clear or an open `<!--` that hides every
 /// finding after it.
-fn code(value: &str) -> String {
+pub fn md_code(value: &str) -> String {
     let value: String = value
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -235,7 +235,7 @@ fn code(value: &str) -> String {
 /// of the line into Markdown or an `@mention` that notifies someone. Every
 /// Markdown and HTML character is escaped, and a word joiner after each `@`
 /// keeps GitHub from reading a mention.
-fn text(message: &str) -> String {
+pub fn md_text(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
     for c in message.chars() {
         match c {
@@ -277,14 +277,14 @@ fn plural(n: usize, singular: &str, plural: &str) -> String {
 /// `Unacknowledged`, `Acknowledged in this change`, and `Binding docs added or removed`.
 pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
     if report.is_clean() {
-        return format!("Ply ({}): {}", code(&report.base), clean_summary(report));
+        return format!("Ply ({}): {}", md_code(&report.base), clean_summary(report));
     }
 
     let mut out = String::new();
     let _ = writeln!(
         out,
         "Ply ({}): **{} unacknowledged**, **{}** ({} drift), **{} binding added**, **{} binding removed**.",
-        code(&report.base),
+        md_code(&report.base),
         report.counts.unacknowledged,
         plural(
             report.counts.acknowledgments,
@@ -323,24 +323,24 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
             };
             let tag = if item.is_binding { " `[binding]`" } else { "" };
             let loc = if item.line > 0 {
-                code(&format!("{}:{}", item.path, item.line))
+                md_code(&format!("{}:{}", item.path, item.line))
             } else {
-                code(&item.path)
+                md_code(&item.path)
             };
-            let message = text(&item.message);
+            let message = md_text(&item.message);
             let _ = match (&item.doc, &item.anchor) {
                 (Some(doc), Some(anchor)) => writeln!(
                     out,
                     "- **{sev}** `{}`: {} <-> {}{tag} ({loc}) — {message}",
                     item.code,
-                    code(doc),
-                    code(anchor)
+                    md_code(doc),
+                    md_code(anchor)
                 ),
                 (Some(doc), None) => writeln!(
                     out,
                     "- **{sev}** `{}`: {}{tag} ({loc}) — {message}",
                     item.code,
-                    code(doc)
+                    md_code(doc)
                 ),
                 _ => writeln!(out, "- **{sev}** `{}` ({loc}) — {message}", item.code),
             };
@@ -358,20 +358,24 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
     if has_ack_section {
         out.push_str("\n### Acknowledged in this change\n\n");
         for doc in &report.acknowledged.binding_added {
-            let _ = writeln!(out, "- **binding doc added**: {} `[binding]`", code(doc));
+            let _ = writeln!(out, "- **binding doc added**: {} `[binding]`", md_code(doc));
         }
         for doc in &report.acknowledged.binding_removed {
             let _ = writeln!(
                 out,
                 "- **binding doc removed or downgraded**: {} `[binding]`",
-                code(doc)
+                md_code(doc)
             );
         }
         for doc in &report.acknowledged.intent_changed {
-            let _ = writeln!(out, "- **binding doc edited**: {} `[binding]`", code(doc));
+            let _ = writeln!(
+                out,
+                "- **binding doc edited**: {} `[binding]`",
+                md_code(doc)
+            );
         }
         for r in &report.acknowledged.reacked {
-            let prev = r.retargeted_from.as_deref().map(code);
+            let prev = r.retargeted_from.as_deref().map(md_code);
             let summary = match (r.signature_changed, r.body_changed, &prev) {
                 (true, true, Some(prev)) => {
                     format!("signature and body changed, moved from {prev}")
@@ -387,8 +391,8 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
             let _ = writeln!(
                 out,
                 "- **drift acknowledged**: {} <-> {} ({summary}){}",
-                code(&r.doc),
-                code(&r.anchor),
+                md_code(&r.doc),
+                md_code(&r.anchor),
                 binding_tag(&r.doc)
             );
         }
@@ -396,8 +400,8 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
             let _ = writeln!(
                 out,
                 "- **drift acknowledged**: {} <-> {} (file content changed){}",
-                code(doc),
-                code(anchor),
+                md_code(doc),
+                md_code(anchor),
                 binding_tag(doc)
             );
         }
@@ -405,8 +409,8 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
             let _ = writeln!(
                 out,
                 "- **anchor added**: {} <-> {}{}",
-                code(doc),
-                code(anchor),
+                md_code(doc),
+                md_code(anchor),
                 binding_tag(doc)
             );
         }
@@ -414,8 +418,8 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
             let _ = writeln!(
                 out,
                 "- **anchor removed**: {} <-> {}{}",
-                code(doc),
-                code(anchor),
+                md_code(doc),
+                md_code(anchor),
                 binding_tag(doc)
             );
         }
@@ -424,10 +428,10 @@ pub fn render_pr_markdown(report: &PrReport, kg: &KnowledgeGraph) -> String {
     if !report.binding_added.is_empty() || !report.binding_removed.is_empty() {
         out.push_str("\n### Binding docs added or removed\n\n");
         for doc in &report.binding_added {
-            let _ = writeln!(out, "- **added**: {}", code(doc));
+            let _ = writeln!(out, "- **added**: {}", md_code(doc));
         }
         for doc in &report.binding_removed {
-            let _ = writeln!(out, "- **removed or downgraded**: {}", code(doc));
+            let _ = writeln!(out, "- **removed or downgraded**: {}", md_code(doc));
         }
     }
 
