@@ -27,7 +27,7 @@ fresh_env() {
   export GITHUB_OUTPUT="$RUNNER_TEMP/out" GITHUB_PATH="$RUNNER_TEMP/path" GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary"
   : >"$GITHUB_OUTPUT"; : >"$GITHUB_PATH"; : >"$GITHUB_STEP_SUMMARY"
   export RUNNER_OS=macOS RUNNER_ARCH=ARM64
-  unset PLY_INSTALL PLY_ACTION_REPO PLY_ACTION_REF PLY_RELEASE_BASE_URL PLY_BASE PLY_WORKDIR
+  unset PLY_INSTALL PLY_ACTION_REPO PLY_ACTION_REF PLY_RELEASE_BASE_URL PLY_BASE PLY_WORKDIR PLY_LINK_FILES PLY_QUIET_WHEN_CLEAN PLY_FAIL_ON PLY_HEAD_SHA GITHUB_SERVER_URL GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_SHA
   export PLY_BIN_DIR="$RUNNER_TEMP/ply-bin"
 }
 
@@ -136,9 +136,80 @@ ply ack >/dev/null && git add -A && git commit -qm init && git checkout -qb feat
 printf 'pub fn charge(amount: u64) -> u64 {\n    amount * 2\n}\n' >src/lib.rs && git commit -qam change
 cd "$S"
 
-fresh_env p1; export PLY_BASE=main PLY_WORKDIR=$FIX
+fresh_env p1; export PLY_BASE=main PLY_WORKDIR=$FIX GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=99 PLY_HEAD_SHA=deadbeef
+out=$(sh "$REPORT" 2>&1); rc=$?; rp=$(sed -n 's/^report-path=//p' "$GITHUB_OUTPUT"); sp=$(sed -n 's/^summary-path=//p' "$GITHUB_OUTPUT"); ic=$(sed -n 's/^is-clean=//p' "$GITHUB_OUTPUT"); gf=$(sed -n 's/^gate-failed=//p' "$GITHUB_OUTPUT")
+if [ $rc -eq 0 ] \
+  && grep -q "Evidence: Rule wording vs. code diff" "$GITHUB_STEP_SUMMARY" \
+  && grep -q "+    amount \* 2" "$GITHUB_STEP_SUMMARY" \
+  && [ -s "$rp" ] && [ -s "$sp" ] \
+  && [ "$ic" = "false" ] \
+  && [ "$gf" = "false" ] \
+  && grep -q "#### Needs review (1)" "$rp" \
+  && ! grep -q "Evidence: Rule wording vs. code diff" "$rp" \
+  && grep -q "https://github.com/o/r/blob/deadbeef/src/lib.rs#L1" "$rp" \
+  && grep -q "https://github.com/o/r/actions/runs/99" "$rp"; then
+  ok "report splits triage comment from evidence job summary with clickable links"
+else
+  bad "report: rc=$rc ic=$ic gf=$gf $out"
+fi
+
+fresh_env p1b; export PLY_BASE=main PLY_WORKDIR=$FIX PLY_LINK_FILES=false PLY_FAIL_ON=binding GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r PLY_HEAD_SHA=deadbeef
+out=$(sh "$REPORT" 2>&1); rc=$?; gf=$(sed -n 's/^gate-failed=//p' "$GITHUB_OUTPUT"); rp=$(sed -n 's/^report-path=//p' "$GITHUB_OUTPUT")
+if [ $rc -eq 0 ] && [ "$gf" = "true" ] && ! grep -q "https://github.com/o/r/blob/" "$rp" && grep -q "Evidence: Rule wording vs. code diff" "$GITHUB_STEP_SUMMARY"; then
+  ok "fail-on=binding sets gate-failed after writing report and link-files=false omits blob links"
+else
+  bad "p1b: rc=$rc gf=$gf $out"
+fi
+
+fresh_env p1c; export PLY_BASE=main PLY_WORKDIR=$FIX PLY_FAIL_ON=errors
+out=$(sh "$REPORT" 2>&1); rc=$?; gf=$(sed -n 's/^gate-failed=//p' "$GITHUB_OUTPUT")
+if [ $rc -eq 0 ] && [ "$gf" = "false" ]; then
+  ok "fail-on=errors passes on binding body drift warning"
+else
+  bad "p1c: rc=$rc gf=$gf $out"
+fi
+
+fresh_env p1d; export PLY_BASE=main PLY_WORKDIR=$FIX PLY_FAIL_ON=bogus
+out=$(sh "$REPORT" 2>&1); rc=$?
+[ $rc -ne 0 ] && echo "$out" | grep -q "fail-on must be" && ok "unknown fail-on fails loud" || bad "p1d: rc=$rc $out"
+
+fresh_env p1q; export PLY_BASE=main PLY_WORKDIR=$FIX PLY_QUIET_WHEN_CLEAN=yes
+out=$(sh "$REPORT" 2>&1); rc=$?
+[ $rc -ne 0 ] && echo "$out" | grep -q "quiet-when-clean must be" && ok "unknown quiet-when-clean fails loud" || bad "p1q: rc=$rc $out"
+
+# Monorepo subdirectory with special chars encodes link prefix cleanly.
+MONO="$S/mono"; mkdir -p "$MONO/apps/(billing)/src" "$MONO/apps/(billing)/docs"
+(cd "$MONO" && git init -q -b main && git config user.email t@t && git config user.name t)
+printf '[project]\nname = "billing"\n' >"$MONO/apps/(billing)/ply.toml"
+printf 'pub fn bill(n: u64) -> u64 { n }\n' >"$MONO/apps/(billing)/src/lib.rs"
+printf -- '---\nid: inv/bill\nkind: invariant\nstatus: active\nauthority: binding\n---\n\n# Bill\n\n[[sym:bill]] bills once.\n' >"$MONO/apps/(billing)/docs/bill.md"
+(cd "$MONO/apps/(billing)" && ply ack >/dev/null && git add -A && git commit -qm init && git checkout -qb feat)
+printf 'pub fn bill(n: u64) -> u64 { n + 1 }\n' >"$MONO/apps/(billing)/src/lib.rs"
+(cd "$MONO" && git commit -qam change)
+fresh_env p1m; export PLY_BASE=main PLY_WORKDIR="$MONO/apps/(billing)" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r PLY_HEAD_SHA=abc123
 out=$(sh "$REPORT" 2>&1); rc=$?; rp=$(sed -n 's/^report-path=//p' "$GITHUB_OUTPUT")
-if [ $rc -eq 0 ] && grep -q "W_BODY_DRIFT" "$GITHUB_STEP_SUMMARY" && [ "$rp" = "$RUNNER_TEMP/ply-report.md" ] && grep -q "1 unacknowledged" "$rp"; then ok "report lists unacknowledged drift in summary and output file"; else bad "report: rc=$rc $out"; fi
+if [ $rc -eq 0 ] && grep -q "https://github.com/o/r/blob/abc123/apps/%28billing%29/src/lib.rs#L1" "$rp"; then
+  ok "monorepo working-directory with special characters encodes clickable blob links"
+else
+  bad "p1m: rc=$rc $out"
+fi
+
+# Non-gate crash (exit 101) is never misclassified as gate-failed=true.
+CRASH_BIN="$S/crash-bin"; mkdir -p "$CRASH_BIN"
+printf '#!/bin/sh\necho "partial output"\nexit 101\n' >"$CRASH_BIN/ply"; chmod +x "$CRASH_BIN/ply"
+fresh_env p1x; export PLY_BASE=main PLY_WORKDIR=$FIX PLY_FAIL_ON=binding
+out=$(PATH="$CRASH_BIN:$PATH" sh "$REPORT" 2>&1); rc=$?
+[ $rc -eq 101 ] && ! grep -q "gate-failed=true" "$GITHUB_OUTPUT" && ok "non-gate crash exits loudly instead of setting gate-failed" || bad "p1x: rc=$rc $out"
+
+git -C "$FIX" checkout -q main
+fresh_env p1e; export PLY_BASE=main PLY_WORKDIR=$FIX
+out=$(sh "$REPORT" 2>&1); rc=$?; ic=$(sed -n 's/^is-clean=//p' "$GITHUB_OUTPUT")
+if [ $rc -eq 0 ] && [ "$ic" = "true" ] && echo "$out" | grep -q "All clear"; then
+  ok "clean branch sets is-clean=true and prints all-clear line"
+else
+  bad "p1e: rc=$rc ic=$ic $out"
+fi
+git -C "$FIX" checkout -q feature
 
 fresh_env p2; export PLY_BASE=origin/ PLY_WORKDIR=$FIX
 out=$(sh "$REPORT" 2>&1); rc=$?
