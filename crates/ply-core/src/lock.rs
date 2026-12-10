@@ -283,7 +283,14 @@ pub fn resolved_evidence(repo_root: &Path, doc: &Document, syms: &SymbolIndex) -
     let mut evidence = Evidence::Prose;
     for anchor in &doc.anchors {
         let tier = match anchor.kind {
-            AnchorKind::Doc | AnchorKind::Ext => continue,
+            // Ply has no resolver for these kinds, so citing one checks
+            // nothing and is not evidence (ADR-002: only anchors that resolve
+            // count).
+            AnchorKind::Doc
+            | AnchorKind::Ext
+            | AnchorKind::Route
+            | AnchorKind::Proto
+            | AnchorKind::Table => continue,
             AnchorKind::Sym | AnchorKind::Test
                 if !matches!(resolve_anchor(syms, anchor), Resolution::Unique(_)) =>
             {
@@ -306,7 +313,8 @@ pub fn resolved_evidence(repo_root: &Path, doc: &Document, syms: &SymbolIndex) -
 }
 
 /// Hashes what a doc claims: its text, and the fields that decide how much
-/// weight the text carries (kind, status, authority, and `superseded_by`). Whitespace runs are collapsed, so rewrapping a
+/// weight the text carries (kind, status, authority, `superseded_by`, and
+/// `supersedes`). Whitespace runs are collapsed, so rewrapping a
 /// paragraph is not an intent change.
 pub fn doc_text_hash(doc: &Document) -> String {
     let mut hasher = Sha256::new();
@@ -324,6 +332,14 @@ pub fn doc_text_hash(doc: &Document) -> String {
     // every other doc as it was.
     if let Some(successor) = &doc.superseded_by {
         hasher.update(format!("|superseded_by:{successor}").as_bytes());
+    }
+    // `supersedes` removes the docs it names from every context bundle, so a
+    // binding doc that gains one changes what agents see. Same rule: hashed
+    // only when set, in sorted order.
+    if !doc.supersedes.is_empty() {
+        let mut retired: Vec<&str> = doc.supersedes.iter().map(String::as_str).collect();
+        retired.sort_unstable();
+        hasher.update(format!("|supersedes:{}", retired.join(",")).as_bytes());
     }
     hex::encode(hasher.finalize())[..16].to_string()
 }
@@ -743,6 +759,64 @@ mod tests {
         assert!(diff_locks(&old, &old).is_empty());
     }
 
+    /// Kind, status, and authority decide how much weight a binding doc's
+    /// text carries. Changing one of them in the frontmatter, such as
+    /// turning an active invariant into a draft or a contract, changes what
+    /// the doc promises without touching its prose. If the hash skipped
+    /// those fields, `ply check` would not report the edit as an intent
+    /// change, and it would merge without human review.
+    #[test]
+    fn frontmatter_that_sets_a_docs_weight_is_part_of_its_text_hash() {
+        use crate::parser::parse_document_str;
+
+        let hash = |frontmatter: &str| {
+            let raw = format!("---\nid: inv/a\n{frontmatter}---\n# A\n\nKeys are unique.\n");
+            doc_text_hash(&parse_document_str(Path::new("docs/a.md"), &raw).unwrap())
+        };
+        let base = hash("kind: invariant\n");
+        assert_eq!(base, hash("kind: invariant\nstatus: active\n"));
+        assert_ne!(base, hash("kind: contract\n"), "kind");
+        assert_ne!(base, hash("kind: invariant\nstatus: draft\n"), "status");
+        assert_ne!(
+            hash("kind: spec\nauthority: binding\n"),
+            hash("kind: spec\nauthority: advisory\n"),
+            "authority"
+        );
+    }
+
+    /// When a re-ack moves an anchor to a different symbol, the doc now
+    /// guards other code than before. The diff must name the old symbol so
+    /// the PR report can say "moved from", or a reviewer would read the move
+    /// as an ordinary edit to the same function.
+    #[test]
+    fn diff_records_the_old_symbol_when_a_reack_moves_an_anchor() {
+        let old = lock(
+            &[],
+            &[
+                bind("inv/a", "sym:charge", "s", "b1"),
+                bind("inv/a", "sym:refund", "s", "b1"),
+            ],
+        );
+        let moved = BindRecord {
+            symbol: "payments::charge".into(),
+            ..bind("inv/a", "sym:charge", "s", "b2")
+        };
+        let new = lock(&[], &[moved, bind("inv/a", "sym:refund", "s", "b2")]);
+        let diff = diff_locks(&old, &new);
+        let from: Vec<(&str, Option<&str>)> = diff
+            .reacked
+            .iter()
+            .map(|r| (r.anchor.as_str(), r.retargeted_from.as_deref()))
+            .collect();
+        assert_eq!(
+            from,
+            vec![
+                ("sym:charge", Some("billing::charge")),
+                ("sym:refund", None)
+            ]
+        );
+    }
+
     #[test]
     fn scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted() {
         use crate::config::PlyConfig;
@@ -781,6 +855,75 @@ mod tests {
         assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
         assert_eq!(report.diagnostics[0].code, "W_BODY_DRIFT");
         assert_eq!(report.diagnostics[0].doc.as_deref(), Some("inv/b"));
+    }
+
+    /// When an author drops a file anchor and runs `ply ack <doc>`, the old
+    /// file record must go with it. If it stayed, `ply check` would keep
+    /// reporting a stale lock entry that the scoped ack exists to clear.
+    #[test]
+    fn scoped_ack_drops_the_docs_old_file_records() {
+        use crate::config::PlyConfig;
+        use crate::parser::parse_document_str;
+        use crate::verify::verify;
+
+        let kg = KnowledgeGraph::from_documents(vec![parse_document_str(
+            Path::new("docs/specs/a.md"),
+            "---\nid: spec/a\nkind: spec\n---\n# A\n\nNo anchors any more.\n",
+        )
+        .unwrap()])
+        .unwrap();
+        let syms = SymbolIndex::from_sources(&[("src/lib.rs", "pub fn a() {}")]).unwrap();
+        let previous = LockState::Loaded(with_file(lock(&[], &[]), "spec/a", "gone.sql", "c"));
+
+        let next = build_scoped_lock(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &previous,
+            &["spec/a".to_string()],
+        )
+        .unwrap();
+        assert!(next.files.is_empty(), "{:?}", next.files);
+        let report = verify(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &LockState::Loaded(next),
+            &PlyConfig::default(),
+        );
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+
+    /// `ply check` skips the anchors of a superseded or deprecated doc, so
+    /// the lock must not record them. A record that nothing checks would be
+    /// reported as stale right after `ply ack`, and no ack could clear it.
+    #[test]
+    fn ack_records_no_anchors_for_retired_docs() {
+        use crate::config::PlyConfig;
+        use crate::parser::parse_document_str;
+        use crate::verify::verify;
+
+        let retired =
+            "---\nid: inv/old\nkind: invariant\nstatus: superseded\n---\n# Old\n\n[[sym:alpha]]\n";
+        let kg = KnowledgeGraph::from_documents(vec![parse_document_str(
+            Path::new("docs/invariants/old.md"),
+            retired,
+        )
+        .unwrap()])
+        .unwrap();
+        let syms = SymbolIndex::from_sources(&[("src/lib.rs", "pub fn alpha() {}")]).unwrap();
+
+        let acked = build_lock(Path::new("/nonexistent"), &kg, &syms);
+        assert!(acked.binds.is_empty(), "{:?}", acked.binds);
+        assert!(acked.docs.contains_key("inv/old"));
+        let report = verify(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &LockState::Loaded(acked),
+            &PlyConfig::default(),
+        );
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     }
 
     #[test]

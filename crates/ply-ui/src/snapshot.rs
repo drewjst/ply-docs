@@ -5,7 +5,7 @@
 //! it holds no rule about drift or status.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Component, Path};
 
 use anyhow::Result;
 use ply_ast::{Resolution, SymbolIndex, SymbolRecord};
@@ -863,8 +863,9 @@ fn drift_diff(
             let Resolution::Unique(symbol) = resolve_anchor(inputs.syms, anchor) else {
                 return no_diff("the anchor does not resolve to one symbol".to_string());
             };
-            let rel = symbol.file.to_string_lossy().replace('\\', "/");
-            let Ok(src) = std::fs::read_to_string(inputs.root.join(&symbol.file)) else {
+            let rel = git_path(&symbol.file);
+            let Some(Ok(src)) = read_inside(inputs.root, &symbol.file).map(String::from_utf8)
+            else {
                 return no_diff(format!("`{rel}` could not be read"));
             };
             (
@@ -878,9 +879,10 @@ fn drift_diff(
             let Some(record) = lock.files.get(&record_key) else {
                 return no_diff("the anchor has no lock record".to_string());
             };
-            let rel = anchor.target.replace('\\', "/");
-            let rel = rel.trim_start_matches("./").to_string();
-            let Ok(bytes) = std::fs::read(inputs.root.join(&rel)) else {
+            // The same file that `ply check` hashed for this anchor: a `\`
+            // separates folders only where the platform says so.
+            let rel = git_path(Path::new(&anchor.target));
+            let Some(bytes) = read_inside(inputs.root, Path::new(&anchor.target)) else {
                 return no_diff(format!("`{rel}` could not be read"));
             };
             let Ok(text) = String::from_utf8(bytes) else {
@@ -913,4 +915,36 @@ fn drift_diff(
         )),
         AckSearch::NoHistory(reason) => no_diff(format!("no git history: {reason}")),
     }
+}
+
+/// Reads `rel` under `root` only if it resolves inside `root`, by the rule
+/// that `ply check` applies to a `[[file:...]]` anchor ([`file_target`]). The
+/// diff is published by `ply build`, so it must never show a file that a
+/// link or a `..` leads to outside the repository.
+fn read_inside(root: &Path, rel: &Path) -> Option<Vec<u8>> {
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    let canonical_root = root.canonicalize().ok()?;
+    let path = root.join(rel).canonicalize().ok()?;
+    if !path.starts_with(&canonical_root) {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// `rel` with `/` between its components, as git names paths.
+fn git_path(rel: &Path) -> String {
+    rel.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }

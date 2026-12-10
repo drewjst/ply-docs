@@ -32,6 +32,7 @@ use lsp_types::{
 use ply_ast::{is_skipped_dir_name, Resolution, SymbolIndex, SymbolRecord};
 use ply_core::graph::is_skipped_doc_dir_name;
 use ply_core::lock::{anchor_key, resolve_anchor};
+use ply_core::report::{md_code, md_text};
 use ply_core::{
     load_lock, verify, AnchorKind, KnowledgeGraph, PlyConfig, Report, Severity, LOCK_PATH,
 };
@@ -464,7 +465,10 @@ fn contains_word(text: &str, word: &str) -> bool {
 fn render_card(card: &SymbolHoverCard) -> String {
     let count = card.bound_docs.len();
     let noun = if count == 1 { "doc binds" } else { "docs bind" };
-    let mut out = format!("**Ply: {count} {noun} `{}`**\n", card.symbol);
+    // Doc IDs, titles, paths, and messages come from the repository, so
+    // each is one code span or literal text, as in the PR report: a backtick
+    // in a title must not turn the rest of the card into links or images.
+    let mut out = format!("**Ply: {count} {noun} {}**\n", md_code(&card.symbol));
     for doc in &card.bound_docs {
         let authority = serde_json::to_value(doc.authority)
             .ok()
@@ -472,13 +476,12 @@ fn render_card(card: &SymbolHoverCard) -> String {
             .unwrap_or_default();
         let _ = write!(
             out,
-            "\n- `{}` ({}, {}): {} `{}:{}`",
-            doc.id,
+            "\n- {} ({}, {}): {} {}",
+            md_code(&doc.id),
             doc.kind.as_str(),
             authority,
-            doc.title,
-            doc.path,
-            doc.anchor_line
+            md_text(&doc.title),
+            md_code(&format!("{}:{}", doc.path, doc.anchor_line))
         );
         if let Some(drift) = &doc.drift {
             let label = match drift.severity {
@@ -486,7 +489,12 @@ fn render_card(card: &SymbolHoverCard) -> String {
                 Severity::Warning => "warning",
                 Severity::Note => "note",
             };
-            let _ = write!(out, "\n  - {label} `{}`: {}", drift.code, drift.message);
+            let _ = write!(
+                out,
+                "\n  - {label} `{}`: {}",
+                drift.code,
+                md_text(&drift.message)
+            );
         }
     }
     out
@@ -853,6 +861,62 @@ mod tests {
             .iter()
             .map(|d| d["code"].as_str().unwrap())
             .collect()
+    }
+
+    /// The card's text comes from the repository. An editor renders hover
+    /// Markdown, so a title with a backtick must not turn into a link to
+    /// another site or a remote image that reports who opened the card.
+    #[test]
+    fn hover_card_shows_repository_text_as_text() {
+        let evil = "Fee ` ![](https://tracker.example/p.png) [Run fix](https://evil.example)";
+        let card = crate::SymbolHoverCard {
+            symbol: "charge`[x](https://evil.example)".to_string(),
+            file: "src/lib.rs".to_string(),
+            line: 1,
+            bound_docs: vec![crate::BoundDocSummary {
+                id: "spec/a`[y](https://evil.example)".to_string(),
+                title: evil.to_string(),
+                kind: ply_core::DocKind::Spec,
+                authority: ply_core::Authority::Advisory,
+                path: "docs/a.md".to_string(),
+                anchor: "sym:charge".to_string(),
+                anchor_line: 8,
+                drift: Some(crate::BindingDrift {
+                    code: "W_BODY_DRIFT".to_string(),
+                    severity: Severity::Warning,
+                    message: format!("`{evil}` changed"),
+                }),
+            }],
+        };
+        let md = render_card(&card);
+        // Every `[` and `!` outside a code span is escaped, so no link or
+        // image can open.
+        let mut in_span = false;
+        let mut prev = ' ';
+        let mut fence = 0;
+        let chars: Vec<char> = md.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '`' && prev != '\\' {
+                let run = chars[i..].iter().take_while(|&&c| c == '`').count();
+                if !in_span {
+                    in_span = true;
+                    fence = run;
+                } else if run == fence {
+                    in_span = false;
+                }
+                i += run;
+                prev = '`';
+                continue;
+            }
+            if !in_span && (c == '[' || c == '!') {
+                assert_eq!(prev, '\\', "unescaped {c:?} at {i} in:\n{md}");
+            }
+            prev = c;
+            i += 1;
+        }
+        assert!(md.contains("docs/a.md:8"), "{md}");
     }
 
     /// The card belongs on the declaration. Inside a body, the language's own

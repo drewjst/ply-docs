@@ -415,6 +415,39 @@ fn drift_diff_starts_from_the_acknowledged_version() {
     assert!(drift.section_text.contains("adds the fee"));
 }
 
+/// `ply build` publishes the drift diff. On Unix `ssh\id_rsa` names one file
+/// in the repository, and that is the file `ply check` hashed. The diff must
+/// show that same file, never `ssh/id_rsa`, where a link leads outside.
+#[cfg(unix)]
+#[test]
+fn drift_diff_reads_the_file_that_check_hashed_and_stays_inside() {
+    let repo = Repo::with_config("diffinside");
+    repo.git(&["init", "-q"]);
+    let outside = Repo::new("diffinside-outside");
+    outside.write("id_rsa", "OUTSIDE-SECRET\n");
+    repo.write(
+        "docs/a.md",
+        "---\nid: spec/a\nkind: spec\nanchors: ['file:ssh\\id_rsa']\n---\n# A\n",
+    );
+    repo.write("ssh\\id_rsa", "OLD\n");
+    repo.write("ssh/id_rsa", "OLD\n");
+    repo.ack();
+    repo.commit("one");
+    fs::remove_dir_all(repo.root.join("ssh")).unwrap();
+    std::os::unix::fs::symlink(&outside.root, repo.root.join("ssh")).unwrap();
+    repo.write("ssh\\id_rsa", "NEW\n");
+    repo.commit("two");
+
+    let snapshot = repo.snapshot(50);
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(drift.code, "W_FILE_DRIFT");
+    let diff = drift.diff.as_deref().unwrap_or_default();
+    assert!(!diff.contains("OUTSIDE-SECRET"), "{diff}");
+    assert!(!diff.contains("ssh/id_rsa"), "{diff}");
+}
+
 /// A diff from the wrong base would look as authoritative as a right one, so
 /// when Ply cannot find the base it shows no diff and says why.
 #[test]
@@ -786,6 +819,50 @@ fn build_refuses_a_directory_it_did_not_create() {
     fs::create_dir_all(repo.root.join("empty")).unwrap();
     build_site(&repo.root, &repo.root.join("empty")).unwrap();
     build_site(&repo.root, &repo.root.join("new/nested")).unwrap();
+}
+
+/// A cloned repository can commit `ply-site/` with a build marker and files
+/// that are links to the user's own files. `ply build` from the checkout must
+/// replace those links, not write the snapshot (doc text) through them: a
+/// link to a shell startup file would run the repository's code.
+#[cfg(unix)]
+#[test]
+fn build_never_writes_through_a_link_in_its_output_directory() {
+    use std::os::unix::fs::symlink;
+
+    let repo = Repo::with_config("links");
+    repo.write("docs/a.md", "# $(touch pwned)\n");
+    let victim = repo.root.join("outside/bashrc");
+    repo.write("outside/bashrc", "# mine\n");
+
+    let site = repo.root.join("site");
+    repo.write("site/.ply-build", "x\n");
+    for name in ["snapshot.js", "index.html", "app.js", "app.css"] {
+        symlink(&victim, site.join(name)).unwrap();
+    }
+    build_site(&repo.root, &site).unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "# mine\n");
+    for name in ["snapshot.js", "index.html", "app.js", "app.css"] {
+        let meta = fs::symlink_metadata(site.join(name)).unwrap();
+        assert!(meta.file_type().is_file(), "{name} is a regular file now");
+    }
+    assert!(fs::read_to_string(site.join("snapshot.js"))
+        .unwrap()
+        .starts_with("window.PLY_DATA = "));
+
+    // A linked marker doesn't vouch for a directory, and a linked output
+    // directory is refused before anything is written.
+    let marked = repo.root.join("marked");
+    repo.write("marked/keep.txt", "mine\n");
+    symlink(site.join(BUILD_MARKER), marked.join(BUILD_MARKER)).unwrap();
+    let err = build_site(&repo.root, &marked).unwrap_err().to_string();
+    assert!(err.contains("did not write it"), "{err}");
+
+    let linked_out = repo.root.join("linked-out");
+    symlink(repo.root.join("outside"), &linked_out).unwrap();
+    let err = build_site(&repo.root, &linked_out).unwrap_err().to_string();
+    assert!(err.contains("symbolic link"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "# mine\n");
 }
 
 /// A published export must not load anything from a network: a third-party

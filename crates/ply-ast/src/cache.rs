@@ -6,7 +6,10 @@
 //! everything an adapter reads. An entry is used only when all three match,
 //! so the cache can make an index faster, never different.
 //!
-//! The cache lives outside the repository, so it can't be committed, and it
+//! The cache lives outside the repository, so it can't be committed: a
+//! relative `PLY_CACHE_DIR`, or a directory inside the repository being
+//! indexed, turns the cache off, because a pull request controls every file
+//! there and could plant a cache that hides drift. It
 //! is written by one binary for that binary: a cache written by another
 //! build of Ply is ignored and replaced. A cache that can't be read, parsed,
 //! or checked is ignored too. No cache error ever fails an index.
@@ -53,7 +56,8 @@ impl CacheConfig {
     /// there is no cache directory or the running executable can't be
     /// identified.
     ///
-    /// The directory is `PLY_CACHE_DIR` when it's set, and otherwise the
+    /// The directory is `PLY_CACHE_DIR` when it's set to an absolute path
+    /// (a relative one turns the cache off), and otherwise the
     /// platform's cache directory: `~/Library/Caches/ply` on macOS,
     /// `$XDG_CACHE_HOME/ply` or `~/.cache/ply` on other Unix systems, and
     /// `%LOCALAPPDATA%\ply\cache` on Windows.
@@ -70,7 +74,9 @@ impl CacheConfig {
             return None;
         }
         let dir = match set("PLY_CACHE_DIR") {
-            Some(dir) => PathBuf::from(dir),
+            // Relative to the working directory, which is usually the
+            // checkout under review.
+            Some(dir) => Some(PathBuf::from(dir)).filter(|dir| dir.is_absolute())?,
             None => platform_cache_dir(set)?,
         };
         let (program, fingerprint) = binary()?;
@@ -79,6 +85,27 @@ impl CacheConfig {
             program,
             fingerprint,
         })
+    }
+}
+
+/// Whether `dir`, which may not exist yet, is or would be inside
+/// `canonical_root`. Its nearest existing ancestor is resolved, so a link on
+/// the way is followed.
+fn resolves_inside(dir: &Path, canonical_root: &Path) -> bool {
+    let mut existing = dir;
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(resolved) = fs::canonicalize(existing) {
+            let full: PathBuf = rest.iter().rev().fold(resolved, |p, c| p.join(c));
+            return full.starts_with(canonical_root);
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => return dir.starts_with(canonical_root),
+        }
     }
 }
 
@@ -240,11 +267,15 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    /// Loads the cache of the repository at `repo_root`. Returns `None` only
-    /// when the repository's cache file can't be named, because its root
-    /// can't be resolved. A missing or unusable cache loads as empty.
+    /// Loads the cache of the repository at `repo_root`. Returns `None`, and
+    /// the run uses no cache, when the repository's cache file can't be
+    /// named because its root can't be resolved, or when the cache directory
+    /// is inside the repository. A missing or unusable cache loads as empty.
     pub(crate) fn load(config: &CacheConfig, repo_root: &Path) -> Option<Self> {
         let root = fs::canonicalize(repo_root).ok()?;
+        if resolves_inside(&config.dir, &root) {
+            return None;
+        }
         let mut key = root.into_os_string().into_encoded_bytes();
         key.push(0);
         key.extend_from_slice(config.program.as_bytes());
@@ -319,6 +350,14 @@ fn parse(bytes: &[u8], fingerprint: &str) -> Option<Vec<Entry>> {
 /// Writes the cache to a temporary file and renames it over `file`, so that
 /// concurrent runs each leave a complete cache.
 fn write(file: &Path, fingerprint: &str, entries: &[Entry]) -> std::io::Result<()> {
+    write_via(&temp_path(file), file, fingerprint, entries)
+}
+
+/// Writes the cache to `tmp`, a path that must not exist yet, and renames it
+/// to `file`. Someone who can write to a shared cache directory could put a
+/// link at the predictable `tmp`; a new file is created instead of following
+/// it, so the write never lands in the file the link points to.
+fn write_via(tmp: &Path, file: &Path, fingerprint: &str, entries: &[Entry]) -> std::io::Result<()> {
     let dir = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let body = serde_json::to_vec(entries)?;
@@ -327,16 +366,20 @@ fn write(file: &Path, fingerprint: &str, entries: &[Entry]) -> std::io::Result<(
         fingerprint: fingerprint.to_string(),
         checksum: content_hash(&body),
     })?;
-    let tmp = temp_path(file);
-    let written = fs::File::create(&tmp).and_then(|mut out| {
-        out.write_all(&header)?;
-        out.write_all(b"\n")?;
-        out.write_all(&body)?;
-        out.sync_all()
-    });
-    let renamed = written.and_then(|()| fs::rename(&tmp, file));
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .and_then(|mut out| {
+            out.write_all(&header)?;
+            out.write_all(b"\n")?;
+            out.write_all(&body)?;
+            out.sync_all()
+        });
+    let renamed = written.and_then(|()| fs::rename(tmp, file));
     if renamed.is_err() {
-        let _ = fs::remove_file(&tmp);
+        // Removes a planted link itself, never the file it points to.
+        let _ = fs::remove_file(tmp);
     }
     renamed
 }
@@ -413,6 +456,32 @@ mod tests {
         Some(("ply".to_string(), "test".to_string()))
     }
 
+    /// A cache directory that someone else can write to is a place where
+    /// they can plant a link at the next temporary file's name. Writing the
+    /// cache through that link would overwrite whatever it points to, such
+    /// as a shell startup file.
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_write_never_follows_a_link_at_its_temporary_path() {
+        let dir = std::env::temp_dir().join(format!("ply-cache-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, "mine\n").unwrap();
+        let file = dir.join("0123456789abcdef.json");
+        let tmp = dir.join("0123456789abcdef.json.tmp-1-0");
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+
+        assert!(write_via(&tmp, &file, "fp", &[]).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n");
+        assert!(!file.exists());
+        assert!(
+            fs::symlink_metadata(&tmp).is_err(),
+            "the planted link is removed"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `PLY_NO_CACHE` turns the cache off, for benchmarks and for ruling out
     /// a cache bug, and `PLY_CACHE_DIR` moves it, for a CI job that keeps it.
     #[test]
@@ -441,6 +510,11 @@ mod tests {
         assert_eq!(home, Some(expected));
         // Without a home or a cache directory, there is no cache.
         assert_eq!(config(&[]), None);
+        // A relative directory is read from the working directory, which is
+        // usually the checkout under review, so a pull request could commit
+        // a cache there that hides drift. It turns the cache off.
+        assert_eq!(config(&[("PLY_CACHE_DIR", ".ply-cache")]), None);
+        assert_eq!(config(&[("PLY_CACHE_DIR", "target/c")]), None);
         // Without an identity for the binary, a cache can't be trusted.
         assert_eq!(
             CacheConfig::from_lookup(lookup(&[("PLY_CACHE_DIR", "/c")]), || None),

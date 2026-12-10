@@ -39,7 +39,8 @@ pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
 /// field, and a field that neither sets takes the default: the kind from the
 /// folder names, and the status `active`.
 pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> Result<Document> {
-    let (frontmatter, body, body_line_offset) = split_frontmatter(raw)?;
+    let (frontmatter, body, body_line_offset) = split_frontmatter(raw)
+        .with_context(|| format!("could not read the frontmatter of {}", rel_path.display()))?;
     let rule = rules.matching(rel_path);
 
     let fallback_id = rel_path
@@ -139,7 +140,10 @@ fn split_frontmatter(raw: &str) -> Result<(DocFrontmatter, &str, usize)> {
             let fm = if yaml_str.trim().is_empty() {
                 DocFrontmatter::default()
             } else {
-                serde_yaml::from_str(yaml_str).context("invalid YAML frontmatter")?
+                // The opening `---` is line 1 of the file. A newline before
+                // the YAML makes the line in an error match the file's.
+                serde_yaml::from_str(&format!("\n{yaml_str}"))
+                    .context("invalid YAML frontmatter")?
             };
             return Ok((fm, body, offset));
         }
@@ -409,6 +413,20 @@ callers(sym:BillingService::charge, depth=2)
 
     /// Guarantee 2 of `inv/zero-ceremony`: plain Markdown with no frontmatter
     /// and no anchors is a valid doc.
+    /// A repository has many docs, and a YAML mistake stops every command.
+    /// The error said only "at line 2", counted from the first line of
+    /// YAML, so the author had to find the file and then the line.
+    #[test]
+    fn a_frontmatter_error_names_the_file_and_its_line() {
+        let raw = "---\nid: a\nkind: [spec\n---\n# A\n";
+        let err = format!(
+            "{:#}",
+            parse_document_str(Path::new("docs/a.md"), raw).unwrap_err()
+        );
+        assert!(err.contains("docs/a.md"), "{err}");
+        assert!(err.contains("line 3 column"), "{err}");
+    }
+
     #[test]
     fn plain_markdown_without_frontmatter_parses() {
         let doc =
