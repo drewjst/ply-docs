@@ -1060,6 +1060,89 @@ mod tests {
         );
     }
 
+    /// A reviewer reads the unacknowledged list from the top. A binding doc
+    /// that drifted must come before advisory noise, and within each group an
+    /// error must come before a warning, or the finding that blocks the merge
+    /// sits below the ones that don't.
+    #[test]
+    fn unacknowledged_findings_list_binding_docs_first_then_errors() {
+        let diag = |doc: &str, severity, path: &str| Diagnostic {
+            severity,
+            code: "E_BROKEN_ANCHOR",
+            message: "m".into(),
+            path: path.into(),
+            line: 1,
+            help: None,
+            doc: Some(doc.into()),
+            anchor: None,
+        };
+        let verify_report = Report {
+            diagnostics: vec![
+                diag("spec/s", Severity::Error, "docs/a.md"),
+                diag("inv/b", Severity::Warning, "docs/b.md"),
+                diag("inv/b", Severity::Error, "docs/c.md"),
+            ],
+            ..Report::default()
+        };
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let base_bindings: BTreeSet<String> = ["inv/b".to_string()].into_iter().collect();
+        let report = build_pr_report(
+            "main",
+            &kg,
+            &verify_report,
+            LockDiff::default(),
+            &base_bindings,
+            Vec::new(),
+        );
+        let order: Vec<(&str, Severity)> = report
+            .unacknowledged
+            .iter()
+            .map(|i| (i.path.as_str(), i.severity))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("docs/c.md", Severity::Error),
+                ("docs/b.md", Severity::Warning),
+                ("docs/a.md", Severity::Error),
+            ]
+        );
+    }
+
+    /// Re-acknowledging a changed file is acknowledged drift, like
+    /// re-acknowledging a changed symbol. If the header left it out, a change
+    /// that accepted drift in a schema file would claim it accepted none.
+    #[test]
+    fn acknowledged_file_drift_counts_as_drift_in_the_header() {
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let lock_diff = LockDiff {
+            reacked: vec![Reack {
+                doc: "spec/a".into(),
+                anchor: "sym:charge".into(),
+                signature_changed: false,
+                body_changed: true,
+                retargeted_from: None,
+            }],
+            files_reacked: vec![("spec/a".into(), "file:schema.sql".into())],
+            ..LockDiff::default()
+        };
+        let report = build_pr_report(
+            "main",
+            &kg,
+            &Report::default(),
+            lock_diff,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        assert_eq!(report.counts.drift_acknowledged, 2);
+        let md = render_pr_markdown(&report, &kg);
+        let header = md.lines().next().unwrap();
+        assert!(
+            header.contains("**2 acknowledgments** (2 drift)"),
+            "{header}"
+        );
+    }
+
     #[test]
     fn unified_diff_paths_emits_distinct_old_and_new_headers() {
         let diff = unified_diff_paths("src/old.rs", "src/new.rs", 1, "a\n", 1, "b\n").unwrap();
