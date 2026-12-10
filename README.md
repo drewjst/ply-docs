@@ -77,7 +77,7 @@ cargo run -p ply-docs -- manifest
 
 ## Add the PR report to your repository
 
-The PR report action runs `ply diff` on each pull request, writes the report to the job summary, and creates or updates one comment on the pull request. Drift doesn't fail the job. To fail the build on drift, run `ply check --strict` in CI.
+The PR report action runs `ply diff` on each pull request, writes the full rule-vs-code-diff breakdown to the job summary, and creates or updates one high-level triage comment on the pull request. By default, drift doesn't fail the job (`fail-on: none`). Set `fail-on: binding` (or `errors` / `strict`), or run `ply check --strict` in CI, to gate merges.
 
 The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. On a repository without anchors, the report says that nothing was touched.
 
@@ -118,14 +118,17 @@ The action accepts the following inputs:
 | :--- | :--- | :--- |
 | `base` | `origin/<base branch>` | Git ref to compare against. Set it for events other than `pull_request`. |
 | `working-directory` | `.` | Directory to run `ply` in. Ply looks for `ply.toml` from there up to the repository root. |
-| `comment` | `true` | Set to `false` to skip the comment. The report always goes to the job summary. |
+| `comment` | `true` | Set to `false` to skip the comment. The full report always goes to the job summary. |
+| `link-files` | `true` | Set to `false` to omit clickable GitHub file and line links in the report. |
+| `quiet-when-clean` | `false` | Set to `true` to skip creating a new comment when nothing documented was touched (still updates an existing Ply comment to all clear). |
+| `fail-on` | `none` | Fail the check when unacknowledged findings meet this threshold: `none`, `errors` (broken links and signature changes), `binding` (errors plus binding rule drift or edits), or `strict` (any error or warning). |
 | `install` | `auto` | `auto` downloads the release binary when the action is pinned to a release tag and builds from source otherwise. `release` only downloads. `source` only builds. |
 | `github-token` | `github.token` | Token that writes the comment. It needs the `pull-requests: write` permission. |
 | `comment-author` | `github-actions[bot]` | Login that posts the comment. Change it only when `github-token` isn't the default token. |
 
 For a pull request from a fork, GitHub gives the workflow a read-only token, so the report goes to the job summary only. The action doesn't use `pull_request_target`.
 
-The action's `report-path` output is the path to the Markdown report.
+The action sets two outputs: `report-path` (the PR comment Markdown) and `summary-path` (the full Job Summary Markdown with rule-vs-code diffs).
 
 ---
 

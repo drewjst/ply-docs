@@ -16,7 +16,8 @@ pub use lock::{
 pub use model::{Anchor, AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 pub use parser::{parse_document, parse_document_str, sha256_short};
 pub use report::{
-    build_pr_report, extract_doc_section, render_pr_markdown, unified_diff, unified_diff_paths,
-    DriftEvidence, DriftStatus, PrReport, PrReportCounts, UnacknowledgedItem,
+    build_pr_report, extract_anchor_claim, extract_doc_section, render_job_summary_markdown,
+    render_pr_markdown, render_pr_markdown_with, unified_diff, unified_diff_paths, DriftEvidence,
+    DriftStatus, FailOn, PrReport, PrReportCounts, RenderOptions, UnacknowledgedItem,
 };
 pub use verify::{verify, Diagnostic, Report, Severity};

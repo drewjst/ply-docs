@@ -18,17 +18,70 @@ const DEFAULT_AUTHOR = 'github-actions[bot]';
 const MAX_BODY = 60000;
 const TRUNCATED = '\n\n_The report is longer than a comment can hold. The full report is in the job summary of this run._';
 
-// Cuts `report` at the last line break that keeps the body under MAX_BODY,
-// so no list item or code span is cut in half.
+// Cuts `report` at a line boundary that keeps the body under MAX_BODY, closing
+// any open fenced code block or `<details>` tags before appending `TRUNCATED`
+// so the Job Summary pointer is never swallowed inside a collapsed block.
 function fit(report) {
-  const room = MAX_BODY - MARKER.length - 1 - TRUNCATED.length;
-  if (report.length <= MAX_BODY - MARKER.length - 1) return report;
-  const cut = report.lastIndexOf('\n', room);
-  return report.slice(0, cut > 0 ? cut : room) + TRUNCATED;
+  const limit = MAX_BODY - MARKER.length - 1;
+  if (report.length <= limit) return report;
+
+  const lines = report.split('\n');
+  const kept = [];
+  let keptLen = 0;
+  let openFenceLen = null;
+  let openDetails = 0;
+
+  const closingSuffix = (fenceLen, detailsDepth) => {
+    let suffix = '';
+    if (fenceLen !== null) suffix += `\n${'`'.repeat(fenceLen)}`;
+    if (detailsDepth > 0) suffix += '\n</details>'.repeat(detailsDepth);
+    return suffix + TRUNCATED;
+  };
+
+  for (const line of lines) {
+    let nextFence = openFenceLen;
+    let nextDetails = openDetails;
+    const trimmed = line.trim();
+    const fenceMatch = trimmed.match(/^(`{3,})/);
+    if (fenceMatch) {
+      const len = fenceMatch[1].length;
+      if (nextFence === null) {
+        nextFence = len;
+      } else if (len >= nextFence && trimmed.slice(len).trim() === '') {
+        nextFence = null;
+      }
+    } else if (nextFence === null) {
+      if (trimmed === '<details>' || trimmed === '<details open>') {
+        nextDetails += 1;
+      } else if (trimmed === '</details>' && nextDetails > 0) {
+        nextDetails -= 1;
+      }
+    }
+
+    const addLen = (kept.length > 0 ? 1 : 0) + line.length;
+    const needed = keptLen + addLen + closingSuffix(nextFence, nextDetails).length;
+    if (needed > limit) break;
+
+    kept.push(line);
+    keptLen += addLen;
+    openFenceLen = nextFence;
+    openDetails = nextDetails;
+  }
+
+  if (kept.length === 0) {
+    const room = Math.max(0, limit - TRUNCATED.length);
+    return report.slice(0, room) + TRUNCATED;
+  }
+  return kept.join('\n') + closingSuffix(openFenceLen, openDetails);
 }
 
 module.exports = async function postComment({ github, context, core }, options) {
-  const { reportPath, author = DEFAULT_AUTHOR } = options;
+  const {
+    reportPath,
+    author = DEFAULT_AUTHOR,
+    quietWhenClean = false,
+    isClean = false,
+  } = options;
   const report = fs.readFileSync(reportPath, 'utf8').trim();
   const body = `${MARKER}\n${fit(report)}`;
   const pr = context.payload.pull_request;
@@ -63,6 +116,10 @@ module.exports = async function postComment({ github, context, core }, options) 
         body,
       });
       return 'updated';
+    }
+    if (quietWhenClean && isClean) {
+      core.info('Report is clean and quiet-when-clean is enabled: skipping new comment.');
+      return 'skipped';
     }
     await github.rest.issues.createComment({
       owner: context.repo.owner,
