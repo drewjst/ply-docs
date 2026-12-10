@@ -5,7 +5,7 @@
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:SymbolIndex::resolve","symbol":"ply_ast::SymbolIndex::resolve","sig":"a6e23fba205784e9","body":"87ec9c46544fc993"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"ef132632d9a20b25"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"0b8e14202d2173ce"}
-{"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:doc_text_hash","symbol":"ply_core::lock::doc_text_hash","sig":"e4e55d7f0ce07ac9","body":"9ba707f0362bab83"}
+{"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:doc_text_hash","symbol":"ply_core::lock::doc_text_hash","sig":"e4e55d7f0ce07ac9","body":"bfe63158cab8e9c3"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:parse_document","symbol":"ply_core::parser::parse_document","sig":"6ba423039695d8ed","body":"5a33426ede62ed95"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"64d663b30d4bf723"}
 {"bind":"adr/003-drift-severity-by-authority","anchor":"sym:DriftConfig","symbol":"ply_core::config::DriftConfig","sig":"55e097a328693cd8","body":"e5804a6a1d849792"}

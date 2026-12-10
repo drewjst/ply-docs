@@ -854,6 +854,25 @@ mod tests {
         assert!(!report.passes(true));
     }
 
+    /// `compile_context` also drops every doc that a doc `supersedes`. A
+    /// binding doc that gains `supersedes:` silently takes another doc out of
+    /// every agent's context, so it must be reported like any other change to
+    /// what the binding doc claims.
+    #[test]
+    fn a_binding_doc_that_starts_superseding_another_is_an_intent_change() {
+        let spec = "---\nid: spec/x\nkind: spec\n---\n# X\n";
+        let retiring =
+            INVARIANT.replace("kind: invariant", "kind: invariant\nsupersedes: [spec/x]");
+        let before: &[(&str, &str)] = &[DOCS[0], ("docs/specs/x.md", spec)];
+        let after: &[(&str, &str)] = &[
+            ("docs/invariants/idempotent.md", &retiring),
+            ("docs/specs/x.md", spec),
+        ];
+        let report = run(after, CODE, &acked(before, CODE));
+        assert!(report.has("W_INTENT_CHANGED"), "{:?}", report.diagnostics);
+        assert!(!report.passes(true));
+    }
+
     #[test]
     fn code_and_binding_doc_changing_together_is_called_out() {
         let weakened = INVARIANT.replace("must persist", "may persist");

@@ -306,7 +306,8 @@ pub fn resolved_evidence(repo_root: &Path, doc: &Document, syms: &SymbolIndex) -
 }
 
 /// Hashes what a doc claims: its text, and the fields that decide how much
-/// weight the text carries (kind, status, authority, and `superseded_by`). Whitespace runs are collapsed, so rewrapping a
+/// weight the text carries (kind, status, authority, `superseded_by`, and
+/// `supersedes`). Whitespace runs are collapsed, so rewrapping a
 /// paragraph is not an intent change.
 pub fn doc_text_hash(doc: &Document) -> String {
     let mut hasher = Sha256::new();
@@ -319,6 +320,14 @@ pub fn doc_text_hash(doc: &Document) -> String {
     // every other doc as it was.
     if let Some(successor) = &doc.superseded_by {
         hasher.update(format!("|superseded_by:{successor}").as_bytes());
+    }
+    // `supersedes` removes the docs it names from every context bundle, so a
+    // binding doc that gains one changes what agents see. Same rule: hashed
+    // only when set, in sorted order.
+    if !doc.supersedes.is_empty() {
+        let mut retired: Vec<&str> = doc.supersedes.iter().map(String::as_str).collect();
+        retired.sort_unstable();
+        hasher.update(format!("|supersedes:{}", retired.join(",")).as_bytes());
     }
     hex::encode(hasher.finalize())[..16].to_string()
 }
