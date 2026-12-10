@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use petgraph::graph::{DiGraph, NodeIndex};
 use ply_ast::{is_within, path_matches, Resolution, SymbolIndex};
 
@@ -126,8 +126,11 @@ impl KnowledgeGraph {
                         || !e.file_type().is_dir()
                         || !DOC_SKIPPED_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
                 })
-                .filter_map(Result::ok)
             {
+                // A folder that can't be read would drop its docs, binding
+                // ones included, and every error they would report.
+                let entry =
+                    entry.context("could not read a doc folder, so its docs can't be checked")?;
                 let path = entry.path();
                 if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
                     // Links to directories are not followed, so only a linked
@@ -603,6 +606,40 @@ mod tests {
             "{err}"
         );
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A doc folder that can't be read must stop the run. Skipping it would
+    /// drop a binding contract and the broken anchor it reports, and
+    /// `ply check --strict` would pass.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_doc_folder_is_an_error() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo =
+            std::env::temp_dir().join(format!("ply-graph-unreadable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        let locked = repo.join("docs/contracts");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(
+            locked.join("x.md"),
+            "---\nid: contract/x\nkind: contract\n---\n# X\n",
+        )
+        .unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root can read any folder; the case only exists for other users.
+        let readable = fs::read_dir(&locked).is_ok();
+
+        let result = KnowledgeGraph::build_from_repo(&repo, &PlyConfig::default());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&repo).unwrap();
+        if readable {
+            return;
+        }
+        let err = format!("{:#}", result.err().unwrap());
+        assert!(err.contains("could not read a doc folder"), "{err}");
+        assert!(err.contains("contracts"), "{err}");
     }
 
     /// When a relevant doc does not fit, the agent is told that it exists.
