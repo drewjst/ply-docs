@@ -191,7 +191,8 @@ fn snapshot_board_orders_columns_by_lifecycle() {
             "active",
             "implemented",
             "verified",
-            "closed"
+            "closed",
+            "archived"
         ]
     );
     let placed: Vec<(&str, Vec<&str>)> = snapshot
@@ -208,6 +209,54 @@ fn snapshot_board_orders_columns_by_lifecycle() {
             ("accepted", vec!["spec/next"]),
             ("implemented", vec!["spec/done"]),
             ("closed", vec!["spec/old"]),
+        ]
+    );
+}
+
+/// An archived change shipped; a deprecated spec says not to follow it. One
+/// column for both would tell a reader to ignore work that landed.
+#[test]
+fn board_separates_archived_from_deprecated() {
+    let repo = Repo::with_config("board-archived");
+    repo.write("src/lib.rs", "pub fn charge() {}\n");
+    repo.write(
+        "docs/old.md",
+        &doc("spec/old", "spec", "deprecated", "Text."),
+    );
+    repo.write(
+        "docs/shipped.md",
+        &doc("spec/shipped", "spec", "archived", "Text."),
+    );
+    // With the OpenSpec preset, an archived change's delta spec has no
+    // frontmatter and lands in the archived column too.
+    repo.write(
+        "ply.toml",
+        "[project]\nname = \"fixture\"\ndocs = [\"docs\", \"openspec\"]\ncode = [\"src\"]\n",
+    );
+    repo.write(
+        "openspec/changes/archive/2025-01-01-add-x/specs/billing/spec.md",
+        "# Billing delta\n\n## ADDED Requirements\n",
+    );
+    let snapshot = repo.snapshot(50);
+
+    let placed: Vec<(&str, Vec<&str>)> = snapshot
+        .board
+        .columns
+        .iter()
+        .filter(|c| !c.cards.is_empty())
+        .map(|c| (c.key, c.cards.iter().map(|card| card.id.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ("closed", vec!["spec/old"]),
+            (
+                "archived",
+                vec![
+                    "openspec/changes/archive/2025-01-01-add-x/specs/billing/spec",
+                    "spec/shipped"
+                ]
+            ),
         ]
     );
 }

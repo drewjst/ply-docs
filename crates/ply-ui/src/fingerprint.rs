@@ -27,7 +27,7 @@ pub fn fingerprint(root: &Path) -> String {
     // An unreadable `ply.toml` still fingerprints: its own entry changes when
     // someone fixes it, and the defaults stand in for the roots until then.
     let cfg = PlyConfig::load_or_default(root).unwrap_or_default();
-    for doc_root in &cfg.project.docs {
+    for doc_root in &cfg.doc_roots(root) {
         walk(
             root,
             doc_root,

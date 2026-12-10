@@ -26,7 +26,7 @@ use walkdir::WalkDir;
 use crate::config::PlyConfig;
 use crate::lock::{anchor_key, resolve_anchor, resolved_evidence};
 use crate::model::{AnchorKind, Authority, DocKind, Document, Evidence};
-use crate::parser::parse_document;
+use crate::parser::parse_document_with;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GraphNode {
@@ -95,8 +95,9 @@ impl KnowledgeGraph {
     /// Walks configured documentation directories and compiles the in-memory knowledge graph.
     pub fn build_from_repo(repo_root: &Path, cfg: &PlyConfig) -> Result<Self> {
         let mut docs = Vec::new();
+        let rules = cfg.sources.doc_rules();
 
-        for doc_root in &cfg.project.docs {
+        for doc_root in &cfg.doc_roots(repo_root) {
             let abs_root = repo_root.join(doc_root);
             if !abs_root.exists() {
                 continue;
@@ -113,7 +114,7 @@ impl KnowledgeGraph {
             {
                 let path = entry.path();
                 if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
-                    docs.push(parse_document(repo_root, path)?);
+                    docs.push(parse_document_with(repo_root, path, &rules)?);
                 }
             }
         }

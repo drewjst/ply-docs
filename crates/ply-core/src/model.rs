@@ -75,11 +75,16 @@ pub enum DocStatus {
     Stale,
     Deprecated,
     Superseded,
+    /// Shipped and kept for history, such as an archived OpenSpec change.
+    Archived,
 }
 
 impl DocStatus {
     pub fn is_inactive(self) -> bool {
-        matches!(self, DocStatus::Superseded | DocStatus::Deprecated)
+        matches!(
+            self,
+            DocStatus::Superseded | DocStatus::Deprecated | DocStatus::Archived
+        )
     }
 }
 
@@ -154,6 +159,17 @@ pub struct Document {
     pub body_line_offset: usize,
     pub content_hash: String,
     pub approx_tokens: usize,
+    /// False when a `lock = false` path rule matched the doc and the doc is not
+    /// binding: its anchors are resolved, and no lock record is written for them.
+    #[serde(default = "locked_by_default")]
+    pub locked: bool,
+    /// The glob of the path rule that matched the doc, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+}
+
+fn locked_by_default() -> bool {
+    true
 }
 
 /// How strongly a doc's claims are tied to something Ply can check.

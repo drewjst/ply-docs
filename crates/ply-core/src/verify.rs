@@ -13,7 +13,7 @@ use crate::lock::{
     anchor_key, doc_text_hash, file_target, resolve_anchor, resolved_evidence, FileTarget, Lock,
     LockState, LOCK_PATH,
 };
-use crate::model::{AnchorKind, Evidence};
+use crate::model::{Anchor, AnchorKind, Evidence};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -182,10 +182,35 @@ pub fn verify(
         }
 
         if !doc.is_inactive() {
+            let mut unlocked_anchors = 0usize;
             for anchor in &doc.anchors {
                 let dedup_key = anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone());
                 if !seen.insert(dedup_key) {
                     continue;
+                }
+                // An unlocked doc's code and file anchors are resolved, never
+                // compared with the lock, and never errors: an in-flight
+                // change often names code that doesn't exist yet.
+                if !doc.locked {
+                    if let Some(resolved) = check_unlocked_anchor(repo_root, syms, anchor) {
+                        unlocked_anchors += 1;
+                        match resolved {
+                            Ok(()) => report.verified_anchors += 1,
+                            Err(message) => emit(
+                                &mut report,
+                                Some(Severity::Note),
+                                "N_UNRESOLVED_UNLOCKED_ANCHOR",
+                                anchor.line,
+                                anchor_key(anchor),
+                                message,
+                                Some(
+                                    "the doc is unlocked, so this does not fail the check; fix the anchor before the doc moves to a locked path"
+                                        .to_string(),
+                                ),
+                            ),
+                        }
+                        continue;
+                    }
                 }
                 match anchor.kind {
                     AnchorKind::Sym | AnchorKind::Test => {
@@ -487,6 +512,25 @@ pub fn verify(
                     }
                 }
             }
+            if unlocked_anchors > 0 {
+                emit(
+                    &mut report,
+                    Some(Severity::Note),
+                    "N_UNLOCKED_DOC",
+                    1,
+                    None,
+                    format!(
+                        "`{}` is unlocked by the path rule `{}`: its {unlocked_anchors} code and file {} checked to exist, and drift on them is not tracked",
+                        doc.id,
+                        doc.rule.as_deref().unwrap_or("(unknown)"),
+                        if unlocked_anchors == 1 { "anchor is" } else { "anchors are" },
+                    ),
+                    Some(
+                        "drift is tracked once the doc sits under a path with no `lock = false` rule, or its frontmatter makes it binding"
+                            .to_string(),
+                    ),
+                );
+            }
         }
 
         if !doc.is_binding() {
@@ -612,6 +656,42 @@ pub fn verify(
     push_index_notes(&mut report, syms);
 
     report
+}
+
+/// Resolves a `sym`, `test`, or `file` anchor of an unlocked doc: `Ok` when
+/// it names exactly one target, `Err` with the reason when it doesn't, and
+/// `None` for anchor kinds that the lock never records.
+fn check_unlocked_anchor(
+    repo_root: &Path,
+    syms: &SymbolIndex,
+    anchor: &Anchor,
+) -> Option<Result<(), String>> {
+    let target = &anchor.target;
+    match anchor.kind {
+        AnchorKind::Sym | AnchorKind::Test => {
+            let noun = if anchor.kind == AnchorKind::Test {
+                "test"
+            } else {
+                "symbol"
+            };
+            Some(match resolve_anchor(syms, anchor) {
+                Resolution::Unique(_) => Ok(()),
+                Resolution::Missing => Err(format!("{noun} `{target}` not found")),
+                Resolution::Ambiguous(candidates) => {
+                    Err(format!("`{target}` matches {} {noun}s", candidates.len()))
+                }
+            })
+        }
+        AnchorKind::File => Some(match file_target(repo_root, target) {
+            FileTarget::File(_) | FileTarget::Directory => Ok(()),
+            FileTarget::Outside => Err(format!("file `{target}` is outside the repository")),
+            FileTarget::Missing => Err(format!("file `{target}` does not exist")),
+            FileTarget::Unreadable(reason) => {
+                Err(format!("file `{target}` could not be read: {reason}"))
+            }
+        }),
+        _ => None,
+    }
 }
 
 fn push_index_notes(report: &mut Report, syms: &SymbolIndex) {
