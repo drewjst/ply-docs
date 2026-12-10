@@ -69,7 +69,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_content_hash","symbol":"ply_core::lock::file_content_hash","sig":"94c86f54bbd89774","body":"d2c27f59d2efaece"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:file_target","symbol":"ply_core::lock::file_target","sig":"2ddb12a38356ec4b","body":"8d36c3aeebf58ebe"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"03e567a5ff4303c3"}
-{"bind":"spec/v0.2.x-languages","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"66f13b2757ab2db9"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"2f658d2b22b84702"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"64d663b30d4bf723"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_cache_inside_the_repository_is_never_used","symbol":"ply_ast::tests::a_cache_inside_the_repository_is_never_used","sig":"4c645286eaca75ff","body":"984620955cc2bf97"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_damaged_or_foreign_cache_is_ignored_and_replaced","symbol":"ply_ast::tests::a_damaged_or_foreign_cache_is_ignored_and_replaced","sig":"3e26a2e854c12487","body":"9a15301a85a94bc7"}
@@ -182,7 +182,7 @@
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:hover_card","symbol":"ply_lsp::hover_card","sig":"b633c39306432026","body":"a26bb5c4e4fcb63e"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:hover_for_symbol","symbol":"ply_lsp::hover_for_symbol","sig":"085703c47dd5e659","body":"9bcef50be288a7b9"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:resolve_anchor","symbol":"ply_core::lock::resolve_anchor","sig":"6220036c0086fbb0","body":"7b3060c8d2a622e9"}
-{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"66f13b2757ab2db9"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"2f658d2b22b84702"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:server::serve","symbol":"ply_lsp::server::serve","sig":"e5615a40f49e66a2","body":"b55208ba94f0fc08"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:unified_diff","symbol":"ply_core::report::unified_diff","sig":"04c908d118458531","body":"903e2d1023424d25"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"64d663b30d4bf723"}

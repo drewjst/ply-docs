@@ -984,6 +984,30 @@ mod tests {
         assert_eq!(outside, 3);
     }
 
+    /// `route`, `proto`, `table`, and `ext` anchors are never resolved, so a
+    /// binding doc that cites only those is backed by its prose alone.
+    /// Grading it `anchored` would tell a reviewer that Ply checks a claim it
+    /// can't check.
+    #[test]
+    fn unverifiable_anchors_are_not_evidence() {
+        let cites = |id: &str, anchor: &str| {
+            format!("---\nid: {id}\nkind: invariant\n---\n# {id}\n\nSee [[{anchor}]].\n")
+        };
+        let route = cites("inv/route", "route:POST /v1/charges");
+        let proto = cites("inv/proto", "proto:billing.v1.ChargeRequest");
+        let table = cites("inv/table", "table:public.invoices");
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/route.md", &route),
+            ("docs/invariants/proto.md", &proto),
+            ("docs/invariants/table.md", &table),
+        ];
+        let report = run(docs, CODE, &LockState::Missing);
+        assert_eq!(report.unverifiable_anchors, 3);
+        for id in ["inv/route", "inv/proto", "inv/table"] {
+            assert_eq!(report.binding_docs[id], Evidence::Prose, "{id}");
+        }
+    }
+
     /// The evidence tier tells a reviewer and an agent how far to trust a
     /// binding doc. A doc whose only citation is a file that was deleted, or a
     /// path outside the repository, is backed by its prose alone, and labeling

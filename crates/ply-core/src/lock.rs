@@ -283,7 +283,14 @@ pub fn resolved_evidence(repo_root: &Path, doc: &Document, syms: &SymbolIndex) -
     let mut evidence = Evidence::Prose;
     for anchor in &doc.anchors {
         let tier = match anchor.kind {
-            AnchorKind::Doc | AnchorKind::Ext => continue,
+            // Ply has no resolver for these kinds, so citing one checks
+            // nothing and is not evidence (ADR-002: only anchors that resolve
+            // count).
+            AnchorKind::Doc
+            | AnchorKind::Ext
+            | AnchorKind::Route
+            | AnchorKind::Proto
+            | AnchorKind::Table => continue,
             AnchorKind::Sym | AnchorKind::Test
                 if !matches!(resolve_anchor(syms, anchor), Resolution::Unique(_)) =>
             {
