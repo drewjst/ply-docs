@@ -819,6 +819,75 @@ mod tests {
         assert_eq!(report.diagnostics[0].doc.as_deref(), Some("inv/b"));
     }
 
+    /// When an author drops a file anchor and runs `ply ack <doc>`, the old
+    /// file record must go with it. If it stayed, `ply check` would keep
+    /// reporting a stale lock entry that the scoped ack exists to clear.
+    #[test]
+    fn scoped_ack_drops_the_docs_old_file_records() {
+        use crate::config::PlyConfig;
+        use crate::parser::parse_document_str;
+        use crate::verify::verify;
+
+        let kg = KnowledgeGraph::from_documents(vec![parse_document_str(
+            Path::new("docs/specs/a.md"),
+            "---\nid: spec/a\nkind: spec\n---\n# A\n\nNo anchors any more.\n",
+        )
+        .unwrap()])
+        .unwrap();
+        let syms = SymbolIndex::from_sources(&[("src/lib.rs", "pub fn a() {}")]).unwrap();
+        let previous = LockState::Loaded(with_file(lock(&[], &[]), "spec/a", "gone.sql", "c"));
+
+        let next = build_scoped_lock(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &previous,
+            &["spec/a".to_string()],
+        )
+        .unwrap();
+        assert!(next.files.is_empty(), "{:?}", next.files);
+        let report = verify(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &LockState::Loaded(next),
+            &PlyConfig::default(),
+        );
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+
+    /// `ply check` skips the anchors of a superseded or deprecated doc, so
+    /// the lock must not record them. A record that nothing checks would be
+    /// reported as stale right after `ply ack`, and no ack could clear it.
+    #[test]
+    fn ack_records_no_anchors_for_retired_docs() {
+        use crate::config::PlyConfig;
+        use crate::parser::parse_document_str;
+        use crate::verify::verify;
+
+        let retired =
+            "---\nid: inv/old\nkind: invariant\nstatus: superseded\n---\n# Old\n\n[[sym:alpha]]\n";
+        let kg = KnowledgeGraph::from_documents(vec![parse_document_str(
+            Path::new("docs/invariants/old.md"),
+            retired,
+        )
+        .unwrap()])
+        .unwrap();
+        let syms = SymbolIndex::from_sources(&[("src/lib.rs", "pub fn alpha() {}")]).unwrap();
+
+        let acked = build_lock(Path::new("/nonexistent"), &kg, &syms);
+        assert!(acked.binds.is_empty(), "{:?}", acked.binds);
+        assert!(acked.docs.contains_key("inv/old"));
+        let report = verify(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &LockState::Loaded(acked),
+            &PlyConfig::default(),
+        );
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+
     #[test]
     fn scoped_ack_rejects_unknown_doc_id_without_writing_lock() {
         let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
