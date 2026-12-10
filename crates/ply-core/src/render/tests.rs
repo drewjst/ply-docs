@@ -457,4 +457,23 @@ fn preview_shows_a_doc_with_unpaired_markers_as_committed() {
     assert!(preview.regions.is_empty());
     assert_eq!(preview.errors.len(), 1);
     assert!(preview.body.contains("Refunds are never automatic."));
+    assert!(
+        preview.body.starts_with("# Billing"),
+        "the body has no frontmatter: {}",
+        preview.body
+    );
+}
+
+/// A doc that doesn't parse has no body to tell apart from its frontmatter,
+/// so the preview holds the whole file. [`DocPreview::body`] says so, because
+/// a reader that took this text for a body would show the frontmatter.
+#[test]
+fn preview_of_a_doc_that_does_not_parse_holds_the_whole_file() {
+    let fx = billing();
+    let raw = "---\nkind: [unclosed\n---\n# Views\n\n```ply-graph\nsymbols(path=\"src/billing.rs\")\n```\n";
+    let preview = preview_doc(Path::new("docs/view.md"), raw, &fx.cx());
+    assert_eq!(preview.body, raw);
+    assert!(preview.regions.is_empty());
+    assert_eq!(preview.errors.len(), 1, "{:?}", preview.errors);
+    assert_eq!(preview.errors[0].line, 1);
 }

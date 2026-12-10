@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use ply_ast::SymbolIndex;
+use ply_core::render::{BEGIN_MARKER, END_MARKER};
 use ply_core::{build_lock, load_lock, verify, write_lock_atomic, KnowledgeGraph, PlyConfig};
 
 use crate::snapshot::{build_snapshot, snapshot_for_repo, Inputs, NodeKind, Snapshot, State};
@@ -928,7 +929,7 @@ fn doc_view_renders_generated_regions_from_the_working_tree() {
         .message
         .as_deref()
         .is_some_and(|m| m.contains("matches no symbols")));
-    assert_eq!(snap.counts.stale_views, 2);
+    assert_eq!(snap.counts.regions_not_current, 2);
 
     let html = &view.html;
     assert!(html.contains("billing::refund"), "{html}");
@@ -945,4 +946,52 @@ fn doc_view_renders_generated_regions_from_the_working_tree() {
         fs::read_to_string(repo.root.join("docs/views.md")).unwrap(),
         doc
     );
+}
+
+/// The header counts regions that aren't current, as Step 4 of the generated
+/// views spec says, so the reader knows how many `ply render` has to fix. A
+/// doc whose markers don't pair renders none of its regions, so each of its
+/// queries counts however many marker errors it has, and a doc with markers
+/// but no query still counts once instead of vanishing from the header.
+#[test]
+fn header_counts_regions_that_are_not_current() {
+    let repo = Repo::with_config("regions-not-current");
+    repo.write("src/billing.rs", "pub fn charge() {}\n");
+    let query = "```ply-graph\nsymbols(path=\"src/billing.rs\")\n```\n";
+    let region = format!(
+        "\n{BEGIN_MARKER}\n\n| `billing::old` | fn | `src/billing.rs` |\n\n{END_MARKER}\n\n"
+    );
+    let doc = |id: &str, body: &str| format!("---\nid: {id}\nkind: spec\n---\n# {id}\n\n{body}");
+    // One stale region.
+    repo.write(
+        "docs/stale.md",
+        &doc("views/stale", &format!("{query}{region}")),
+    );
+    // Three queries, and an end marker with no begin: one marker error.
+    repo.write(
+        "docs/unpaired.md",
+        &doc(
+            "views/unpaired",
+            &format!("{query}{region}{query}{region}{query}{region}{END_MARKER}\n"),
+        ),
+    );
+    // No query: a region with no query before it and a second end marker,
+    // two marker errors.
+    repo.write(
+        "docs/orphan.md",
+        &doc(
+            "views/orphan",
+            &format!("Prose.\n\n{BEGIN_MARKER}\n\nx\n\n{END_MARKER}\n\n{END_MARKER}\n"),
+        ),
+    );
+
+    let snap = snapshot_for_repo(&repo.root).unwrap();
+    let count = |id: &str| {
+        let view = snap.docs.iter().find(|d| d.id == id).unwrap();
+        (view.regions_not_current, view.view_errors.len())
+    };
+    assert_eq!(count("views/stale"), (1, 0));
+    assert_eq!(count("views/unpaired"), (3, 1));
+    assert_eq!(count("views/orphan"), (1, 2));
+    assert_eq!(snap.counts.regions_not_current, 5);
 }

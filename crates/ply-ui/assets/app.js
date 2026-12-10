@@ -100,10 +100,10 @@
       el("span", { class: "count state-note", text: plural(c.notes, "note", "notes") }),
       el("span", { class: "count", text: plural(c.drifted_anchors, "drifted anchor", "drifted anchors") })
     ]);
-    if (c.stale_views) {
+    if (c.regions_not_current) {
       counts.appendChild(el("span", {
         class: "count state-warning",
-        text: plural(c.stale_views, "stale view", "stale views")
+        text: plural(c.regions_not_current, "region not current", "regions not current")
       }));
     }
     document.getElementById("mode").textContent = data.live

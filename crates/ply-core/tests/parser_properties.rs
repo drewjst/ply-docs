@@ -403,32 +403,77 @@ fn adversarial_docs(n: usize) -> Vec<(&'static str, String)> {
 /// a slow CI machine doesn't fail it, and a superlinear step does: n^1.5 work
 /// takes 8 times as long and quadratic work 16 times. The bound of 6.5 leaves
 /// room for timer noise.
+///
+/// On a busy machine, how long a parse takes depends on the moment: how many
+/// processes compete for the cores, and, on a CPU with fast and slow cores,
+/// which core runs the test. So each round times the two sizes back to back
+/// and takes their ratio, which cancels what the two runs share. Each round
+/// parses the small doc four times and the large doc once, equal work when
+/// parsing is linear, so the two runs last about as long and meet the same
+/// load. The median ratio over the rounds discards the rounds that load hit
+/// unevenly. A shape passes once the median is under the bound after at least
+/// seven rounds, and fails if it is still over the bound after 25.
 #[test]
 fn parse_time_grows_linearly_with_the_doc() {
     const SMALL: usize = 100_000;
-    let time = |raw: &str| {
-        let mut best = Duration::MAX;
-        for _ in 0..3 {
-            let start = Instant::now();
+    const BOUND: f64 = 6.5;
+    const MIN_ROUNDS: usize = 7;
+    const MAX_ROUNDS: usize = 25;
+    // The shortest timed run, so the clock's resolution doesn't matter.
+    const MIN_RUN: Duration = Duration::from_millis(1);
+
+    let run = |raw: &str, parses: u32| {
+        let start = Instant::now();
+        for _ in 0..parses {
             let _ = parse_document_str(Path::new("docs/x.md"), raw);
-            best = best.min(start.elapsed());
         }
-        best
+        start.elapsed().as_secs_f64()
+    };
+    let median = |ratios: &[f64]| {
+        let mut sorted = ratios.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let mid = sorted.len() / 2;
+        if sorted.len() % 2 == 1 {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) / 2.0
+        }
     };
     let small = adversarial_docs(SMALL);
     let large = adversarial_docs(SMALL * 4);
     let mut report = BTreeMap::new();
     for ((name, s), (_, l)) in small.iter().zip(&large) {
-        let (ts, tl) = (time(s), time(l));
-        // Below a millisecond, timer noise outweighs the work.
-        let ratio = tl.as_secs_f64() / ts.as_secs_f64().max(0.001);
-        report.insert(*name, (ts, tl, ratio));
+        run(s, 1);
+        // Parses of the large doc per round: one, unless one is shorter than
+        // `MIN_RUN`.
+        let n = ((MIN_RUN.as_secs_f64() / run(l, 1)).ceil() as u32).clamp(1, 1_000);
+        let mut ratios = Vec::new();
+        let ratio = loop {
+            // Alternate which size goes first.
+            let (ts, tl) = if ratios.len() % 2 == 0 {
+                let ts = run(s, 4 * n);
+                (ts, run(l, n))
+            } else {
+                let tl = run(l, n);
+                (run(s, 4 * n), tl)
+            };
+            // `ts` timed four times as many parses as `tl`.
+            ratios.push(4.0 * tl / ts);
+            let ratio = median(&ratios);
+            if ratios.len() >= MAX_ROUNDS || (ratios.len() >= MIN_ROUNDS && ratio < BOUND) {
+                break ratio;
+            }
+        };
+        let rounds: Vec<String> = ratios.iter().map(|r| format!("{r:.1}")).collect();
+        report.insert(*name, (ratio, rounds.join(" ")));
     }
-    for (name, (ts, tl, ratio)) in &report {
+    for (name, (ratio, rounds)) in &report {
         assert!(
-            *ratio < 6.5,
-            "{name}: {ts:?} at {SMALL} bytes and {tl:?} at four times that, a ratio of {ratio:.1}. \
-             Linear work gives about 4, n^1.5 gives 8, and quadratic work 16. All: {report:#?}"
+            *ratio < BOUND,
+            "{name}: the doc of {} bytes took {ratio:.1} times as long as the doc of {SMALL}, the \
+             median of rounds {rounds}. Linear work gives about 4, n^1.5 gives 8, and quadratic \
+             work 16. All: {report:#?}",
+            4 * SMALL
         );
     }
 }

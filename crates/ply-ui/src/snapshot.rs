@@ -90,9 +90,9 @@ pub struct Counts {
     pub warnings: usize,
     pub notes: usize,
     pub drifted_anchors: usize,
-    /// Generated regions that differ from the working tree, are missing, or
-    /// whose query fails, plus docs whose region markers don't pair.
-    pub stale_views: usize,
+    /// Generated regions that aren't current, summed over
+    /// [`DocView::regions_not_current`].
+    pub regions_not_current: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,6 +115,11 @@ pub struct DocView {
     /// Problems with the doc's region markers. The body is shown as
     /// committed when there are any.
     pub view_errors: Vec<String>,
+    /// The doc's generated regions that aren't current: stale, not
+    /// committed, or with a failing query. A region belongs to a query, and
+    /// when the markers don't pair, no region renders, so each query counts,
+    /// and at least one.
+    pub regions_not_current: usize,
     /// The body rendered by [`render_markdown`], safe to insert into the page.
     pub html: String,
 }
@@ -345,10 +350,7 @@ pub fn build_snapshot(inputs: &Inputs<'_>) -> Snapshot {
             warnings: report.count(Severity::Warning),
             notes: report.count(Severity::Note),
             drifted_anchors: heatmap.drifted.len(),
-            stale_views: docs
-                .iter()
-                .map(|d| d.views.iter().filter(|v| !v.is_current()).count() + d.view_errors.len())
-                .sum(),
+            regions_not_current: docs.iter().map(|d| d.regions_not_current).sum(),
         },
         docs,
         graph,
@@ -416,7 +418,9 @@ fn doc_views(
                     regions: live.as_ref().map_or(&[][..], |l| l.views.as_slice()),
                 },
             );
-            let (views, view_errors) = live.map(|l| (l.views, l.errors)).unwrap_or_default();
+            let (views, view_errors, regions_not_current) = live
+                .map(|l| (l.views, l.errors, l.not_current))
+                .unwrap_or_default();
             DocView {
                 id: doc.id.clone(),
                 title: doc.title.clone(),
@@ -442,6 +446,7 @@ fn doc_views(
                     .collect(),
                 views,
                 view_errors,
+                regions_not_current,
                 html,
             }
         })
@@ -453,6 +458,8 @@ struct LiveViews {
     body: String,
     views: Vec<RegionView>,
     errors: Vec<String>,
+    /// As [`DocView::regions_not_current`].
+    not_current: usize,
 }
 
 /// Renders the regions of `doc` the way `ply render` would, without writing
@@ -464,7 +471,7 @@ fn live_views(inputs: &Inputs<'_>, cx: &ViewContext<'_>, doc: &Document) -> Opti
     // The renderer needs the doc's frontmatter to place its regions by line.
     let raw = std::fs::read_to_string(inputs.root.join(&doc.path)).ok()?;
     let preview = preview_doc(&doc.path, &raw, cx);
-    let views = preview
+    let views: Vec<RegionView> = preview
         .regions
         .into_iter()
         .map(|r| {
@@ -486,16 +493,19 @@ fn live_views(inputs: &Inputs<'_>, cx: &ViewContext<'_>, doc: &Document) -> Opti
         .iter()
         .map(|e| format!("line {}: {}", e.line, e.message))
         .collect();
-    // With unpaired markers the doc is shown as `ply check` parsed it.
-    let body = if preview.errors.is_empty() {
-        preview.body
+    // With unpaired markers the doc is shown as `ply check` parsed it, and
+    // none of its regions renders.
+    let (body, not_current) = if preview.errors.is_empty() {
+        let not_current = views.iter().filter(|v| !v.is_current()).count();
+        (preview.body, not_current)
     } else {
-        doc.body.clone()
+        (doc.body.clone(), doc.query_blocks.len().max(1))
     };
     Some(LiveViews {
         body,
         views,
         errors,
+        not_current,
     })
 }
 

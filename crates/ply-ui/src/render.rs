@@ -43,10 +43,9 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
     let mut events: Vec<Event<'_>> = Vec::new();
     let mut in_code_block = false;
     let mut pending_text = String::new();
-    // The index in `events` of the paragraph that the open HTML block became.
-    let mut html_block: Option<usize> = None;
-    // True when the open HTML block was a marker that became a frame.
-    let mut framed_block = false;
+    let mut in_html_block = false;
+    // True when the open HTML block's text has an open paragraph.
+    let mut html_paragraph = false;
     let mut regions = Regions::new(cx.regions);
 
     for event in Parser::new_ext(body, options) {
@@ -57,8 +56,12 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
         flush_text(&mut events, &mut pending_text, in_code_block, cx);
         match event {
             // A generated region's markers become the frame that shows the
-            // region's state. Each marker is a one-line HTML block.
-            Event::Html(raw) if html_block.is_some() && !regions.is_done() => {
+            // region's state. Each line of an HTML block is one event, and a
+            // marker can share its block with lines the author wrote, such as
+            // a `<div>` directly above the query. The frame goes where the
+            // marker is: the lines before it close their paragraph, and the
+            // lines after it open a new one.
+            Event::Html(raw) if in_html_block => {
                 let trimmed = raw.trim();
                 let frame = if is_begin_marker(trimmed) {
                     regions.open()
@@ -69,24 +72,26 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
                 };
                 match frame {
                     Some(markup) => {
-                        if let Some(at) = html_block.take() {
-                            events[at] = Event::InlineHtml(CowStr::from(markup));
+                        if std::mem::take(&mut html_paragraph) {
+                            events.push(Event::End(TagEnd::Paragraph));
                         }
-                        framed_block = true;
+                        events.push(Event::InlineHtml(CowStr::from(markup)));
                     }
-                    None => events.push(Event::Text(raw)),
+                    // Raw HTML is shown as text, in a paragraph so that it
+                    // keeps a block of its own.
+                    None => {
+                        if !std::mem::replace(&mut html_paragraph, true) {
+                            events.push(Event::Start(Tag::Paragraph));
+                        }
+                        events.push(Event::Text(raw));
+                    }
                 }
             }
-            // Raw HTML is shown as text. An HTML block becomes a paragraph so
-            // that its text keeps a block of its own.
             Event::Html(raw) | Event::InlineHtml(raw) => events.push(Event::Text(raw)),
-            Event::Start(Tag::HtmlBlock) => {
-                html_block = Some(events.len());
-                events.push(Event::Start(Tag::Paragraph));
-            }
+            Event::Start(Tag::HtmlBlock) => in_html_block = true,
             Event::End(TagEnd::HtmlBlock) => {
-                html_block = None;
-                if !std::mem::take(&mut framed_block) {
+                in_html_block = false;
+                if std::mem::take(&mut html_paragraph) {
                     events.push(Event::End(TagEnd::Paragraph));
                 }
             }
@@ -146,13 +151,9 @@ impl<'a> Regions<'a> {
         }
     }
 
-    /// True when every region is framed, so later markers are text.
-    fn is_done(&self) -> bool {
-        self.next >= self.views.len() && !self.open
-    }
-
     /// The opening of the next region's frame, with a heading that names its
-    /// state and the command that fixes it.
+    /// state and the command that fixes it. `None` when a frame is open or
+    /// every region has one, so the marker is shown as text.
     fn open(&mut self) -> Option<String> {
         if self.open {
             return None;
@@ -176,6 +177,8 @@ impl<'a> Regions<'a> {
         ))
     }
 
+    /// The end of the open frame. `None` when no frame is open, so the
+    /// marker is shown as text.
     fn close(&mut self) -> Option<String> {
         if !self.open {
             return None;
@@ -345,6 +348,7 @@ pub fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ply_core::render::{BEGIN_MARKER, END_MARKER};
 
     fn render(body: &str) -> String {
         let states = HashMap::from([("sym:charge".to_string(), State::Warning)]);
@@ -473,6 +477,119 @@ mod tests {
             .collect();
         expected.sort();
         assert_eq!(decoded, expected);
+    }
+
+    fn render_regions(body: &str, regions: &[RegionView]) -> String {
+        render_markdown(
+            body,
+            &RenderContext {
+                doc_path: "docs/specs/a.md",
+                anchor_states: &HashMap::new(),
+                doc_ids_by_path: &HashMap::new(),
+                doc_ids: &HashSet::new(),
+                regions,
+            },
+        )
+    }
+
+    fn region(line: usize, state: &str) -> RegionView {
+        RegionView {
+            line,
+            state: state.to_string(),
+            message: None,
+        }
+    }
+
+    /// The frame of the region in `state`, from its opening `<div>` to the
+    /// `</div>` that closes it.
+    fn frame<'h>(html: &'h str, state: &str) -> &'h str {
+        let start = html
+            .find(&format!("<div class=\"view view-{state}\""))
+            .unwrap_or_else(|| panic!("no {state} frame: {html}"));
+        let mut depth = 0;
+        let mut at = start;
+        loop {
+            let open = html[at..].find("<div").map(|i| at + i);
+            let close = html[at..].find("</div>").map(|i| at + i);
+            match (open, close) {
+                (Some(o), Some(c)) if o < c => {
+                    depth += 1;
+                    at = o + "<div".len();
+                }
+                (_, Some(c)) => {
+                    depth -= 1;
+                    at = c + "</div>".len();
+                    if depth == 0 {
+                        return &html[start..at];
+                    }
+                }
+                _ => panic!("the {state} frame never closes: {html}"),
+            }
+        }
+    }
+
+    /// With no blank line between a `<div>` and the query, Markdown reads
+    /// the `<div>`, the query, and the begin marker as one HTML block. If the
+    /// frame opened where that block starts, the author's lines would show
+    /// inside the frame, as if Ply had generated them.
+    #[test]
+    fn a_region_frame_opens_at_its_marker_inside_hand_written_html() {
+        let body = format!(
+            "<div class=\"inventory\">\n```ply-graph\nsymbols()\n```\n{BEGIN_MARKER}\n\n\
+             | name |\n| --- |\n| `charge` |\n\n{END_MARKER}\n</div>\n\n\
+             ```ply-graph\nfiles()\n```\n\n{BEGIN_MARKER}\n\n- `src/billing.rs`\n\n{END_MARKER}\n"
+        );
+        let html = render_regions(&body, &[region(2, "stale"), region(14, "current")]);
+
+        let stale = frame(&html, "stale");
+        assert!(stale.contains("<code>charge</code>"), "{html}");
+        assert!(
+            !stale.contains("inventory") && !stale.contains("symbols()"),
+            "the author's lines belong before the frame: {html}"
+        );
+        let before = &html[..html.find(stale).unwrap()];
+        assert!(
+            before.contains("<p>&lt;div class=\"inventory\"&gt;"),
+            "{html}"
+        );
+        assert!(frame(&html, "current").contains("src/billing.rs"), "{html}");
+        assert!(!html.contains("ply:generated"), "{html}");
+        assert_eq!(
+            html.matches("<p>").count(),
+            html.matches("</p>").count(),
+            "{html}"
+        );
+    }
+
+    /// A `<pre>` block runs to its closing tag, blank lines and all, so a
+    /// region inside one shares a single HTML block with both its markers.
+    /// The frame must still close at the end marker, or the rest of the doc
+    /// lands inside it and the next region gets no frame of its own.
+    #[test]
+    fn a_region_frame_closes_at_its_marker_inside_hand_written_html() {
+        let body = format!(
+            "<pre>\n```ply-graph\nsymbols()\n```\n{BEGIN_MARKER}\n\ncharge\n\n{END_MARKER}\n</pre>\n\n\
+             ```ply-graph\nfiles()\n```\n\n{BEGIN_MARKER}\n\nbilling\n\n{END_MARKER}\n\nAfter.\n"
+        );
+        let html = render_regions(&body, &[region(2, "stale"), region(12, "current")]);
+
+        let stale = frame(&html, "stale");
+        assert!(stale.contains("charge"), "{html}");
+        assert!(
+            !stale.contains("&lt;pre&gt;") && !stale.contains("&lt;/pre&gt;"),
+            "the author's lines belong outside the frame: {html}"
+        );
+        let current = frame(&html, "current");
+        assert!(
+            current.contains("billing") && !current.contains("After."),
+            "{html}"
+        );
+        assert!(!html.contains("ply:generated"), "{html}");
+        assert_eq!(
+            html.matches("<p>").count(),
+            html.matches("</p>").count(),
+            "{html}"
+        );
     }
 
     #[test]
