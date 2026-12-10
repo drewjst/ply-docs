@@ -1,0 +1,434 @@
+//! Property tests for the three parsers that read text a person or another
+//! tool wrote: doc frontmatter, inline anchors, and the lock.
+//!
+//! Every doc in a repository goes through the parser on each `ply check`, and
+//! `ply lsp` reparses a doc on each keystroke. A panic there stops the whole
+//! command, and work that grows faster than the input makes a large doc stall
+//! an editor. The tests generate inputs from a fixed seed, so a failure
+//! reproduces. Each assertion prints the input that broke it.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ply_core::lock::{parse_lock, BindRecord, FileRecord, Lock, LockState};
+use ply_core::parser::{parse_anchor_token, parse_document_str};
+use ply_core::render::{BEGIN_MARKER, END_MARKER};
+use ply_core::AnchorKind;
+
+/// A small xorshift generator. A fixed seed makes every run see the same
+/// inputs, so a failure in CI reproduces locally.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.max(1))
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        // The remainder is below `n`, so it fits.
+        usize::try_from(self.next() % n as u64).unwrap_or(0)
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+/// Pieces that the parsers treat specially, mixed with plain text. Random
+/// bytes alone almost never form `[[`, a fence, or a frontmatter delimiter.
+const FRAGMENTS: &[&str] = &[
+    "---\n",
+    "---\r\n",
+    "\n",
+    "\r\n",
+    "\r",
+    "\u{feff}",
+    "```",
+    "````",
+    "```ply-graph\n",
+    "~~~",
+    "`",
+    "``",
+    "[[",
+    "]]",
+    "[",
+    "]",
+    "sym:",
+    "file:",
+    "test:",
+    "doc:",
+    "route:",
+    ":",
+    "::",
+    "# ",
+    "## ",
+    "###### ",
+    "####### ",
+    " ",
+    "\t",
+    "id: x\n",
+    "kind: invariant\n",
+    "status: active\n",
+    "authority: binding\n",
+    "anchors: [\"sym:a\"]\n",
+    "tags: [a, b\n",
+    "id: [\n",
+    "&a [*a]\n",
+    "!!binary x\n",
+    "é",
+    "🦀",
+    "\u{0}",
+    "\u{2028}",
+    "Billing::charge",
+    "src/lib.rs",
+    "<!-- ply:generated begin -->",
+    "<!-- ply:generated begin",
+    "<!-- ply:generated end -->",
+    "symbols()\n",
+    "text ",
+];
+
+fn random_doc(rng: &mut Rng) -> String {
+    let len = rng.below(60);
+    let mut out = String::new();
+    if rng.below(2) == 0 {
+        out.push_str("---\n");
+    }
+    for _ in 0..len {
+        if rng.below(8) == 0 {
+            let c = u32::try_from(rng.below(0x3000))
+                .ok()
+                .and_then(char::from_u32)
+                .unwrap_or('?');
+            out.push(c);
+        } else {
+            out.push_str(rng.pick(FRAGMENTS));
+        }
+    }
+    out
+}
+
+/// The number of lines, as an editor counts them: `\n` ends a line, and a
+/// `\r` before it belongs to the line that it ends.
+fn line_count(raw: &str) -> usize {
+    raw.split('\n').count()
+}
+
+#[test]
+fn random_docs_never_panic_and_report_lines_inside_the_file() {
+    let mut rng = Rng::new(0x5eed_0001);
+    for _ in 0..5_000 {
+        let raw = random_doc(&mut rng);
+        let Ok(doc) = parse_document_str(Path::new("docs/x.md"), &raw) else {
+            continue;
+        };
+        let lines = line_count(&raw);
+        for anchor in &doc.anchors {
+            assert!(
+                (1..=lines).contains(&anchor.line),
+                "anchor {:?} on line {} of a {lines}-line doc: {raw:?}",
+                anchor.raw,
+                anchor.line
+            );
+            assert!(
+                !anchor.target.is_empty() && anchor.target == anchor.target.trim(),
+                "untrimmed or empty target {:?}: {raw:?}",
+                anchor.target
+            );
+            assert!(
+                !anchor.raw.contains("]]"),
+                "an anchor ends at the first `]]`, but {:?} holds one: {raw:?}",
+                anchor.raw
+            );
+        }
+        for block in &doc.query_blocks {
+            assert!(
+                (1..=lines).contains(&block.line),
+                "query on line {} of a {lines}-line doc: {raw:?}",
+                block.line
+            );
+        }
+    }
+}
+
+/// An anchor's line is the line a person sees in an editor. A frontmatter
+/// block, CRLF line endings, or a byte order mark must not shift it, or a
+/// diagnostic points at the wrong line.
+#[test]
+fn an_anchor_reports_the_line_it_is_written_on() {
+    let mut rng = Rng::new(0x5eed_0002);
+    let kinds = [
+        ("sym:", AnchorKind::Sym),
+        ("file:", AnchorKind::File),
+        ("test:", AnchorKind::Test),
+        ("", AnchorKind::Doc),
+    ];
+    let words = [
+        "a",
+        "Billing::charge",
+        "src/lib.rs",
+        "é",
+        "🦀",
+        "x y",
+        "[x]y",
+        "a]b",
+    ];
+    for _ in 0..2_000 {
+        let nl = if rng.below(2) == 0 { "\n" } else { "\r\n" };
+        let bom = if rng.below(4) == 0 { "\u{feff}" } else { "" };
+        let mut lines: Vec<String> = Vec::new();
+        if rng.below(2) == 0 {
+            lines.push("---".into());
+            let fields = [
+                "tags: [t]",
+                "owners: [\"@o\"]",
+                "version: \"1\"",
+                "export: false",
+            ];
+            for field in &fields[..rng.below(fields.len() + 1)] {
+                lines.push((*field).into());
+            }
+            lines.push("---".into());
+        }
+        for _ in 0..rng.below(6) {
+            lines.push(
+                rng.pick(&["", "# Title", "prose", "## Section", "- item"])
+                    .into(),
+            );
+        }
+        let (prefix, kind) = &kinds[rng.below(kinds.len())];
+        let target = rng.pick(&words);
+        let at = lines.len() + 1;
+        lines.push(format!("see [[{prefix}{target}]] here"));
+        for _ in 0..rng.below(4) {
+            lines.push("more prose".into());
+        }
+        let raw = format!("{bom}{}{nl}", lines.join(nl));
+
+        let doc = parse_document_str(Path::new("docs/x.md"), &raw)
+            .unwrap_or_else(|e| panic!("{e:#}: {raw:?}"));
+        assert_eq!(doc.anchors.len(), 1, "{raw:?}");
+        let anchor = &doc.anchors[0];
+        assert_eq!(anchor.line, at, "{raw:?}");
+        assert_eq!(&anchor.kind, kind, "{raw:?}");
+        assert_eq!(anchor.target, target, "{raw:?}");
+    }
+}
+
+/// Text in a code block or a code span is an example, not a claim about the
+/// code, so it must never produce an anchor that `ply check` verifies.
+#[test]
+fn anchors_in_code_produce_nothing() {
+    let mut rng = Rng::new(0x5eed_0003);
+    for _ in 0..1_000 {
+        let anchor = format!("[[sym:{}]]", rng.pick(&["a", "B::c", "é"]));
+        let raw = match rng.below(4) {
+            0 => format!("```\n{anchor}\n```\n"),
+            1 => format!("~~~~ rust\n{anchor}\n~~~\n~~~~\n"),
+            2 => format!("text `{anchor}` text\n"),
+            _ => format!("text ``a ` {anchor}`` text\n"),
+        };
+        let doc = parse_document_str(Path::new("docs/x.md"), &raw).expect("parses");
+        assert!(doc.anchors.is_empty(), "{raw:?} gave {:?}", doc.anchors);
+    }
+}
+
+#[test]
+fn anchor_tokens_round_trip_through_their_written_form() {
+    let mut rng = Rng::new(0x5eed_0004);
+    for _ in 0..2_000 {
+        let mut raw = String::new();
+        for _ in 0..rng.below(12) {
+            raw.push_str(rng.pick(FRAGMENTS));
+        }
+        let Some(anchor) = parse_anchor_token(&raw, 7, None) else {
+            continue;
+        };
+        assert_eq!(anchor.line, 7);
+        assert!(!anchor.target.is_empty(), "{raw:?}");
+        // Parsing the anchor's own text gives the same anchor back.
+        let again = parse_anchor_token(&anchor.raw, 7, None).expect("reparses");
+        assert_eq!(again.kind, anchor.kind, "{raw:?}");
+        assert_eq!(again.target, anchor.target, "{raw:?}");
+    }
+}
+
+fn random_text(rng: &mut Rng) -> String {
+    let mut out = String::new();
+    for _ in 0..rng.below(5) {
+        out.push_str(rng.pick(&[
+            "a", "sym:B::c", "\"", "\\", "\n", "\r", "\u{2028}", "é", "🦀", "{", "}", " ", "\u{0}",
+            "]]", "ply_lock",
+        ]));
+    }
+    out
+}
+
+fn random_lock(rng: &mut Rng) -> Lock {
+    let mut lock = Lock::default();
+    for _ in 0..rng.below(6) {
+        lock.docs.insert(random_text(rng), random_text(rng));
+    }
+    for _ in 0..rng.below(6) {
+        let record = BindRecord {
+            doc: random_text(rng),
+            anchor: random_text(rng),
+            symbol: random_text(rng),
+            sig: random_text(rng),
+            body: random_text(rng),
+        };
+        lock.binds
+            .insert((record.doc.clone(), record.anchor.clone()), record);
+    }
+    for _ in 0..rng.below(6) {
+        let record = FileRecord {
+            doc: random_text(rng),
+            anchor: random_text(rng),
+            content: random_text(rng),
+        };
+        lock.files
+            .insert((record.doc.clone(), record.anchor.clone()), record);
+    }
+    lock
+}
+
+/// `ply ack` writes the lock and every later command reads it. A record that
+/// reads back as something else, or not at all, makes Ply report drift on
+/// code that nobody changed, or hide drift that it should report.
+#[test]
+fn every_lock_reads_back_as_written() {
+    let mut rng = Rng::new(0x5eed_0005);
+    for _ in 0..2_000 {
+        let lock = random_lock(&mut rng);
+        let text = lock.render().expect("renders");
+        let read = parse_lock(&text).unwrap_or_else(|e| panic!("{e:#}: {text}"));
+        assert_eq!(read, LockState::Loaded(lock), "{text}");
+    }
+}
+
+/// A lock with a merge conflict or a bad hand edit is an error that names the
+/// line, never a panic.
+#[test]
+fn a_damaged_lock_is_an_error_not_a_panic() {
+    let mut rng = Rng::new(0x5eed_0006);
+    for _ in 0..3_000 {
+        let text = random_lock(&mut rng).render().expect("renders");
+        let mut chars: Vec<char> = text.chars().collect();
+        for _ in 0..=rng.below(4) {
+            if chars.is_empty() {
+                break;
+            }
+            let at = rng.below(chars.len());
+            match rng.below(4) {
+                0 => {
+                    chars.remove(at);
+                }
+                1 => chars.insert(
+                    at,
+                    rng.pick(&["{", "}", "\"", "\n", ",", "<"])
+                        .chars()
+                        .next()
+                        .unwrap_or('x'),
+                ),
+                2 => chars.truncate(at),
+                _ => {
+                    let other = rng.below(chars.len());
+                    chars.swap(at, other);
+                }
+            }
+        }
+        let damaged: String = chars.into_iter().collect();
+        let _ = parse_lock(&damaged);
+    }
+    for text in [
+        "",
+        "\n\n",
+        "{}",
+        "{\"ply_lock\":1}\n",
+        "{\"ply_lock\":99}\n",
+        "{\"ply_lock\":3}\n{\"doc\":1,\"text\":\"a\"}\n",
+        "{\"ply_lock\":3}\n<<<<<<< HEAD\n",
+        "{\"doc\":\"a\",\"text\":\"b\"}\n{\"ply_lock\":3}\n",
+        "{\"version\":1,\"entries\":[]}",
+        "{\"ply_lock\":18446744073709551616}\n",
+    ] {
+        let _ = parse_lock(text);
+    }
+}
+
+/// Inputs built to make a parser do work that grows faster than the input.
+fn adversarial_docs(n: usize) -> Vec<(&'static str, String)> {
+    let mut region = String::new();
+    for _ in 0..n / 64 {
+        region.push_str("```ply-graph\nsymbols()\n```\n");
+        region.push_str(BEGIN_MARKER);
+        region.push_str("\n\nx\n\n");
+        region.push_str(END_MARKER);
+        region.push('\n');
+    }
+    let mut ticks = String::new();
+    let mut k = 1;
+    while ticks.len() < n {
+        ticks.push_str(&"`".repeat(k));
+        ticks.push('a');
+        k += 1;
+    }
+    vec![
+        ("many generated regions", region),
+        ("backtick runs of every length on one line", ticks),
+        ("`[[` with no `]]`", "[[".repeat(n / 2)),
+        ("`[[` before one `]]`", format!("{}]]", "[[".repeat(n / 2))),
+        (
+            "unclosed frontmatter",
+            format!("---\n{}", "a: b\n".repeat(n / 5)),
+        ),
+        ("nested YAML", format!("---\nid: {}\n---\n", "[".repeat(n))),
+        ("unclosed fences", "```\n~~~~\n".repeat(n / 9)),
+        ("headings", "# h [[sym:a]]\n".repeat(n / 14)),
+    ]
+}
+
+/// A doc four times as large must not take much more than four times as long.
+/// The test compares two sizes in one run instead of checking a fixed time, so
+/// a slow CI machine doesn't fail it, and a superlinear step does: n^1.5 work
+/// takes 8 times as long and quadratic work 16 times. The bound of 6.5 leaves
+/// room for timer noise.
+#[test]
+fn parse_time_grows_linearly_with_the_doc() {
+    const SMALL: usize = 100_000;
+    let time = |raw: &str| {
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            let _ = parse_document_str(Path::new("docs/x.md"), raw);
+            best = best.min(start.elapsed());
+        }
+        best
+    };
+    let small = adversarial_docs(SMALL);
+    let large = adversarial_docs(SMALL * 4);
+    let mut report = BTreeMap::new();
+    for ((name, s), (_, l)) in small.iter().zip(&large) {
+        let (ts, tl) = (time(s), time(l));
+        // Below a millisecond, timer noise outweighs the work.
+        let ratio = tl.as_secs_f64() / ts.as_secs_f64().max(0.001);
+        report.insert(*name, (ts, tl, ratio));
+    }
+    for (name, (ts, tl, ratio)) in &report {
+        assert!(
+            *ratio < 6.5,
+            "{name}: {ts:?} at {SMALL} bytes and {tl:?} at four times that, a ratio of {ratio:.1}. \
+             Linear work gives about 4, n^1.5 gives 8, and quadratic work 16. All: {report:#?}"
+        );
+    }
+}

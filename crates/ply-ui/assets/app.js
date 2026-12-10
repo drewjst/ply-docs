@@ -100,6 +100,12 @@
       el("span", { class: "count state-note", text: plural(c.notes, "note", "notes") }),
       el("span", { class: "count", text: plural(c.drifted_anchors, "drifted anchor", "drifted anchors") })
     ]);
+    if (c.stale_views) {
+      counts.appendChild(el("span", {
+        class: "count state-warning",
+        text: plural(c.stale_views, "stale view", "stale views")
+      }));
+    }
     document.getElementById("mode").textContent = data.live
       ? "Read-only. Updates when files change."
       : "Static export. Rebuild with ply build to update.";
@@ -462,6 +468,13 @@
     ]);
     if (doc.diagnostics.length) {
       append(article, [el("h2", { text: "Diagnostics" }), diagList(doc.diagnostics)]);
+    }
+    if (doc.view_errors.length) {
+      append(article, [
+        el("h2", { text: "Generated views" }),
+        el("p", { class: "state-error", text: "These region markers don't pair with a query, so the doc is shown as committed. Fix them, then run ply render." }),
+        el("ul", {}, doc.view_errors.map(function (e) { return el("li", { class: "mono", text: e }); }))
+      ]);
     }
     var body = el("div", { class: "body" });
     // The binary rendered this HTML with raw HTML escaped and links checked.

@@ -10,6 +10,7 @@ use std::path::{Component, Path};
 use anyhow::Result;
 use ply_ast::{Resolution, SymbolIndex, SymbolRecord};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, resolved_evidence, FileTarget};
+use ply_core::render::{preview_doc, RegionState, ViewContext};
 use ply_core::{
     extract_doc_section, load_lock, unified_diff_paths, verify, Anchor, AnchorKind, Authority,
     DocKind, DocStatus, Document, Evidence, KnowledgeGraph, Lock, LockState, PlyConfig, Report,
@@ -89,6 +90,9 @@ pub struct Counts {
     pub warnings: usize,
     pub notes: usize,
     pub drifted_anchors: usize,
+    /// Generated regions that differ from the working tree, are missing, or
+    /// whose query fails, plus docs whose region markers don't pair.
+    pub stale_views: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,8 +110,32 @@ pub struct DocView {
     pub anchors: usize,
     pub state: State,
     pub diagnostics: Vec<DiagView>,
+    /// Each generated region in the doc, rendered from the working tree.
+    pub views: Vec<RegionView>,
+    /// Problems with the doc's region markers. The body is shown as
+    /// committed when there are any.
+    pub view_errors: Vec<String>,
     /// The body rendered by [`render_markdown`], safe to insert into the page.
     pub html: String,
+}
+
+/// A generated region, as the doc view shows it. The body in
+/// [`DocView::html`] holds the query's result from the working tree, so the
+/// page never shows a committed table that contradicts the graph beside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RegionView {
+    /// The line of the query's opening fence.
+    pub line: usize,
+    /// `current`, `stale`, `missing`, or `failed`.
+    pub state: String,
+    /// The query's error, when it failed.
+    pub message: Option<String>,
+}
+
+impl RegionView {
+    fn is_current(&self) -> bool {
+        self.state == "current"
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -317,6 +345,10 @@ pub fn build_snapshot(inputs: &Inputs<'_>) -> Snapshot {
             warnings: report.count(Severity::Warning),
             notes: report.count(Severity::Note),
             drifted_anchors: heatmap.drifted.len(),
+            stale_views: docs
+                .iter()
+                .map(|d| d.views.iter().filter(|v| !v.is_current()).count() + d.view_errors.len())
+                .sum(),
         },
         docs,
         graph,
@@ -363,6 +395,7 @@ fn doc_views(
     let doc_ids: HashSet<String> = docs.iter().map(|d| d.id.clone()).collect();
     let doc_ids_by_path: HashMap<String, String> =
         docs.iter().map(|d| (doc_path(d), d.id.clone())).collect();
+    let view_cx = ViewContext::new(inputs.root, inputs.cfg, inputs.kg, inputs.syms, inputs.lock);
 
     docs.iter()
         .map(|doc| {
@@ -372,15 +405,18 @@ fn doc_views(
                 .map(|((_, key), state)| (key.clone(), *state))
                 .collect();
             let path = doc_path(doc);
+            let live = live_views(inputs, &view_cx, doc);
             let html = render_markdown(
-                &doc.body,
+                live.as_ref().map_or(doc.body.as_str(), |l| l.body.as_str()),
                 &RenderContext {
                     doc_path: &path,
                     anchor_states: &states,
                     doc_ids_by_path: &doc_ids_by_path,
                     doc_ids: &doc_ids,
+                    regions: live.as_ref().map_or(&[][..], |l| l.views.as_slice()),
                 },
             );
+            let (views, view_errors) = live.map(|l| (l.views, l.errors)).unwrap_or_default();
             DocView {
                 id: doc.id.clone(),
                 title: doc.title.clone(),
@@ -404,10 +440,63 @@ fn doc_views(
                     .filter(|d| d.doc.as_deref() == Some(doc.id.as_str()))
                     .map(diag_view)
                     .collect(),
+                views,
+                view_errors,
                 html,
             }
         })
         .collect()
+}
+
+/// A doc's generated regions rendered from the working tree.
+struct LiveViews {
+    body: String,
+    views: Vec<RegionView>,
+    errors: Vec<String>,
+}
+
+/// Renders the regions of `doc` the way `ply render` would, without writing
+/// the doc, or `None` for a doc without queries or markers.
+fn live_views(inputs: &Inputs<'_>, cx: &ViewContext<'_>, doc: &Document) -> Option<LiveViews> {
+    if doc.query_blocks.is_empty() && !doc.body.contains("<!-- ply:generated") {
+        return None;
+    }
+    // The renderer needs the doc's frontmatter to place its regions by line.
+    let raw = std::fs::read_to_string(inputs.root.join(&doc.path)).ok()?;
+    let preview = preview_doc(&doc.path, &raw, cx);
+    let views = preview
+        .regions
+        .into_iter()
+        .map(|r| {
+            let (state, message) = match r.state {
+                RegionState::Current => ("current", None),
+                RegionState::Stale => ("stale", None),
+                RegionState::Missing => ("missing", None),
+                RegionState::Failed(message) => ("failed", Some(message)),
+            };
+            RegionView {
+                line: r.line,
+                state: state.to_string(),
+                message,
+            }
+        })
+        .collect();
+    let errors: Vec<String> = preview
+        .errors
+        .iter()
+        .map(|e| format!("line {}: {}", e.line, e.message))
+        .collect();
+    // With unpaired markers the doc is shown as `ply check` parsed it.
+    let body = if preview.errors.is_empty() {
+        preview.body
+    } else {
+        doc.body.clone()
+    };
+    Some(LiveViews {
+        body,
+        views,
+        errors,
+    })
 }
 
 /// The code end of an anchor: the node that it joins in the graph and the

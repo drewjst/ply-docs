@@ -907,3 +907,42 @@ fn build_output_loads_only_local_resources() {
         .collect();
     assert_eq!(fetched, ["fingerprint", "snapshot.json"]);
 }
+
+/// `ply ui` shows the working tree. A generated region that `ply render`
+/// would change must show the current result and say that it is stale; a
+/// failing query must show its error instead of the last committed table.
+/// Neither may write the doc.
+#[test]
+fn doc_view_renders_generated_regions_from_the_working_tree() {
+    let repo = Repo::with_config("live-views");
+    repo.write("src/billing.rs", "pub fn charge() {}\npub fn refund() {}\n");
+    let doc = "---\nid: spec/views\nkind: spec\n---\n# Views\n\n```ply-graph\nsymbols(path=\"src/billing.rs\")\n```\n\n<!-- ply:generated begin: edit the query above, then run ply render -->\n\n| `billing::old_name` | fn | `src/billing.rs` |\n\n<!-- ply:generated end -->\n\n```ply-graph\nsymbols(path=\"src/missing.rs\")\n```\n\n<!-- ply:generated begin: edit the query above, then run ply render -->\n\n| `billing::gone` | fn | `src/missing.rs` |\n\n<!-- ply:generated end -->\n";
+    repo.write("docs/views.md", doc);
+
+    let snap = snapshot_for_repo(&repo.root).unwrap();
+    let view = snap.docs.iter().find(|d| d.id == "spec/views").unwrap();
+    let states: Vec<&str> = view.views.iter().map(|v| v.state.as_str()).collect();
+    assert_eq!(states, ["stale", "failed"]);
+    assert_eq!(view.views[0].line, 7);
+    assert!(view.views[1]
+        .message
+        .as_deref()
+        .is_some_and(|m| m.contains("matches no symbols")));
+    assert_eq!(snap.counts.stale_views, 2);
+
+    let html = &view.html;
+    assert!(html.contains("billing::refund"), "{html}");
+    assert!(!html.contains("old_name"), "{html}");
+    assert!(!html.contains("billing::gone"), "{html}");
+    assert!(html.contains("class=\"view view-stale\""), "{html}");
+    assert!(html.contains("<code>ply render</code>"), "{html}");
+    assert!(html.contains("class=\"view view-failed\""), "{html}");
+    assert!(
+        !html.contains("ply:generated"),
+        "markers become frames, not text: {html}"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.root.join("docs/views.md")).unwrap(),
+        doc
+    );
+}
