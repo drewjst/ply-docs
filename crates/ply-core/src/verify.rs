@@ -1343,6 +1343,34 @@ mod tests {
         assert!(!report.passes(true));
     }
 
+    /// A binding doc that supersedes another binding doc needs no extra
+    /// warning: the new doc is binding, so adding it already goes through
+    /// human review. Flagging it as unapproved would fail every strict check
+    /// that replaces one rule with another.
+    #[test]
+    fn a_binding_doc_may_supersede_another_binding_doc() {
+        let old = "---\nid: inv/rule\nkind: invariant\n---\n# Rule\n";
+        let new =
+            "---\nid: inv/rule-v2\nkind: invariant\nsupersedes:\n  - inv/rule\n---\n# Rule v2\n";
+        let docs: &[(&str, &str)] = &[
+            ("docs/invariants/rule.md", old),
+            ("docs/invariants/rule-v2.md", new),
+        ];
+        let report = run(docs, CODE, &acked(docs, CODE));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+
+    /// A doc often cites the same symbol in several places. One broken
+    /// symbol is one problem: a diagnostic per mention would inflate the
+    /// count and bury other findings under copies.
+    #[test]
+    fn an_anchor_cited_twice_in_one_doc_is_reported_once() {
+        let doc = "---\nid: spec/s\nkind: spec\n---\n# S\n\n[[sym:Billing::gone]] and again [[sym: Billing::gone ]].\n";
+        let docs: &[(&str, &str)] = &[("docs/specs/s.md", doc)];
+        let report = run(docs, CODE, &LockState::Missing);
+        assert_eq!(report.count(Severity::Error), 1, "{:?}", report.diagnostics);
+    }
+
     #[test]
     fn unindexed_and_unreadable_source_files_are_reported_as_notes() {
         let root =
