@@ -3,6 +3,7 @@ pub mod graph;
 pub mod lock;
 pub mod model;
 pub mod parser;
+pub mod render;
 pub mod report;
 pub mod verify;
 
