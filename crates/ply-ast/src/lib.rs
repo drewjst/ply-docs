@@ -589,14 +589,73 @@ fn parse_file(
         // A cancelled parser resumes the same parse next time unless reset.
         parser.reset();
         if steps > budget {
-            return Err(TooSlowToParse.into());
+            return Err(Skipped(TOO_SLOW).into());
         }
         anyhow::bail!("failed to parse {}", rel.display());
     };
-    let mut records = Vec::new();
-    let mut cx = lang::Collector::new(bytes, rel, language.normalization(), &mut records);
-    language.collect(tree.root_node(), &mut cx, &mut scope);
+    let depth = tree_depth(&tree);
+    if depth > MAX_TREE_DEPTH {
+        return Err(Skipped(TOO_DEEP).into());
+    }
+    let mut collect = || {
+        let mut records = Vec::new();
+        let mut cx = lang::Collector::new(bytes, rel, language.normalization(), &mut records);
+        language.collect(tree.root_node(), &mut cx, &mut scope);
+        records
+    };
+    let records = if depth <= CALLER_STACK_DEPTH {
+        collect()
+    } else {
+        std::thread::scope(|threads| -> Result<_> {
+            let walker = std::thread::Builder::new()
+                .stack_size(DEEP_TREE_STACK)
+                .spawn_scoped(threads, collect)
+                .context("could not start a thread to index a deeply nested file")?;
+            Ok(walker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        })?
+    };
     Ok((records, tree.root_node().has_error()))
+}
+
+/// The adapters walk a tree recursively, and a debug build uses about
+/// 1.5 KiB of stack for each level. A source file nested a few thousand
+/// levels deep, such as a long `a + b + ...` chain, overflowed the 2 MiB
+/// stack of an indexing thread and aborted the process: no error, and no
+/// other file indexed.
+///
+/// A tree up to this deep is walked on the calling thread, which may be any
+/// thread with the default 2 MiB stack. Of 9,933 real files, 6 were deeper.
+const CALLER_STACK_DEPTH: usize = 400;
+
+/// The deepest tree that is indexed. The deepest of 9,933 real files was 967
+/// levels. A deeper file is listed as unreadable.
+const MAX_TREE_DEPTH: usize = 10_000;
+
+/// The stack of the thread that walks a tree deeper than
+/// [`CALLER_STACK_DEPTH`]: about four times what [`MAX_TREE_DEPTH`] levels
+/// take in a debug build. It is reserved address space, and only the pages
+/// that the walk touches are used.
+const DEEP_TREE_STACK: usize = 64 << 20;
+
+/// How many levels deep `tree` goes, found without recursion.
+fn tree_depth(tree: &tree_sitter::Tree) -> usize {
+    let mut cursor = tree.walk();
+    let (mut depth, mut deepest) = (0, 0);
+    loop {
+        if cursor.goto_first_child() {
+            depth += 1;
+            deepest = deepest.max(depth);
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return deepest;
+            }
+            depth -= 1;
+        }
+    }
 }
 
 /// How many progress callbacks a parse of `len` bytes may take before it
@@ -615,18 +674,21 @@ fn parse_budget(len: usize) -> u64 {
     1_000 + len as u64 / 4
 }
 
-/// A parse that used up [`parse_budget`]. The file is listed as unreadable
-/// and the rest of the repository is indexed.
+/// A file that [`parse_file`] refused, with the reason. The file is listed
+/// as unreadable and the rest of the repository is indexed.
 #[derive(Debug)]
-struct TooSlowToParse;
+struct Skipped(&'static str);
 
-impl std::fmt::Display for TooSlowToParse {
+const TOO_SLOW: &str = "parsing stopped because it took too long; Ply skipped this file";
+const TOO_DEEP: &str = "nested more than 10,000 levels deep; Ply skipped this file";
+
+impl std::fmt::Display for Skipped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("parsing stopped because it took too long; Ply skipped this file")
+        f.write_str(self.0)
     }
 }
 
-impl std::error::Error for TooSlowToParse {}
+impl std::error::Error for Skipped {}
 
 /// A file, by its position in the walk, with what indexing it produced.
 type Done = (usize, SourceFile, Result<Outcome>);
@@ -716,7 +778,7 @@ impl<'a> Worker<'a> {
             &mut self.parsers,
         );
         let (records, syntax_error) = match parsed {
-            Err(err) if err.is::<TooSlowToParse>() => {
+            Err(err) if err.is::<Skipped>() => {
                 return Ok(Outcome::Unreadable(err.to_string()));
             }
             parsed => parsed?,
@@ -1366,7 +1428,7 @@ mod tests {
             "{r(()o=(=1}",
             &mut parsers,
         );
-        assert!(slow.unwrap_err().is::<TooSlowToParse>());
+        assert!(slow.unwrap_err().is::<Skipped>());
         let (records, syntax_error) = parse_file(
             language,
             Path::new("ok.js"),
@@ -1378,6 +1440,53 @@ mod tests {
         assert!(!syntax_error);
         let names: Vec<&str> = records.iter().map(|r| r.fqn.as_str()).collect();
         assert_eq!(names, vec!["fine"]);
+    }
+
+    /// A source file nested thousands of levels deep, such as a generated
+    /// `a + b + ...` chain, overflowed the stack and aborted every command
+    /// that indexes the repository. Such a file must index on any thread,
+    /// including one with the 2 MiB default stack, and a file deeper than
+    /// the limit is skipped, not fatal.
+    #[test]
+    fn deeply_nested_files_never_overflow_the_stack() {
+        let chain = |terms: usize| {
+            let terms = vec!["\"a\""; terms].join(" + ");
+            format!("export const s = {terms};\nexport function after() {{}}\n")
+        };
+        let parens = |n: usize| {
+            format!(
+                "pub fn deep() -> i32 {{ {}1{} }}\n",
+                "(".repeat(n),
+                ")".repeat(n)
+            )
+        };
+        let repo = TempRepo::new("deep");
+        repo.write("src/chain.ts", chain(5_000).as_bytes());
+        repo.write("src/parens.rs", parens(4_000).as_bytes());
+        repo.write("src/too_deep.ts", chain(12_000).as_bytes());
+
+        let idx = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let idx = SymbolIndex::build_from_repo(&repo.0, &["src".to_string()]).unwrap();
+                let single = SymbolIndex::index_single_source(
+                    &repo.0,
+                    Path::new("src/chain.ts"),
+                    &chain(5_000),
+                )
+                .unwrap();
+                assert_eq!(unique(&single, "after").fqn, "src::chain::after");
+                idx
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(unique(&idx, "after").fqn, "src::chain::after");
+        assert_eq!(unique(&idx, "deep").fqn, "parens::deep");
+        assert_eq!(
+            idx.unreadable_files().to_vec(),
+            vec![(PathBuf::from("src/too_deep.ts"), TOO_DEEP.to_string())]
+        );
     }
 
     /// Everything an index holds, for comparing two builds.
