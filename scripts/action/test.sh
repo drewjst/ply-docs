@@ -116,6 +116,21 @@ fresh_env r11; export RUNNER_OS=Linux RUNNER_ARCH=X64 GITHUB_ACTION_PATH=$REPO P
 out=$(sh "$INSTALL" 2>&1)
 echo "$out" | grep -q "ply-x86_64-unknown-linux-musl.tar.gz" && ok "Linux X64 maps to the musl asset" || bad "linux asset: $out"
 
+# 12. --plan installs nothing and says whether the install would build
+plan_case() { # $1: mode, $2: ref, $3: expected source-build
+  fresh_env "plan-$1-$2"; export GITHUB_ACTION_PATH=$REPO PLY_INSTALL=$1 PLY_ACTION_REPO=drewjst/ply-docs PLY_ACTION_REF=$2; : >"$STUB_LOG"
+  out=$(sh "$INSTALL" --plan 2>&1); rc=$?; sb=$(sed -n 's/^source-build=//p' "$GITHUB_OUTPUT")
+  if [ $rc -eq 0 ] && [ "$sb" = "$3" ] && [ ! -e "$PLY_BIN_DIR/ply" ] && ! grep -q stub "$STUB_LOG" && [ ! -s "$GITHUB_PATH" ]; then
+    ok "--plan with $1 at '$2' plans source-build=$3 and installs nothing"
+  else
+    bad "--plan $1 $2: rc=$rc sb=$sb $out"
+  fi
+}
+plan_case source v9.9.9 true
+plan_case release main false
+plan_case auto main true
+plan_case auto v9.9.9 false
+
 echo "== source-key.sh"
 KEYSRC="$S/keysrc"; mkdir -p "$KEYSRC"; cp "$REPO/Cargo.lock" "$REPO/Cargo.toml" "$REPO/rust-toolchain.toml" "$KEYSRC/"; cp -R "$REPO/crates" "$KEYSRC/"
 fresh_env k1; export GITHUB_ACTION_PATH=$KEYSRC; sh "$ACTION_DIR/source-key.sh"; k1=$(sed -n 's/^key=//p' "$GITHUB_OUTPUT"); ap=$(sed -n 's/^action-path=//p' "$GITHUB_OUTPUT")
@@ -125,6 +140,20 @@ fresh_env k3; export GITHUB_ACTION_PATH=$KEYSRC; sh "$ACTION_DIR/source-key.sh";
 [ "$ap" = "$KEYSRC" ] && ok "action-path output is the action checkout" || bad "action-path: $ap"
 [ -n "$k1" ] && [ "$k1" = "$k2" ] && ok "key is stable for identical source ($k1)" || bad "key stable: $k1 vs $k2"
 [ "$k1" != "$k3" ] && ok "key changes when a crate file changes" || bad "key unchanged after edit"
+# The dependency key must survive a crate edit, or every source change
+# recompiles every dependency, and change with the lockfile or the toolchain.
+dk1=$(fresh_env dk1; export GITHUB_ACTION_PATH=$KEYSRC; sh "$ACTION_DIR/source-key.sh" && sed -n 's/^deps-key=//p' "$GITHUB_OUTPUT")
+dr=$(fresh_env dr; export GITHUB_ACTION_PATH=$KEYSRC; sh "$ACTION_DIR/source-key.sh" && sed -n 's/^deps-restore-key=//p' "$GITHUB_OUTPUT")
+git -C "$REPO" show HEAD:crates/ply-core/src/lib.rs >"$KEYSRC/crates/ply-core/src/lib.rs"
+dk0=$(fresh_env dk0; export GITHUB_ACTION_PATH=$KEYSRC; sh "$ACTION_DIR/source-key.sh" && sed -n 's/^deps-key=//p' "$GITHUB_OUTPUT")
+[ -n "$dk0" ] && [ "$dk0" = "$dk1" ] && ok "deps-key ignores a crate file change ($dk0)" || bad "deps-key changed with a crate edit: $dk0 vs $dk1"
+case "$dk1" in "$dr"?*) ok "deps-restore-key is a prefix of deps-key" ;; *) bad "restore key $dr is not a prefix of $dk1" ;; esac
+echo "# lock change" >>"$KEYSRC/Cargo.lock"
+dl=$(fresh_env dl; export GITHUB_ACTION_PATH=$KEYSRC; sh "$ACTION_DIR/source-key.sh" && sed -n 's/^deps-key=//p' "$GITHUB_OUTPUT")
+[ "$dl" != "$dk0" ] && ok "deps-key changes with Cargo.lock" || bad "deps-key unchanged after a Cargo.lock edit"
+sed 's/^channel = .*/channel = "1.0.0"/' "$REPO/rust-toolchain.toml" >"$KEYSRC/rust-toolchain.toml"
+dt=$(fresh_env dt; export GITHUB_ACTION_PATH=$KEYSRC; sh "$ACTION_DIR/source-key.sh" && sed -n 's/^deps-key=//p' "$GITHUB_OUTPUT")
+case "$dt" in *-1.0.0-*) [ "$dt" != "$dl" ] && ok "deps-key names the toolchain channel" || bad "deps-key unchanged after a toolchain edit" ;; *) bad "deps-key lacks the channel: $dt" ;; esac
 
 echo "== pr-report.sh"
 REPORT=$ACTION_DIR/pr-report.sh
