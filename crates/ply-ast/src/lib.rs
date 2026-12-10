@@ -1345,6 +1345,48 @@ mod tests {
         }
     }
 
+    /// A pull request controls every file in the checkout. If Ply read a
+    /// cache from there, the pull request could commit one whose entries
+    /// carry the hashes of the code before its change, and `ply check` would
+    /// pass on drifted code. A cache directory inside the repository is
+    /// neither read nor written, even when its cache is valid.
+    #[test]
+    fn a_cache_inside_the_repository_is_never_used() {
+        let repo = mixed_repo("cache_inside");
+        let outside = TempRepo::new("cache_inside_dir");
+        let warm = cache_in(&outside, "test");
+        build(&repo, Some(&warm), 0);
+        assert_eq!(build(&repo, Some(&warm), 0).stats().files_cached, 8);
+
+        // The same valid cache file, planted in the checkout.
+        let planted = repo.0.join(".ply-cache");
+        fs::create_dir_all(&planted).unwrap();
+        for entry in fs::read_dir(&outside.0).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), planted.join(entry.file_name())).unwrap();
+        }
+        let before = fs::read_dir(&planted).unwrap().count();
+        let inside = CacheConfig {
+            dir: planted.clone(),
+            ..warm.clone()
+        };
+        assert_eq!(build(&repo, Some(&inside), 0).stats().files_cached, 0);
+        // A link to the checkout is the checkout.
+        let link = TempRepo::new("cache_inside_link");
+        let linked = link.0.join("to-repo");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&repo.0, &linked).unwrap();
+            let via_link = CacheConfig {
+                dir: linked.join(".ply-cache").join("not-yet"),
+                ..warm
+            };
+            assert_eq!(build(&repo, Some(&via_link), 0).stats().files_cached, 0);
+            assert!(!planted.join("not-yet").exists(), "nothing written");
+        }
+        assert_eq!(fs::read_dir(&planted).unwrap().count(), before);
+    }
+
     /// The cache and the threads change how long an index takes, never what
     /// it holds. If they did, `ply check` would pass or fail depending on
     /// what ran before it.

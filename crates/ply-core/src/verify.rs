@@ -1309,9 +1309,11 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
         std::fs::write(root.join("src/b.rs"), "pub fn b() {}\npub fn c() {}\n").unwrap();
+        // Beside the repository: Ply never uses a cache inside it.
+        let cache_dir = root.with_file_name(format!("ply-verify-cache-{}-dir", std::process::id()));
         let options = ply_ast::IndexOptions {
             cache: Some(ply_ast::CacheConfig {
-                dir: root.join("cache"),
+                dir: cache_dir.clone(),
                 program: "ply".to_string(),
                 fingerprint: "test".to_string(),
             }),
@@ -1327,6 +1329,7 @@ mod tests {
         std::fs::write(root.join("src/b.rs"), "pub fn b() {}\n").unwrap();
         let warm = index_json();
         std::fs::remove_dir_all(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&cache_dir);
 
         assert_eq!(
             cold,

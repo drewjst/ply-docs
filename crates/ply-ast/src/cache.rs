@@ -6,7 +6,10 @@
 //! everything an adapter reads. An entry is used only when all three match,
 //! so the cache can make an index faster, never different.
 //!
-//! The cache lives outside the repository, so it can't be committed, and it
+//! The cache lives outside the repository, so it can't be committed: a
+//! relative `PLY_CACHE_DIR`, or a directory inside the repository being
+//! indexed, turns the cache off, because a pull request controls every file
+//! there and could plant a cache that hides drift. It
 //! is written by one binary for that binary: a cache written by another
 //! build of Ply is ignored and replaced. A cache that can't be read, parsed,
 //! or checked is ignored too. No cache error ever fails an index.
@@ -53,7 +56,8 @@ impl CacheConfig {
     /// there is no cache directory or the running executable can't be
     /// identified.
     ///
-    /// The directory is `PLY_CACHE_DIR` when it's set, and otherwise the
+    /// The directory is `PLY_CACHE_DIR` when it's set to an absolute path
+    /// (a relative one turns the cache off), and otherwise the
     /// platform's cache directory: `~/Library/Caches/ply` on macOS,
     /// `$XDG_CACHE_HOME/ply` or `~/.cache/ply` on other Unix systems, and
     /// `%LOCALAPPDATA%\ply\cache` on Windows.
@@ -70,7 +74,9 @@ impl CacheConfig {
             return None;
         }
         let dir = match set("PLY_CACHE_DIR") {
-            Some(dir) => PathBuf::from(dir),
+            // Relative to the working directory, which is usually the
+            // checkout under review.
+            Some(dir) => Some(PathBuf::from(dir)).filter(|dir| dir.is_absolute())?,
             None => platform_cache_dir(set)?,
         };
         let (program, fingerprint) = binary()?;
@@ -79,6 +85,27 @@ impl CacheConfig {
             program,
             fingerprint,
         })
+    }
+}
+
+/// Whether `dir`, which may not exist yet, is or would be inside
+/// `canonical_root`. Its nearest existing ancestor is resolved, so a link on
+/// the way is followed.
+fn resolves_inside(dir: &Path, canonical_root: &Path) -> bool {
+    let mut existing = dir;
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(resolved) = fs::canonicalize(existing) {
+            let full: PathBuf = rest.iter().rev().fold(resolved, |p, c| p.join(c));
+            return full.starts_with(canonical_root);
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => return dir.starts_with(canonical_root),
+        }
     }
 }
 
@@ -240,11 +267,15 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    /// Loads the cache of the repository at `repo_root`. Returns `None` only
-    /// when the repository's cache file can't be named, because its root
-    /// can't be resolved. A missing or unusable cache loads as empty.
+    /// Loads the cache of the repository at `repo_root`. Returns `None`, and
+    /// the run uses no cache, when the repository's cache file can't be
+    /// named because its root can't be resolved, or when the cache directory
+    /// is inside the repository. A missing or unusable cache loads as empty.
     pub(crate) fn load(config: &CacheConfig, repo_root: &Path) -> Option<Self> {
         let root = fs::canonicalize(repo_root).ok()?;
+        if resolves_inside(&config.dir, &root) {
+            return None;
+        }
         let mut key = root.into_os_string().into_encoded_bytes();
         key.push(0);
         key.extend_from_slice(config.program.as_bytes());
@@ -441,6 +472,11 @@ mod tests {
         assert_eq!(home, Some(expected));
         // Without a home or a cache directory, there is no cache.
         assert_eq!(config(&[]), None);
+        // A relative directory is read from the working directory, which is
+        // usually the checkout under review, so a pull request could commit
+        // a cache there that hides drift. It turns the cache off.
+        assert_eq!(config(&[("PLY_CACHE_DIR", ".ply-cache")]), None);
+        assert_eq!(config(&[("PLY_CACHE_DIR", "target/c")]), None);
         // Without an identity for the binary, a cache can't be trusted.
         assert_eq!(
             CacheConfig::from_lookup(lookup(&[("PLY_CACHE_DIR", "/c")]), || None),

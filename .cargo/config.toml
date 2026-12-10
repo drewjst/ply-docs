@@ -1,5 +1,7 @@
-# Keep the symbol index cache of `cargo test` and `cargo run` inside
-# `target/`, not in the user's cache directory. An installed `ply` binary
-# doesn't read this file and uses the platform's cache directory.
+# Turn the symbol index cache off for `cargo test` and `cargo run`, so they
+# never write to the user's cache directory. Ply refuses a cache directory
+# inside the repository it indexes, so `target/` is not an option. An
+# installed `ply` binary doesn't read this file and uses the platform's
+# cache directory.
 [env]
-PLY_CACHE_DIR = { value = "target/ply-cache", relative = true }
+PLY_NO_CACHE = "1"

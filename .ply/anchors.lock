@@ -71,6 +71,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"03e567a5ff4303c3"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"66f13b2757ab2db9"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"64d663b30d4bf723"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:a_cache_inside_the_repository_is_never_used","symbol":"ply_ast::tests::a_cache_inside_the_repository_is_never_used","sig":"4c645286eaca75ff","body":"984620955cc2bf97"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_damaged_or_foreign_cache_is_ignored_and_replaced","symbol":"ply_ast::tests::a_damaged_or_foreign_cache_is_ignored_and_replaced","sig":"3e26a2e854c12487","body":"9a15301a85a94bc7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_deleted_file_leaves_the_index_and_the_cache","symbol":"ply_ast::tests::a_deleted_file_leaves_the_index_and_the_cache","sig":"859fa1ec97cf0925","body":"276bb9cf0f2ff1eb"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_manifest_change_reindexes_the_files_whose_names_change","symbol":"ply_ast::tests::a_manifest_change_reindexes_the_files_whose_names_change","sig":"bd8ee4a0117fb70a","body":"e1c8f15e38e913b7"}
@@ -78,9 +79,9 @@
 {"bind":"spec/v0.2.x-languages","anchor":"test:an_unwritable_cache_directory_does_not_change_the_index","symbol":"ply_ast::tests::an_unwritable_cache_directory_does_not_change_the_index","sig":"d9d3c556de884d29","body":"27c034fc5cf706c7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:build_from_repo_records_non_utf8_files_without_aborting","symbol":"ply_ast::tests::build_from_repo_records_non_utf8_files_without_aborting","sig":"1aedf126199f4d03","body":"cf21101df15a54e4"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:build_from_repo_skips_venv_and_vendor_dirs","symbol":"ply_ast::tests::build_from_repo_skips_venv_and_vendor_dirs","sig":"298d56e66292eb9f","body":"3e02a566c9ff504b"}
-{"bind":"spec/v0.2.x-languages","anchor":"test:cache_location_comes_from_the_environment","symbol":"ply_ast::cache::tests::cache_location_comes_from_the_environment","sig":"fc67ab023688f093","body":"266c8cea4e5d1eed"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:cache_location_comes_from_the_environment","symbol":"ply_ast::cache::tests::cache_location_comes_from_the_environment","sig":"fc67ab023688f093","body":"45307054214beb54"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:cached_and_parallel_builds_equal_a_serial_build_without_a_cache","symbol":"ply_ast::tests::cached_and_parallel_builds_equal_a_serial_build_without_a_cache","sig":"f9ea9bafd9dfea68","body":"f10f7cf0de877b84"}
-{"bind":"spec/v0.2.x-languages","anchor":"test:check_json_reports_how_many_files_came_from_the_cache","symbol":"ply_core::verify::tests::check_json_reports_how_many_files_came_from_the_cache","sig":"b7882c5826d22d88","body":"41ab41bb6d07102a"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:check_json_reports_how_many_files_came_from_the_cache","symbol":"ply_core::verify::tests::check_json_reports_how_many_files_came_from_the_cache","sig":"b7882c5826d22d88","body":"81e8042e1f7a5a3a"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:concurrent_builds_leave_a_complete_cache","symbol":"ply_ast::tests::concurrent_builds_leave_a_complete_cache","sig":"87388cd440e25b2d","body":"f8d663507c978be2"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:diff_reports_acknowledged_file_changes","symbol":"ply_core::lock::tests::diff_reports_acknowledged_file_changes","sig":"05719592c8dd7b0c","body":"f7c6a7ccff2c7a4a"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:every_write_gets_its_own_temporary_file_that_pruning_recognizes","symbol":"ply_ast::cache::tests::every_write_gets_its_own_temporary_file_that_pruning_recognizes","sig":"ce4d01b8db596126","body":"176c9b4537036a03"}
