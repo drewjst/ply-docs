@@ -215,6 +215,15 @@ impl KnowledgeGraph {
                         );
                         self.graph.add_edge(doc_idx, sym_idx, GraphEdge::Anchors);
                     }
+                    // Keyed by kind: `proto:a.b` and `sym:a.b` name different
+                    // symbols.
+                    AnchorKind::Proto | AnchorKind::Table => {
+                        let sym_idx = self.intern(
+                            anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone()),
+                            GraphNode::Symbol(anchor.target.clone()),
+                        );
+                        self.graph.add_edge(doc_idx, sym_idx, GraphEdge::Anchors);
+                    }
                     AnchorKind::File => {
                         let file_idx = self.intern(
                             format!("file:{}", anchor.target),
@@ -315,7 +324,7 @@ impl KnowledgeGraph {
                     continue;
                 }
                 match anchor.kind {
-                    AnchorKind::Sym | AnchorKind::Test => {
+                    AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
                         if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
                             if target_symbols.contains(sym.fqn.as_str()) {
                                 score += 200;
@@ -818,5 +827,23 @@ mod tests {
         let ctx = compile(&[("docs/specs/dup.md", &s)], 6000);
         assert_eq!(ctx.slices.len(), 1);
         assert_eq!(ctx.slices[0].reason, "anchors `Billing::charge`");
+    }
+
+    /// A `proto` or `table` anchor is an edge to the symbol that it names. It
+    /// gets its own node, because a `sym` anchor with the same text names a
+    /// different symbol: `billing.invoices` is a path there, not a name.
+    #[test]
+    fn proto_and_table_anchors_are_edges_to_their_own_nodes() {
+        let kg = graph(&[(
+            "docs/specs/a.md",
+            &doc(
+                "spec/a",
+                "spec",
+                "",
+                "[[proto:billing.invoices]] [[table:billing.invoices]] [[sym:billing.invoices]]",
+            ),
+        )]);
+        assert_eq!(kg.graph.node_count(), 4);
+        assert_eq!(kg.graph.edge_count(), 3);
     }
 }

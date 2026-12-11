@@ -64,8 +64,8 @@ pub(super) static NORMALIZATION: Normalization = Normalization {
         transparent_kinds: &["parenthesized_expression", "parenthesized_type"],
         dropped_leaf_kinds: &[";"],
         separator_kinds: &["object_type", "interface_body"],
-        rewrite,
     }),
+    rewrite: Some(rewrite),
 };
 
 impl Language for TypeScript {
@@ -288,6 +288,11 @@ fn declaration_with_line<'t>(
     };
     let mut declaration = prefix;
     declaration.push(node);
+    // A member's meaning depends on its class or interface: the decorators,
+    // the `export` and `declare` keywords, the type parameters, and what it
+    // extends and implements. Those cover the member's declaration too,
+    // without the other members.
+    let header = matches!(kind, "class" | "interface").then(|| declaration.clone());
     add(
         pending,
         Pending {
@@ -297,17 +302,16 @@ fn declaration_with_line<'t>(
             node: line_node,
             declaration,
             body,
+            context: Vec::new(),
         },
     );
 
     // Class members are anchorable as `Class::member`, and interface method
     // signatures as `Interface::method`.
-    if matches!(kind, "class" | "interface") {
-        if let Some(body) = body_node {
-            scope.push(symbol);
-            members(body, cx, scope, pending);
-            scope.pop();
-        }
+    if let (Some(header), Some(body)) = (header, body_node) {
+        scope.push(symbol);
+        members(body, &header, cx, scope, pending);
+        scope.pop();
     }
 }
 
@@ -348,9 +352,12 @@ fn bindings<'t>(
         let mut declaration = prefix.clone();
         declaration.extend(keyword);
         declaration.push(*declarator);
-        // A function's body is its body. A value has no body apart from its
+        // A function's body is its body, and so is the body of a function
+        // that the value wraps. A value has no body apart from its
         // declaration, as for a Rust `const`.
-        let body = match function {
+        let body = match function
+            .or_else(|| wrapped_function(declarator.child_by_field_name("value"), cx.source()))
+        {
             Some(f) => f.child_by_field_name("body").into_iter().collect(),
             None => vec![*declarator],
         };
@@ -363,6 +370,7 @@ fn bindings<'t>(
                 node: line_node,
                 declaration,
                 body,
+                context: Vec::new(),
             },
         );
     }
@@ -385,10 +393,83 @@ pub(super) fn function_value(value: Option<Node<'_>>) -> Option<Node<'_>> {
     is_function(value.kind()).then_some(value)
 }
 
+/// The function that `value` wraps in a call, such as the component in
+/// `memo((props) => { ... })` or the callback in `useCallback(() => { ... },
+/// [a])`: the one function among the call's arguments. When no argument is a
+/// function and one argument is a call, as in `memo(forwardRef((props, ref)
+/// => { ... }))`, the function that call wraps.
+///
+/// A declaration hash skips the function's body, and the symbol's body is
+/// that function's body, as for a binding whose value is the function. A
+/// call with more than one function argument, such as `p.then(a, b)`, wraps
+/// none, and neither does a call of an array or promise method that
+/// [`COMPUTING_METHODS`] lists, such as `items.reduce((a, b) => a + b, 0)`:
+/// its function computes the value, so the function is part of the value.
+pub(super) fn wrapped_function<'t>(value: Option<Node<'t>>, src: &[u8]) -> Option<Node<'t>> {
+    let mut value = unparenthesized(value?)?;
+    loop {
+        if value.kind() != "call_expression" || calls_computing_method(value, src) {
+            return None;
+        }
+        // A tagged template, such as `` css`...` ``, takes no function.
+        let args = value.child_by_field_name("arguments")?;
+        let mut cursor = args.walk();
+        let args: Vec<Node<'_>> = args
+            .named_children(&mut cursor)
+            .filter_map(unparenthesized)
+            .filter(|a| !matches!(a.kind(), "comment" | "html_comment"))
+            .collect();
+        let mut functions = args.iter().filter(|a| is_function(a.kind()));
+        match (functions.next(), functions.next()) {
+            (Some(f), None) => return Some(*f),
+            (Some(_), Some(_)) => return None,
+            (None, _) => {}
+        }
+        let mut calls = args.iter().filter(|a| a.kind() == "call_expression");
+        match (calls.next(), calls.next()) {
+            (Some(call), None) => value = *call,
+            _ => return None,
+        }
+    }
+}
+
+/// The methods of JavaScript's arrays and promises that call a function to
+/// compute the value they return. A library's wrappers, such as `memo` or
+/// `debounce`, return a function, and no list of them could be complete.
+const COMPUTING_METHODS: &[&str] = &[
+    "every",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flatMap",
+    "forEach",
+    "map",
+    "reduce",
+    "reduceRight",
+    "some",
+    "sort",
+    "toSorted",
+    "then",
+    "catch",
+    "finally",
+];
+
+/// True when `call` calls a method that [`COMPUTING_METHODS`] lists, as in
+/// `items.map(f)` or `items?.map(f)`.
+fn calls_computing_method(call: Node<'_>, src: &[u8]) -> bool {
+    call.child_by_field_name("function")
+        .and_then(|f| f.child_by_field_name("property"))
+        .is_some_and(|p| COMPUTING_METHODS.contains(&super::node_text(p, src)))
+}
+
 /// Walks the body of a class or an interface. Decorators are siblings of the
-/// member that they decorate, and belong to its declaration.
+/// member that they decorate, and belong to its declaration. `header` is the
+/// member's context: the class or interface and the nodes before it.
 fn members<'t>(
     body: Node<'t>,
+    header: &[Node<'t>],
     cx: &mut Collector<'_>,
     scope: &[String],
     pending: &mut Vec<Pending<'t>>,
@@ -428,7 +509,13 @@ fn members<'t>(
                 "method",
                 f.child_by_field_name("body").into_iter().collect(),
             ),
-            ("field", None) => ("field", value.into_iter().collect()),
+            ("field", None) => (
+                "field",
+                match wrapped_function(value, cx.source()) {
+                    Some(f) => f.child_by_field_name("body").into_iter().collect(),
+                    None => value.into_iter().collect(),
+                },
+            ),
             _ => (
                 kind,
                 child.child_by_field_name("body").into_iter().collect(),
@@ -446,6 +533,7 @@ fn members<'t>(
                 node: line_node,
                 declaration,
                 body,
+                context: header.to_vec(),
             },
         );
     }
@@ -638,6 +726,7 @@ fn test_calls<'t>(
                         .and_then(|(_, f)| f.child_by_field_name("body"))
                         .into_iter()
                         .collect(),
+                    context: Vec::new(),
                 },
             );
         }
@@ -806,8 +895,111 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
                 _ => false,
             }
         }
+        // In `const Button = memo((props) => { ... })` the function is the
+        // symbol's implementation, as it is in `const f = () => { ... }`, so
+        // a declaration hash skips its body. See [`wrapped_function`].
+        "arrow_function" | "function_expression" | "generator_function"
+            if is_wrapped_function(node, e.source()) =>
+        {
+            if let Some(field) = field {
+                e.field(field);
+            }
+            e.plain_root(node);
+            true
+        }
+        // These parentheses are code, which the emitter would drop.
+        "parenthesized_expression" if parentheses_are_code(node) => {
+            if let Some(field) = field {
+                e.field(field);
+            }
+            e.open("parenthesized_expression");
+            e.children(node, false);
+            e.close();
+            true
+        }
         _ => false,
     }
+}
+
+/// True when the parentheses of `node` change what the code does:
+///
+/// - They end an optional chain. When `a` is null, `a?.b.c` is undefined and
+///   `(a?.b).c` throws. The same holds for a call, `(a?.b)()`, an index,
+///   `(a?.b)[0]`, and through a TypeScript non-null assertion, `(a?.b)!.c`.
+/// - They wrap a string statement: `"use strict";` is a directive and
+///   `("use strict");` is not.
+fn parentheses_are_code(node: Node<'_>) -> bool {
+    let Some(inner) = unparenthesized(node) else {
+        return false;
+    };
+    let mut child = node;
+    let Some(mut parent) = node.parent() else {
+        return false;
+    };
+    while parent.kind() == "non_null_expression" {
+        child = parent;
+        let Some(next) = parent.parent() else {
+            return false;
+        };
+        parent = next;
+    }
+    let field = match parent.kind() {
+        "expression_statement" => return inner.kind() == "string",
+        "member_expression" | "subscript_expression" => "object",
+        "call_expression" => "function",
+        _ => return false,
+    };
+    parent.child_by_field_name(field) == Some(child) && in_optional_chain(inner)
+}
+
+/// True when `node` is a member access, index, or call that an optional
+/// chain such as `a?.b` or `a?.()` runs through.
+fn in_optional_chain(mut node: Node<'_>) -> bool {
+    loop {
+        let next = match node.kind() {
+            "member_expression" | "subscript_expression" => "object",
+            "call_expression" => "function",
+            "non_null_expression" => {
+                let Some(inner) = node.named_child(0) else {
+                    return false;
+                };
+                node = inner;
+                continue;
+            }
+            _ => return false,
+        };
+        let mut cursor = node.walk();
+        if node
+            .children(&mut cursor)
+            .any(|c| matches!(c.kind(), "optional_chain" | "?."))
+        {
+            return true;
+        }
+        let Some(inner) = node.child_by_field_name(next) else {
+            return false;
+        };
+        node = inner;
+    }
+}
+
+/// True when `node` is the function that a binding's value wraps: see
+/// [`wrapped_function`].
+fn is_wrapped_function(node: Node<'_>, src: &[u8]) -> bool {
+    let mut ancestor = node.parent();
+    while let Some(a) = ancestor.filter(|a| {
+        matches!(
+            a.kind(),
+            "parenthesized_expression" | "arguments" | "call_expression"
+        )
+    }) {
+        ancestor = a.parent();
+    }
+    let value = ancestor.and_then(|a| match a.kind() {
+        "variable_declarator" | "public_field_definition" => a.child_by_field_name("value"),
+        "assignment_expression" => a.child_by_field_name("right"),
+        _ => None,
+    });
+    wrapped_function(value, src).is_some_and(|f| f.id() == node.id())
 }
 
 /// `node` without the parentheses around it, if any.
@@ -1056,6 +1248,203 @@ export const LIMIT = 1.5
         // Automatic semicolon insertion: without `;`, `(c)` calls `b`.
         assert_ne!(body("x = b;\n(c);"), body("x = b\n(c)"));
         assert_ne!(body("if (a) b();"), body("if (a); b();"));
+    }
+
+    /// A member means what its class or interface header says: the
+    /// decorators, `export`, the type parameters, and what the class extends
+    /// and implements. Changing the header is a signature change on each
+    /// member, while another member is not, and the member's lines stay its
+    /// own.
+    #[test]
+    fn typescript_a_member_signature_covers_its_class_or_interface_header() {
+        let src = r#"
+@Injectable({ scope: Scope.Request })
+export class Repo<T extends Row> extends Base implements Store {
+  private cache = new Map();
+  find(id: string): T { return this.cache.get(id); }
+}
+export interface Shape<T> extends Named {
+  area(unit: T): number;
+}
+"#;
+        let find = hashes(src, "Repo::find");
+        for (from, to) in [
+            ("Scope.Request", "Scope.Default"),
+            ("export class", "class"),
+            ("T extends Row", "T extends Cell"),
+            ("extends Base", "extends Other"),
+            ("implements Store", "implements Cache"),
+        ] {
+            let changed = hashes(&src.replace(from, to), "Repo::find");
+            assert_ne!(changed.0, find.0, "{from} -> {to}");
+            assert_eq!(changed.1, find.1, "{from} -> {to}");
+        }
+        let sibling = src.replace("new Map()", "new WeakMap()");
+        assert_eq!(hashes(&sibling, "Repo::find"), find);
+
+        let area = hashes(src, "Shape::area");
+        for (from, to) in [("extends Named", "extends Sized"), ("<T>", "<T = number>")] {
+            assert_ne!(
+                hashes(&src.replace(from, to), "Shape::area").0,
+                area.0,
+                "{from} -> {to}"
+            );
+        }
+
+        let idx = index(src);
+        let find = unique(&idx, "Repo::find");
+        assert_eq!((find.start_line, find.end_line), (5, 5));
+
+        // Declarations of an interface merge, and a method declared in more
+        // than one of them covers each header.
+        let merged = "export interface Doc {\n  get(k: string): string;\n}\nexport interface Doc extends Base {\n  get(k: number): string;\n}\n";
+        assert_ne!(
+            hashes(merged, "Doc::get").0,
+            hashes(&merged.replace("Base", "Other"), "Doc::get").0
+        );
+    }
+
+    /// `const Button = memo((props) => { ... })` is a component, and its body
+    /// is the body of the function that `memo` wraps, as in `const Button =
+    /// (props) => { ... }`. The call around the function stays in the
+    /// signature. A call that takes more than one function wraps none of
+    /// them, so its functions stay in both hashes.
+    #[test]
+    fn typescript_the_function_a_value_wraps_is_its_body() {
+        let src = r#"
+export const Button = memo((props: Props) => {
+  return props.label.toUpperCase();
+});
+export const Input = memo(forwardRef((props, ref) => {
+  return ref.current;
+}), same);
+export const onSave = useCallback(() => {
+  save(a);
+}, [a]);
+export const outcome = load().then((r) => r.ok, (e) => e.code);
+export const both = all(memo(() => {
+  first();
+}), memo(() => {
+  second();
+}));
+export class Form {
+  submit = debounce(() => {
+    send(1);
+  }, 300);
+}
+"#;
+        let check = |target: &str, body: (&str, &str), sig: (&str, &str)| {
+            let base = hashes(src, target);
+            let edited = hashes(&src.replace(body.0, body.1), target);
+            assert_eq!(edited.0, base.0, "{target}: {body:?}");
+            assert_ne!(edited.1, base.1, "{target}: {body:?}");
+            let wrapper = hashes(&src.replace(sig.0, sig.1), target);
+            assert_ne!(wrapper.0, base.0, "{target}: {sig:?}");
+            assert_eq!(wrapper.1, base.1, "{target}: {sig:?}");
+        };
+        check(
+            "Button",
+            ("toUpperCase", "toLowerCase"),
+            ("memo((props: Props)", "observer((props: Props)"),
+        );
+        check(
+            "Button",
+            ("toUpperCase", "toLowerCase"),
+            ("(props: Props)", "(props: Other)"),
+        );
+        check(
+            "Input",
+            ("ref.current", "ref.previous"),
+            ("same);", "equal);"),
+        );
+        check("onSave", ("save(a)", "save(b)"), ("[a]", "[a, b]"));
+        check("Form::submit", ("send(1)", "send(2)"), ("300", "500"));
+
+        for (target, from, to) in [
+            ("outcome", "r.ok", "r.fail"),
+            ("both", "first()", "third()"),
+        ] {
+            let base = hashes(src, target);
+            let edited = hashes(&src.replace(from, to), target);
+            assert_ne!(edited.0, base.0, "{target}");
+            assert_ne!(edited.1, base.1, "{target}");
+        }
+
+        // An array or promise method calls its function to compute the value,
+        // so the function is part of the value, in both hashes.
+        for method in [
+            "every",
+            "filter",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "flatMap",
+            "forEach",
+            "map",
+            "reduce",
+            "reduceRight",
+            "some",
+            "sort",
+            "toSorted",
+            "then",
+            "catch",
+            "finally",
+        ] {
+            let value = |n: u8| {
+                format!("export const total = items?.{method}((a, b) => {{\n  return a + {n};\n}}, 0);\n")
+            };
+            let (one, two) = (hashes(&value(1), "total"), hashes(&value(2), "total"));
+            assert_ne!(one.0, two.0, "{method}");
+            assert_ne!(one.1, two.1, "{method}");
+        }
+        let wrapped = |n: u8| format!("export const total = all(items.map((a) => a + {n}));\n");
+        assert_ne!(
+            hashes(&wrapped(1), "total").0,
+            hashes(&wrapped(2), "total").0
+        );
+    }
+
+    /// Parentheses around an optional chain end it, and parentheses around a
+    /// string statement keep it from being a directive. Those are code, while
+    /// other parentheses around the same expressions are formatting.
+    #[test]
+    fn typescript_parentheses_that_end_an_optional_chain_are_code() {
+        let body = |b: &str| {
+            hashes(
+                &format!(
+                    "export function f(a) {{
+{b}
+}}"
+                ),
+                "f",
+            )
+            .1
+        };
+        for (parenthesized, chained) in [
+            ("return (a?.b).c;", "return a?.b.c;"),
+            ("return (a?.b)();", "return a?.b();"),
+            ("return (a?.[0])[1];", "return a?.[0][1];"),
+            ("return (a?.()).c;", "return a?.().c;"),
+            ("return (a?.b.c).d;", "return a?.b.c.d;"),
+            ("return (a?.b)!.c;", "return a?.b!.c;"),
+            ("return (a?.b!).c;", "return a?.b!.c;"),
+            ("(\"use strict\");\nreturn a;", "\"use strict\";\nreturn a;"),
+        ] {
+            assert_ne!(body(parenthesized), body(chained), "{parenthesized}");
+        }
+        for (a, b) in [
+            ("return ((a?.b)).c;", "return (a?.b).c;"),
+            ("return ((a?.b).c).d;", "return (a?.b).c.d;"),
+            ("return (a.b).c;", "return a.b.c;"),
+            ("return (a?.b);", "return a?.b;"),
+            ("return (a?.b)!;", "return a?.b!;"),
+            ("return a[(b?.c)];", "return a[b?.c];"),
+            ("return f((a?.b));", "return f(a?.b);"),
+            ("a = (\"s\");", "a = \"s\";"),
+        ] {
+            assert_eq!(body(a), body(b), "{a}");
+        }
     }
 
     /// Prettier turns `a || (b || c)` into `a || b || c`, which nests the

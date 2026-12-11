@@ -29,7 +29,7 @@ use crate::SymbolRecord;
 
 /// The version of the cache file's layout. A cache with another version is
 /// ignored.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// A cache file that no run has read or written for this long belongs to a
 /// repository that was moved or deleted, and is removed.
@@ -148,6 +148,7 @@ fn running_binary() -> Option<(String, String)> {
 struct CachedSymbol {
     segments: Vec<String>,
     kind: String,
+    kinds: Vec<String>,
     is_test: bool,
     line: usize,
     start_line: usize,
@@ -186,6 +187,7 @@ impl Entry {
                 .map(|s| CachedSymbol {
                     segments: s.segments.clone(),
                     kind: s.kind.clone(),
+                    kinds: s.kinds.clone(),
                     is_test: s.is_test,
                     line: s.line,
                     start_line: s.start_line,
@@ -210,6 +212,7 @@ impl Entry {
                 fqn: s.segments.join("::"),
                 segments: s.segments,
                 kind: s.kind,
+                kinds: s.kinds,
                 is_test: s.is_test,
                 file: rel.to_path_buf(),
                 line: s.line,
@@ -229,6 +232,7 @@ impl Entry {
                 fqn: s.segments.join("::"),
                 segments: s.segments.clone(),
                 kind: s.kind.clone(),
+                kinds: s.kinds.clone(),
                 is_test: s.is_test,
                 file: rel.to_path_buf(),
                 line: s.line,

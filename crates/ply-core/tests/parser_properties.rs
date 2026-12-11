@@ -395,6 +395,15 @@ fn adversarial_docs(n: usize) -> Vec<(&'static str, String)> {
         ("nested YAML", format!("---\nid: {}\n---\n", "[".repeat(n))),
         ("unclosed fences", "```\n~~~~\n".repeat(n / 9)),
         ("headings", "# h [[sym:a]]\n".repeat(n / 14)),
+        (
+            "anchors between code spans",
+            "`a` [[sym:a]] ".repeat(n / 14),
+        ),
+        ("anchors in raw HTML", "<b>[[sym:a]]</b> ".repeat(n / 17)),
+        (
+            "anchors in nested links",
+            format!("{}a](b)", "[[sym:a]] [".repeat(n / 11)),
+        ),
     ]
 }
 

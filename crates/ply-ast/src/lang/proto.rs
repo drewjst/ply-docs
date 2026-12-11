@@ -22,8 +22,15 @@ use std::path::Path;
 use tree_sitter::Node;
 
 use super::{named, Collector, Emitter, Item, Language, Manifests, Normalization, Structure};
+use crate::SymbolRecord;
 
 pub struct Proto;
+
+/// True when a `[[proto:...]]` anchor can name `symbol`: any symbol that this
+/// adapter indexed, and no symbol of another language with the same name.
+pub fn is_proto_anchor_target(symbol: &SymbolRecord) -> bool {
+    Proto.owns(&symbol.file)
+}
 
 static NORMALIZATION: Normalization = Normalization {
     comment_kinds: &["comment"],
@@ -36,8 +43,8 @@ static NORMALIZATION: Normalization = Normalization {
         transparent_kinds: &[],
         dropped_leaf_kinds: &[],
         separator_kinds: &[],
-        rewrite,
     }),
+    rewrite: Some(rewrite),
 };
 
 impl Language for Proto {
@@ -127,6 +134,7 @@ fn emit_leaf(node: Node<'_>, kind: &'static str, cx: &mut Collector<'_>, scope: 
         node,
         declaration: vec![node],
         body: Vec::new(),
+        context: Vec::new(),
     });
 }
 
@@ -155,6 +163,7 @@ fn message(node: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
         node,
         declaration,
         body: vec![body],
+        context: Vec::new(),
     });
 
     scope.push(name);
@@ -190,6 +199,7 @@ fn enumeration(node: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) 
         node,
         declaration: vec![node],
         body: vec![body],
+        context: Vec::new(),
     });
     scope.push(name);
     for value in named_children(body).filter(|c| c.kind() == "enum_field") {
@@ -214,6 +224,7 @@ fn service(node: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
         node,
         declaration: vec![node],
         body,
+        context: Vec::new(),
     });
     scope.push(name);
     for rpc in named_children(node).filter(|c| c.kind() == "rpc") {
@@ -402,6 +413,68 @@ extend google.protobuf.FieldOptions { string unit = 50000; }
         assert!(matches!(idx.resolve("Invoice::id"), Resolution::Ambiguous(v) if v.len() == 2));
         assert_eq!(
             unique(&idx, "proto/billing.proto::Invoice::id").file,
+            std::path::PathBuf::from("proto/billing.proto")
+        );
+    }
+
+    /// A `[[proto:...]]` anchor names a definition as a `.proto` file writes
+    /// it, with dots, and only a definition from a `.proto` file: a Rust type
+    /// with the same name matches a `sym` anchor, not a `proto` one. A file
+    /// path before `::` still picks one of two copies of a package.
+    #[test]
+    fn proto_anchors_name_definitions_from_proto_files_only() {
+        let idx = SymbolIndex::from_sources(&[
+            ("proto/billing/v1/billing.proto", BASE),
+            ("src/invoice.rs", "pub struct Invoice;\n"),
+        ])
+        .unwrap();
+        let fqn = |target: &str| match idx.resolve_proto(target) {
+            Resolution::Unique(s) => s.fqn.clone(),
+            other => panic!("expected `{target}` to resolve uniquely, got {other:?}"),
+        };
+        assert_eq!(fqn("billing.v1.Invoice"), "billing::v1::Invoice");
+        assert_eq!(fqn(".billing.v1.Invoice"), "billing::v1::Invoice");
+        assert_eq!(
+            fqn("billing.v1.Invoice.amount_cents"),
+            "billing::v1::Invoice::amount_cents"
+        );
+        assert_eq!(
+            fqn("billing.v1.BillingService.Charge"),
+            "billing::v1::BillingService::Charge"
+        );
+        assert_eq!(
+            fqn("billing.v1.Invoice.Status.STATUS_PAID"),
+            "billing::v1::Invoice::Status::STATUS_PAID"
+        );
+        assert!(matches!(idx.resolve("Invoice"), Resolution::Ambiguous(v) if v.len() == 2));
+        assert_eq!(fqn("Invoice"), "billing::v1::Invoice");
+        // Protobuf scopes an enum value next to its enum; the anchor names it
+        // under the enum, as a `sym` anchor does.
+        for missing in [
+            "billing.v2.Invoice",
+            "billing..Invoice",
+            "billing.v1.Invoice.STATUS_PAID",
+        ] {
+            assert_eq!(idx.resolve_proto(missing), Resolution::Missing, "{missing}");
+        }
+
+        let src = "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice { string id = 1; }\n";
+        let copies = SymbolIndex::from_sources(&[
+            ("proto/billing.proto", src),
+            ("third_party/billing.proto", src),
+        ])
+        .unwrap();
+        assert!(matches!(
+            copies.resolve_proto("billing.v1.Invoice"),
+            Resolution::Ambiguous(v) if v.len() == 2
+        ));
+        let Resolution::Unique(qualified) =
+            copies.resolve_proto("proto/billing.proto::billing.v1.Invoice")
+        else {
+            panic!("a file path must pick one copy");
+        };
+        assert_eq!(
+            qualified.file,
             std::path::PathBuf::from("proto/billing.proto")
         );
     }
