@@ -358,12 +358,22 @@ fn whether_a_proto_anchor_is_unchecked_is_decided_per_doc() {
     );
     repo.write(
         "docs/a.md",
-        &doc("inv/a", "invariant", "active", "[[proto:billing.v1.Invoice]]"),
+        &doc(
+            "inv/a",
+            "invariant",
+            "active",
+            "[[proto:billing.v1.Invoice]]",
+        ),
     );
     repo.ack();
     repo.write(
         "docs/b.md",
-        &doc("inv/b", "invariant", "active", "[[proto:billing.v1.Invoice]]"),
+        &doc(
+            "inv/b",
+            "invariant",
+            "active",
+            "[[proto:billing.v1.Invoice]]",
+        ),
     );
     fs::remove_file(repo.root.join("src/billing.proto")).unwrap();
     let snapshot = repo.snapshot(50);
