@@ -33,6 +33,16 @@ step "PR report action scripts"
 cargo build -q --locked -p ply-docs
 scripts/action/test.sh target/debug/ply
 
+# Every spec step has a state, and docs/ROADMAP.md's step table matches the
+# specs. Uses the binary that the step before this one built.
+step "roadmap steps"
+if command -v node >/dev/null 2>&1; then
+  node scripts/site/steps.test.js target/debug/ply
+else
+  echo "node is not installed, so the roadmap's step states are unchecked" >&2
+  exit 1
+fi
+
 step "rustdoc"
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked
 

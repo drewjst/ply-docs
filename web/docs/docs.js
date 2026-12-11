@@ -13,7 +13,7 @@
   const GROUPS = [
     { kind: 'invariant', title: 'Invariants', note: 'Rules the code must keep. They bind, and agents can’t edit them.' },
     { kind: 'contract', title: 'Contracts', note: 'Interfaces that other repositories rely on.' },
-    { kind: 'doc', title: 'Architecture', note: 'How the pieces fit together.' },
+    { kind: 'doc', title: 'Architecture and roadmap', note: 'How the pieces fit together, and what is shipped and next.' },
     { kind: 'adr', title: 'Decision records', note: 'What was decided, and why.' },
     { kind: 'spec', title: 'Specs', note: 'Designs for each release, from draft to implemented.' },
   ];
@@ -78,9 +78,11 @@
       el('p', { class: 'lede-2' }, [
         'Open a doc to read it as people do, or as the Markdown an agent reads. Each doc lists the code it names and the files whose agents receive it. ',
         el('a', { href: '#/context' }, 'Agent context'),
-        ' shows the bundle an agent gets for each file, and ',
+        ' shows the bundle an agent gets for each file, ',
         el('a', { href: '#/graph' }, 'Graph'),
-        ' shows every link at once.',
+        ' shows every link at once, and ',
+        el('a', { href: '#/roadmap' }, 'Roadmap'),
+        ' shows what is shipped and what comes next.',
       ]),
     ];
     for (const { g, docs } of groups()) {
@@ -88,12 +90,14 @@
         el('h2', { text: g.title }),
         g.note ? el('p', { class: 'group-note', text: g.note }) : null,
         el('ul', { class: 'doc-rows' }, docs.map((d) => {
-          const tests = (anchorsByDoc.get(d.id) || []).filter((a) => a.node.kind === 'test').length;
+          // Links to code only: `d.anchors` also counts links to other docs.
+          const code = anchorsByDoc.get(d.id) || [];
+          const tests = code.filter((a) => a.node.kind === 'test').length;
           return el('li', null, el('a', { class: 'doc-row', href: `#/docs/${d.id}`, 'data-auth': auth(d.authority) }, [
             el('span', { class: 'doc-row-title', text: d.title }),
             el('span', { class: 'doc-row-meta' }, [
               el('span', { text: d.status[0].toUpperCase() + d.status.slice(1) }),
-              el('span', { text: d.anchors ? plural(d.anchors, 'link to code', 'links to code') : 'No links to code' }),
+              el('span', { text: code.length ? plural(code.length, 'link to code', 'links to code') : 'No links to code' }),
               tests ? el('span', { text: plural(tests, 'test', 'tests') }) : null,
               el('span', { text: reachLine(d) }),
             ]),

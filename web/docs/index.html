@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ply docs</title>
-  <meta name="description" content="Ply's own docs, checked against its code: read each doc as people or agents read it, see the context an agent gets for each file, and see every link between docs, code, and tests.">
+  <meta name="description" content="Ply's own docs, checked against its code: read each doc as people or agents read it, see the context an agent gets for each file, see every link between docs, code, and tests, and see the roadmap with the state of every spec step.">
   <meta name="color-scheme" content="light dark">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -27,6 +27,7 @@
       <a href="#/docs" data-tab="docs">Docs</a>
       <a href="#/context" data-tab="context">Agent context</a>
       <a href="#/graph" data-tab="graph">Graph</a>
+      <a href="#/roadmap" data-tab="roadmap">Roadmap</a>
     </nav>
     <p class="bar-meta" id="meta"></p>
     <nav class="bar-links" aria-label="Elsewhere">
@@ -131,6 +132,12 @@
       </div>
     </section>
 
+    <section class="view" id="view-roadmap" data-view="roadmap" aria-label="Roadmap" hidden>
+      <main class="roadmap-scroll" tabindex="-1">
+        <div class="roadmap-page" id="roadmap"></div>
+      </main>
+    </section>
+
   </div>
 
   <script src="site-data.js"></script>
@@ -138,5 +145,6 @@
   <script src="docs.js"></script>
   <script src="context.js"></script>
   <script src="graph.js"></script>
+  <script src="roadmap.js"></script>
 </body>
 </html>
