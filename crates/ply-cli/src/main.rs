@@ -1723,18 +1723,23 @@ mod tests {
     /// The first-run gap: `ply init` in a Go module with its code at the
     /// root wrote `src`, `crates`, and `packages`, none of which existed, and
     /// `ply check` then indexed no files, said nothing, and passed. After
-    /// `ply init`, the module's function must be indexed and anchorable.
+    /// `ply init`, the module's function must be indexed and anchorable, also
+    /// when a git worktree under `.claude/worktrees/` holds a copy of it.
     #[test]
     fn cmd_init_in_a_go_module_at_the_root_indexes_its_code() {
         let root = env::temp_dir().join(format!("ply-cli-init-go-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("go.mod"), "module example.com/x\n\ngo 1.22\n").unwrap();
-        fs::write(
-            root.join("main.go"),
-            "package main\n\nfunc Hello() string { return \"hi\" }\n",
-        )
-        .unwrap();
+        let worktree = root.join(".claude/worktrees/a");
+        fs::create_dir_all(&worktree).unwrap();
+        for dir in [&root, &worktree] {
+            fs::write(dir.join("go.mod"), "module example.com/x\n\ngo 1.22\n").unwrap();
+            fs::write(
+                dir.join("main.go"),
+                "package main\n\nfunc Hello() string { return \"hi\" }\n",
+            )
+            .unwrap();
+        }
+        fs::write(worktree.join(".git"), "gitdir: ../../../.git/worktrees/a\n").unwrap();
 
         assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
         let cfg = PlyConfig::load_or_default(&root).unwrap();

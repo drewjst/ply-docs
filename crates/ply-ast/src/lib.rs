@@ -517,6 +517,12 @@ impl SymbolIndex {
 /// A root or a linked file that resolves outside `repo_root` is not read: a
 /// repository under review could otherwise pull any file the user can read
 /// into the index and every view built from it. It is listed in `outside`.
+///
+/// A directory below a root that holds its own `.git`, such as a git
+/// worktree, a submodule, or a nested clone, is another checkout and is not
+/// walked. A worktree under `.claude/worktrees/` holds a full copy of the
+/// code, so walking it would make every anchor into the copied code
+/// ambiguous. A root that names such a directory is still walked.
 fn walk(
     repo_root: &Path,
     code_roots: &[String],
@@ -547,7 +553,8 @@ fn walk(
             .filter_entry(|e| {
                 e.depth() == 0
                     || !e.file_type().is_dir()
-                    || !is_skipped_dir_name(&e.file_name().to_string_lossy())
+                    || !(is_skipped_dir_name(&e.file_name().to_string_lossy())
+                        || e.path().join(".git").exists())
             })
             .filter_map(Result::ok)
         {
@@ -1668,6 +1675,53 @@ mod tests {
         let idx = SymbolIndex::build_from_repo(&repo.0, &[".".to_string()]).unwrap();
         let fqns: Vec<&str> = idx.symbols().iter().map(|s| s.fqn.as_str()).collect();
         assert_eq!(fqns, vec!["src::main::live"]);
+    }
+
+    /// `ply init` writes `code = ["."]` for a repository with its code at
+    /// the root, and a git worktree under `.claude/worktrees/` holds a full
+    /// copy of that code, so indexing the copy made every anchor into the
+    /// code ambiguous. A directory below a root that holds its own `.git` is
+    /// another checkout and is skipped. Other dot folders are still walked,
+    /// and a root that names a nested checkout is indexed.
+    #[test]
+    fn build_from_repo_skips_nested_checkouts() {
+        let repo = TempRepo::new("nested_checkouts");
+        repo.write(
+            "main.go",
+            b"package main\n\nfunc Hello() string { return \"hi\" }\n",
+        );
+        repo.write(
+            ".github/scripts/release.py",
+            b"def release():\n    return 1\n",
+        );
+        repo.write(
+            ".claude/worktrees/a/.git",
+            b"gitdir: ../../../.git/worktrees/a\n",
+        );
+        repo.write(
+            ".claude/worktrees/a/main.go",
+            b"package main\n\nfunc Hello() string { return \"hi\" }\n",
+        );
+        repo.write("third_party/lib/.git/HEAD", b"ref: refs/heads/main\n");
+        repo.write("third_party/lib/util.py", b"def helper():\n    return 2\n");
+
+        let idx = SymbolIndex::build_from_repo(&repo.0, &[".".to_string()]).unwrap();
+        let mut files: Vec<PathBuf> = idx.symbols().iter().map(|s| s.file.clone()).collect();
+        files.sort();
+        files.dedup();
+        assert_eq!(
+            files,
+            [
+                PathBuf::from(".github/scripts/release.py"),
+                PathBuf::from("main.go"),
+            ]
+        );
+        assert_eq!(unique(&idx, "Hello").file, PathBuf::from("main.go"));
+
+        let named =
+            SymbolIndex::build_from_repo(&repo.0, &["third_party/lib".to_string()]).unwrap();
+        assert_eq!(named.total_files(), 1);
+        assert!(matches!(named.resolve("helper"), Resolution::Unique(_)));
     }
 
     #[test]
