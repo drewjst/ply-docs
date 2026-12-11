@@ -653,9 +653,40 @@ pub fn verify(
         }
     }
 
+    push_code_root_notes(&mut report, repo_root, cfg);
     push_index_notes(&mut report, syms);
 
     report
+}
+
+/// Notes each code root that `ply.toml` lists and that doesn't exist. Ply
+/// indexes nothing under such a root, so without the note a repository whose
+/// code sits elsewhere checks clean with no source files indexed. The default
+/// roots are a guess about the layout, so a missing default isn't reported.
+fn push_code_root_notes(report: &mut Report, repo_root: &Path, cfg: &PlyConfig) {
+    if !cfg.project.code_is_explicit {
+        return;
+    }
+    for root in &cfg.project.code {
+        if repo_root.join(root).exists() {
+            continue;
+        }
+        report.diagnostics.push(Diagnostic {
+            severity: Severity::Note,
+            code: "N_MISSING_CODE_ROOT",
+            message: format!(
+                "code root `{root}` does not exist, so no source files under it are indexed"
+            ),
+            path: "ply.toml".to_string(),
+            line: 0,
+            help: Some(
+                "set `code` to the folders that hold your source files, or to [\".\"] for the whole repository"
+                    .to_string(),
+            ),
+            doc: None,
+            anchor: None,
+        });
+    }
 }
 
 /// Resolves a `sym`, `test`, or `file` anchor of an unlocked doc: `Ok` when
@@ -1479,6 +1510,57 @@ mod tests {
             report.diagnostics
         );
         assert!(report.passes(true), "{:?}", report.diagnostics);
+    }
+
+    /// A Go module with its code at the root, checked with the code roots
+    /// that an older `ply init` wrote, indexed nothing and passed with no
+    /// diagnostic. A code root that `ply.toml` lists and that doesn't exist
+    /// must be named, without failing `--strict`. The default roots are a
+    /// guess, so when `ply.toml` is absent or doesn't list `code`, a missing
+    /// default stays silent and a repository with no `ply.toml` checks as it
+    /// did before.
+    #[test]
+    fn code_roots_that_ply_toml_lists_and_that_do_not_exist_are_noted() {
+        let root =
+            std::env::temp_dir().join(format!("ply-verify-code-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let notes = |cfg: &PlyConfig| -> (Vec<String>, bool) {
+            let report = verify(&root, &graph(&[]), &index(""), &LockState::Missing, cfg);
+            let missing = report
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "N_MISSING_CODE_ROOT")
+                .map(|d| {
+                    assert_eq!(d.severity, Severity::Note);
+                    assert_eq!(d.path, "ply.toml");
+                    d.message.clone()
+                })
+                .collect();
+            (missing, report.passes(true))
+        };
+        let parsed = |raw: &str| -> PlyConfig { toml::from_str(raw).unwrap() };
+
+        let (listed, strict_passes) =
+            notes(&parsed("[project]\ncode = [\"src\", \"lib\", \"cmd\"]\n"));
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed[0].contains("`lib`"), "{listed:?}");
+        assert!(listed[1].contains("`cmd`"), "{listed:?}");
+        assert!(strict_passes);
+
+        let (listed, _) = notes(&parsed("[project]\ncode = [\"crates\", \"packages\"]\n"));
+        assert_eq!(listed.len(), 2, "{listed:?}");
+
+        assert_eq!(
+            notes(&parsed("[project]\ncode = [\"src\"]\n")).0,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            notes(&parsed("[project]\nname = \"x\"\n")).0,
+            Vec::<String>::new()
+        );
+        assert_eq!(notes(&PlyConfig::default()).0, Vec::<String>::new());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// `ply check --json` says how many files came from the cache, so a CI
