@@ -515,7 +515,9 @@ code, kbd, pre { font-family: var(--mono); }
 .prose pre { font-size: 12.5px; line-height: 1.5; background: var(--paper-2); padding: 10px 12px; border-radius: 6px; overflow-x: auto; }
 .prose pre code { background: none; padding: 0; font-size: inherit; }
 .prose table { border-collapse: collapse; font-family: var(--sans); font-size: 13px; display: block; overflow-x: auto; }
-.prose th, .prose td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+/* A cell breaks between words, so a narrow column can't stack a word letter by
+   letter; a table wider than the page scrolls sideways instead. */
+.prose th, .prose td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; overflow-wrap: break-word; }
 .prose blockquote { margin: 0.6em 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--ink-2); }
 
 /* Anchor references inside prose. */
@@ -824,6 +826,54 @@ code, kbd, pre { font-family: var(--mono); }
 .graph.focusing .e:not(.hot) { opacity: 0.06; }
 .graph.focusing .e.hot { opacity: 0.95; }
 
+/* Roadmap view. A step's color names its state, and the state word is
+   always written beside it. */
+
+[data-step="shipped"] { --state: var(--clean); }
+[data-step="next"] { --state: var(--warn); }
+[data-step="later"] { --state: var(--ink-3); }
+[data-step="dropped"] { --state: var(--ink-3); }
+
+.roadmap-scroll { height: 100%; overflow-y: auto; background: var(--paper); outline: none; }
+.roadmap-page { max-width: 920px; padding: 36px 40px 80px; }
+.step-counts { list-style: none; margin: 26px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.step-count { padding: 10px 12px 11px; border: 1px solid var(--line); border-top: 3px solid var(--state); border-radius: 6px; }
+.step-count b { display: block; font: 600 30px/1.1 var(--serif); }
+.step-count-state { display: block; font-weight: 600; font-size: 13.5px; }
+.step-count-note { display: block; margin-top: 2px; font-size: 12px; color: var(--ink-3); }
+.roadmap-page .lede-2 { margin-top: 14px; }
+
+.road-spec { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.road-spec-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 20px; }
+.road-spec-head h3 { margin: 0; font: 600 17.5px/1.3 var(--serif); }
+.road-spec-head h3 a { color: var(--ink); text-decoration: none; }
+.road-spec-head h3 a:hover { text-decoration: underline; }
+.road-spec-meta { margin: 0; font-size: 12.5px; color: var(--ink-3); }
+.steps { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 5px; }
+.step { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; align-items: baseline; font-size: 14px; }
+.step-state {
+  justify-self: start;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--state) 55%, transparent);
+  background: color-mix(in srgb, var(--state) 12%, var(--paper));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+.step-label { font: 500 12.5px var(--mono); color: var(--ink-3); margin-right: 4px; }
+.step-title { color: var(--ink); text-decoration: none; }
+a.step-title:hover { text-decoration: underline; }
+.step-title code { font-size: 0.86em; background: var(--paper-2); padding: 1px 4px; border-radius: 3px; }
+.step[data-step="later"] .step-title { color: var(--ink-2); }
+.step[data-step="dropped"] .step-title { color: var(--ink-3); text-decoration: line-through; }
+.road-nosteps { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--ink-2); }
+.road-doc { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--line); }
+.road-doc-source { margin: 0 0 6px; font-size: 13px; color: var(--ink-3); }
+/* Tables take the page's width; text keeps the reading width. */
+.road-doc .prose { max-width: none; }
+.road-doc .prose > :not(table) { max-width: 68ch; }
+
 @media (max-width: 900px) {
   .graph-page { height: auto; }
   .graph-head { padding: 18px 16px 12px; }
@@ -834,4 +884,7 @@ code, kbd, pre { font-family: var(--mono); }
   .reader { overflow: visible; }
   .doc-row { grid-template-columns: minmax(0, 1fr); }
   .doc-row-meta { justify-content: flex-start; }
+  .roadmap-scroll { height: auto; overflow: visible; }
+  .roadmap-page { padding: 22px 16px 48px; }
+  .step-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
