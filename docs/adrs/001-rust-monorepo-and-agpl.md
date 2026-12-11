@@ -1,8 +1,9 @@
 ---
 id: adr/001-rust-monorepo-and-agpl
 kind: adr
-status: accepted
+status: superseded
 authority: historical
+superseded_by: adr/004-apache-2-license
 owners: ["@drewjst"]
 tags: ["architecture", "rust", "licensing"]
 ---

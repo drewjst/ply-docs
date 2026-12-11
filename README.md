@@ -318,4 +318,4 @@ The [Roadmap tab](https://drewjst.github.io/ply-docs/docs/#/roadmap) of the docs
 
 ## License
 
-Dual-licensed under **GNU AGPL-3.0** (`AGPL-3.0-only`) and an optional **Commercial License**. See [LICENSE](./LICENSE) and [LICENSING.md](./LICENSING.md) for details.
+Licensed under the **Apache License, Version 2.0** (`Apache-2.0`). See [LICENSE](./LICENSE), [NOTICE](./NOTICE), and [LICENSING.md](./LICENSING.md) for details.

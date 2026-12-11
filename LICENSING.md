@@ -1,21 +1,21 @@
 # Licensing
 
-**Ply** is dual-licensed to keep the developer tool genuinely open source while preventing proprietary SaaS repackaging without contributing back.
+All source code in this repository is licensed under the **Apache License, Version 2.0** (`Apache-2.0`). See [LICENSE](./LICENSE) for the full text and [NOTICE](./NOTICE) for required attribution notices.
 
-## 1. Open Source License: GNU AGPL-3.0
+## What Apache-2.0 grants
 
-All source code in this repository is licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). See [LICENSE](./LICENSE) for the full text.
+- You may freely use, inspect, modify, embed, and distribute the Ply CLI, crates, LSP server, local UI, and GitHub Action in personal, open-source, or commercial repositories.
+- Redistributions and derivative works must keep the copyright header, a copy of [LICENSE](./LICENSE), and the attribution notice from [NOTICE](./NOTICE).
+- Section 3 grants patent rights for contributions and terminates those patent rights if a recipient files patent litigation alleging infringement by the work.
+- Section 5 covers inbound contributions under `Apache-2.0` without requiring a separate contributor license agreement.
 
-Under AGPL-3.0:
-- You may freely use, inspect, fork, and run the Ply CLI, LSP, MCP server, and local UI for personal, open-source, or internal company repositories.
-- If you modify Ply and distribute it **or offer it as a hosted / network service**, you must make the complete corresponding source code of your modified version available under AGPL-3.0.
+## Trademarks and scope
 
-## 2. Commercial License
-
-If your organization wants to embed Ply into proprietary software, run a modified closed-source internal/hosted service without AGPL-3.0 copyleft obligations, or license enterprise federation features, a separate commercial license is available directly from the copyright holder.
+- Per Section 6 of `Apache-2.0`, this license does not grant permission to use the trade names, trademarks, service marks, or product names of the project except as required to describe the origin of the work and reproduce [NOTICE](./NOTICE).
+- This repository covers the open-source single-repository CLI, crates, and open client schemas. Any multi-repository hosted services or commercial offerings live outside this repository under their own terms.
 
 Contact: `drew.jst@gmail.com`
 
 ---
 
-Copyright (c) 2026 Andrew. All rights reserved under dual-licensing terms.
+Copyright 2026 Andrew. Licensed under the Apache License, Version 2.0.
