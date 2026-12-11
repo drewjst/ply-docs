@@ -293,32 +293,41 @@ const ROOT_MANIFESTS: &[&str] = &[
 
 /// The code roots that `ply init` writes, and why.
 ///
-/// It writes the default roots that exist. When none exists and the
-/// repository root holds a manifest from [`ROOT_MANIFESTS`] or a source file
-/// that a language adapter reads, as a Go module with its packages at the top
-/// does, the root itself is the code root. Otherwise it writes the defaults,
-/// and `ply check` notes each one that doesn't exist.
+/// It writes the default roots that hold a source file that Ply indexes. A
+/// default folder that holds none, such as a `packages/` folder of packaging
+/// files, would index nothing without a note, so it doesn't count. When no
+/// default root holds code and the repository root holds a manifest from
+/// [`ROOT_MANIFESTS`] or a source file that a language adapter reads, as a Go
+/// module with its packages at the top does, the root itself is the code
+/// root. Otherwise it writes the defaults, and `ply check` notes each one that
+/// doesn't exist.
 fn init_code_roots(root: &Path, defaults: &[String]) -> Result<(Vec<String>, String)> {
-    let existing: Vec<String> = defaults
-        .iter()
-        .filter(|d| root.join(d).is_dir())
-        .cloned()
-        .collect();
-    if !existing.is_empty() {
-        return Ok((existing, "the default code roots that exist".to_string()));
+    let mut with_code: Vec<String> = Vec::new();
+    for default in defaults {
+        if root.join(default).is_dir()
+            && SymbolIndex::build_from_repo(root, std::slice::from_ref(default))?.total_files() > 0
+        {
+            with_code.push(default.clone());
+        }
+    }
+    if !with_code.is_empty() {
+        return Ok((
+            with_code,
+            "the default code roots that hold source files".to_string(),
+        ));
     }
     let defaults_named = defaults.join(", ");
     if let Some(marker) = root_project_marker(root)? {
         return Ok((
             vec![".".to_string()],
             format!(
-                "{marker} is at the repository root, and none of the default code roots ({defaults_named}) exists"
+                "{marker} is at the repository root, and none of the default code roots ({defaults_named}) holds source files"
             ),
         ));
     }
     Ok((
         defaults.to_vec(),
-        "none of them exists; set `code` in ply.toml to the folders that hold your source files"
+        "none of them holds source files; set `code` in ply.toml to the folders that hold your source files"
             .to_string(),
     ))
 }
@@ -1744,20 +1753,33 @@ mod tests {
         assert!(codes.is_empty(), "{codes:?}");
     }
 
-    /// `ply init` writes the default code roots that exist, and only those.
-    /// When none exists, a manifest or an indexed source file at the root
-    /// makes the root the code root. With neither, the defaults stay, and
-    /// `ply check` names each missing one in a note that `--strict` passes.
+    /// `ply init` writes the default code roots that hold an indexed source
+    /// file, and only those: a default folder with no source file in it
+    /// would index nothing, and `ply check` doesn't note a folder that
+    /// exists. When no default root holds code, a manifest or an indexed
+    /// source file at the root makes the root the code root. With neither,
+    /// the defaults stay, and `ply check` names each missing one in a note
+    /// that `--strict` passes.
     #[test]
     fn cmd_init_writes_code_roots_that_exist_or_the_root() {
         let defaults = ["src", "crates", "packages"];
         let cases: &[(&str, &[&str], &[&str])] = &[
             (
                 "src-and-packages",
-                &["src/", "packages/", "lib.go"],
+                &["src/", "src/a.rs", "packages/", "packages/b.ts", "lib.go"],
                 &["src", "packages"],
             ),
-            ("crates", &["crates/", "go.mod"], &["crates"]),
+            ("crates", &["crates/", "crates/a.rs", "go.mod"], &["crates"]),
+            (
+                "one-default-holds-code",
+                &["src/", "src/a.py", "packages/", "packages/notes.md"],
+                &["src"],
+            ),
+            (
+                "default-root-without-code",
+                &["packages/", "packages/README.md", "go.mod", "main.go"],
+                &["."],
+            ),
             ("pyproject", &["pyproject.toml", "app/"], &["."]),
             ("package-json", &["package.json", "lib/"], &["."]),
             ("cargo", &["Cargo.toml"], &["."]),
