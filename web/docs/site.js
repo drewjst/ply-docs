@@ -1,5 +1,5 @@
 // Ply docs site: shared data, helpers, and the router. Each view (docs.js,
-// context.js, graph.js) registers itself in Ply.views and renders from
+// context.js, graph.js, roadmap.js) registers itself in Ply.views and renders from
 // window.PLY_SITE, which scripts/site/build-docs.js writes from `ply` output.
 'use strict';
 
@@ -172,14 +172,14 @@ window.Ply = (function () {
     }).join('\n');
   }
 
-  // Router: #/docs[/id], #/context[/path], #/graph. The old #file=path still
-  // opens the Agent context view.
+  // Router: #/docs[/id], #/context[/path], #/graph, #/roadmap. The old
+  // #file=path still opens the Agent context view.
   const views = {};
   function parse() {
     const h = location.hash;
     let m = h.match(/^#file=(.+)$/);
     if (m) return { view: 'context', arg: decodeURIComponent(m[1]) };
-    m = h.match(/^#\/(docs|context|graph)(?:\/(.+))?$/);
+    m = h.match(/^#\/(docs|context|graph|roadmap)(?:\/(.+))?$/);
     if (m) return { view: m[1], arg: m[2] ? decodeURIComponent(m[2]) : null };
     return { view: 'docs', arg: null };
   }
@@ -188,7 +188,9 @@ window.Ply = (function () {
     const { view, arg } = parse();
     const v = views[view];
     if (!v) return;
-    for (const sec of document.querySelectorAll('.view')) sec.hidden = sec.dataset.view !== view;
+    // Only the top-level views: Ply frames a generated region inside a doc as
+    // an element with the class "view" too, and that one must stay visible.
+    for (const sec of document.querySelectorAll('#views > .view')) sec.hidden = sec.dataset.view !== view;
     for (const tab of document.querySelectorAll('.tabs a')) {
       if (tab.dataset.tab === view) tab.setAttribute('aria-current', 'page');
       else tab.removeAttribute('aria-current');
