@@ -218,15 +218,18 @@ pub fn flush(cx: &mut Collector<'_>, pending: Vec<Pending<'_>>) {
             [one] => *one,
             _ => "merged",
         };
-        cx.emit(Item {
-            segments: p.segments,
-            kind,
-            is_test: p.is_test,
-            node: p.node,
-            declaration: p.declaration,
-            body: p.body,
-            context: p.context,
-        });
+        cx.emit_kinds(
+            Item {
+                segments: p.segments,
+                kind,
+                is_test: p.is_test,
+                node: p.node,
+                declaration: p.declaration,
+                body: p.body,
+                context: p.context,
+            },
+            &p.kinds,
+        );
     }
 }
 
@@ -265,6 +268,11 @@ impl<'a> Collector<'a> {
         node_text(node, self.src)
     }
 
+    /// The source of the file being collected.
+    pub fn source(&self) -> &'a [u8] {
+        self.src
+    }
+
     /// The path of the file being collected, relative to the repository root.
     pub fn file(&self) -> &Path {
         self.file
@@ -272,6 +280,12 @@ impl<'a> Collector<'a> {
 
     /// Hashes `item` and records it.
     pub fn emit(&mut self, item: Item<'_>) {
+        let kind = item.kind;
+        self.emit_kinds(item, &[kind]);
+    }
+
+    /// Hashes `item`, whose declarations have `kinds`, and records it.
+    fn emit_kinds(&mut self, item: Item<'_>, kinds: &[&'static str]) {
         let mut sig_tokens = Vec::new();
         let mut sig = Emitter::new(self.norm, self.src, true, &mut sig_tokens);
         for node in &item.context {
@@ -301,6 +315,7 @@ impl<'a> Collector<'a> {
             fqn: item.segments.join("::"),
             segments: item.segments,
             kind: item.kind.to_string(),
+            kinds: kinds.iter().map(|k| k.to_string()).collect(),
             is_test: item.is_test,
             file: self.file.to_path_buf(),
             line: item.node.start_position().row + 1,
@@ -401,6 +416,11 @@ impl<'s, 'o> Emitter<'s, 'o> {
     /// The source text of `node`.
     pub fn text(&self, node: Node<'_>) -> &'s str {
         node_text(node, self.src)
+    }
+
+    /// The source that the emitted nodes belong to.
+    pub fn source(&self) -> &'s [u8] {
+        self.src
     }
 
     /// Appends one token.

@@ -622,6 +622,26 @@ INSERT INTO billing.invoices (id) VALUES (1);
         }
         // Case is part of a SQL name.
         assert_eq!(idx.resolve_table("billing.Invoices"), Resolution::Missing);
+
+        // PostgreSQL lets a table and a function share a name. They are one
+        // symbol, which a `table` anchor names because one of its
+        // declarations is a table.
+        let shared = SymbolIndex::from_sources(&[(
+            "db/schema.sql",
+            "CREATE TABLE billing.charges (id bigint);\nCREATE FUNCTION billing.charges(x bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT x $$;\n",
+        )])
+        .unwrap();
+        match shared.resolve_table("billing.charges") {
+            Resolution::Unique(s) => {
+                assert_eq!(s.kind, "merged");
+                assert_eq!(s.kinds, ["table", "function"]);
+            }
+            other => panic!("expected one symbol, got {other:?}"),
+        }
+        assert_eq!(
+            unique(&idx, "db/schema.sql::billing::invoices").kinds,
+            ["table"]
+        );
     }
 
     /// A column's type, default, and constraints are its contract, so a

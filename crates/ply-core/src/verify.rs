@@ -107,6 +107,13 @@ pub fn verify(
     let advisory_body_drift = configured(&cfg.drift.advisory_body_drift);
     let file_drift = configured(&cfg.drift.file_drift);
 
+    // A `proto` or `table` anchor can be checked only when the index holds
+    // something it can name.
+    let checkable = Checkable {
+        proto: syms.has_proto_targets(),
+        table: syms.has_table_targets(),
+    };
+
     // Every (doc, anchor) pair that a doc still declares, resolved or not.
     let mut declared: BTreeSet<(String, String)> = BTreeSet::new();
     let mut lockable = 0usize;
@@ -186,6 +193,19 @@ pub fn verify(
             for anchor in &doc.anchors {
                 let dedup_key = anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone());
                 if !seen.insert(dedup_key) {
+                    continue;
+                }
+                if let Some(reason) = checkable.unchecked(&anchor.kind) {
+                    report.unverifiable_anchors += 1;
+                    emit(
+                        &mut report,
+                        Some(Severity::Note),
+                        "N_UNVERIFIED_ANCHOR",
+                        anchor.line,
+                        Some(anchor.raw.clone()),
+                        format!("`{}` is not checked: {reason}", anchor.raw),
+                        None,
+                    );
                     continue;
                 }
                 // An unlocked doc's code and file anchors are resolved, never
@@ -479,21 +499,8 @@ pub fn verify(
                             );
                         }
                     }
-                    AnchorKind::Route | AnchorKind::Ext => {
-                        report.unverifiable_anchors += 1;
-                        emit(
-                            &mut report,
-                            Some(Severity::Note),
-                            "N_UNVERIFIED_ANCHOR",
-                            anchor.line,
-                            Some(anchor.raw.clone()),
-                            format!(
-                                "`{}` is not checked: this build has no resolver for that anchor kind",
-                                anchor.raw
-                            ),
-                            None,
-                        );
-                    }
+                    // Reported as not checked above.
+                    AnchorKind::Route | AnchorKind::Ext => {}
                 }
             }
             if unlocked_anchors > 0 {
@@ -650,6 +657,31 @@ fn symbol_noun(kind: &AnchorKind) -> (&'static str, &'static str) {
         AnchorKind::Proto => ("proto definition", "proto definitions"),
         AnchorKind::Table => ("table", "tables"),
         _ => ("symbol", "symbols"),
+    }
+}
+
+/// Which anchor kinds this run can check.
+struct Checkable {
+    proto: bool,
+    table: bool,
+}
+
+impl Checkable {
+    /// Why an anchor of `kind` is not checked, or `None` when it is. A
+    /// repository can cite protobuf definitions or tables that it doesn't
+    /// declare, such as a buf dependency or tables an ORM defines; with
+    /// nothing of that kind indexed, such an anchor is a note, not broken.
+    fn unchecked(&self, kind: &AnchorKind) -> Option<&'static str> {
+        match kind {
+            AnchorKind::Route | AnchorKind::Ext => {
+                Some("this build has no resolver for that anchor kind")
+            }
+            AnchorKind::Proto if !self.proto => Some("no indexed `.proto` file declares anything"),
+            AnchorKind::Table if !self.table => {
+                Some("no indexed SQL file declares a table, view, column, or constraint")
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1079,7 +1111,9 @@ mod tests {
     /// cites only those is backed by its prose alone. Grading it `anchored`
     /// would tell a reviewer that Ply checks a claim it can't check. A
     /// `proto` or `table` anchor is evidence only when it resolves, as a `sym`
-    /// anchor is: one that names nothing is broken, not unchecked.
+    /// anchor is: one that names nothing is broken. When the index holds
+    /// nothing of its kind, as in a repository whose protobuf definitions are
+    /// a dependency or whose tables an ORM defines, it is not checked.
     #[test]
     fn unverifiable_anchors_are_not_evidence() {
         let cites = |id: &str, anchor: &str| {
@@ -1087,7 +1121,7 @@ mod tests {
         };
         let route = cites("inv/route", "route:POST /v1/charges");
         let ext = cites("inv/ext", "ext:billing::contract/x");
-        let proto = cites("inv/proto", "proto:billing.v1.ChargeRequest");
+        let proto = cites("inv/proto", "proto:billing.v1.RefundRequest");
         let table = cites("inv/table", "table:public.invoices");
         let docs: &[(&str, &str)] = &[
             ("docs/invariants/route.md", &route),
@@ -1095,21 +1129,52 @@ mod tests {
             ("docs/invariants/proto.md", &proto),
             ("docs/invariants/table.md", &table),
         ];
-        let report = run(docs, CODE, &LockState::Missing);
-        assert_eq!(report.unverifiable_anchors, 2);
-        let broken: Vec<_> = report
-            .diagnostics
-            .iter()
-            .filter(|d| d.code == "E_BROKEN_ANCHOR")
-            .filter_map(|d| d.anchor.as_deref())
-            .collect();
+        let check = |syms: &SymbolIndex| {
+            let report = verify(
+                Path::new("/nonexistent"),
+                &graph(docs),
+                syms,
+                &LockState::Missing,
+                &PlyConfig::default(),
+            );
+            for id in ["inv/route", "inv/ext", "inv/proto", "inv/table"] {
+                assert_eq!(report.binding_docs[id], Evidence::Prose, "{id}");
+            }
+            let broken: Vec<String> = report
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "E_BROKEN_ANCHOR")
+                .filter_map(|d| d.anchor.clone())
+                .collect();
+            (report.unverifiable_anchors, broken)
+        };
+
+        // Rust code alone: nothing that a `proto` or `table` anchor names.
+        assert_eq!(check(&index(CODE)), (4, Vec::new()));
+        // A `.proto` file and a SQL function, but no SQL table.
+        let no_tables = SymbolIndex::from_sources(&[
+            ("proto/billing.proto", CHARGES_PROTO),
+            (
+                "db/fees.sql",
+                "CREATE FUNCTION billing.add_fee(amount bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT amount + 30 $$;\n",
+            ),
+        ])
+        .unwrap();
         assert_eq!(
-            broken,
-            ["proto:billing.v1.ChargeRequest", "table:public.invoices"]
+            check(&no_tables),
+            (3, vec!["proto:billing.v1.RefundRequest".to_string()])
         );
-        for id in ["inv/route", "inv/ext", "inv/proto", "inv/table"] {
-            assert_eq!(report.binding_docs[id], Evidence::Prose, "{id}");
-        }
+        // Both kinds indexed: names that match nothing are broken.
+        assert_eq!(
+            check(&proto_and_sql(CHARGES_PROTO, CHARGES_SQL)),
+            (
+                2,
+                vec![
+                    "proto:billing.v1.RefundRequest".to_string(),
+                    "table:public.invoices".to_string()
+                ]
+            )
+        );
     }
 
     const CHARGES_PROTO: &str = "syntax = \"proto3\";\npackage billing.v1;\nmessage ChargeRequest {\n  string idempotency_key = 1;\n  int64 amount_cents = 2;\n}\n";

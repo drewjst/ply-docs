@@ -362,20 +362,31 @@ fn constant<'t>(
         },
     );
     // `Point = Struct.new(:x, :y) do def dist ... end end` declares methods of
-    // `Point`, as do `Data.define` and `Class.new`.
-    let block_body = node
+    // `Point`, as do `Data.define` and `Class.new`. The call is their class
+    // line, without the block's body, which a header skips:
+    // `Struct.new(:x, :y)` says what `x` is, as `Class.new(Base)` names the
+    // superclass.
+    let Some(call) = node
         .child_by_field_name("right")
         .filter(|r| r.kind() == "call")
-        .and_then(|r| r.child_by_field_name("block"))
+    else {
+        return;
+    };
+    let block_body = call
+        .child_by_field_name("block")
         .and_then(|b| b.child_by_field_name("body"));
     if let Some(body) = block_body {
+        let mut headers = context.headers.to_vec();
+        headers.extend(node.child_by_field_name("left"));
+        let mut cursor = call.walk();
+        headers.extend(call.children(&mut cursor));
         scope.push(name);
         let inner = Context {
             test_file: context.test_file,
             namespace: true,
             singleton: false,
             test_class: false,
-            headers: context.headers,
+            headers: &headers,
         };
         statements(body, cx, scope, &inner, pending);
         scope.pop();
@@ -1806,6 +1817,26 @@ end
         assert_eq!(
             hashes(&src.replace("LIMIT = 10", "LIMIT = 20"), "Billing::charge"),
             charge
+        );
+        // The call that a `Struct.new` block belongs to is the class line of
+        // the block's methods. The block's other methods are not.
+        let dist = hashes(src, "Billing::Point::dist");
+        let fields = hashes(
+            &src.replace("Struct.new(:x)", "Struct.new(:y)"),
+            "Billing::Point::dist",
+        );
+        assert_ne!(fields.0, dist.0);
+        assert_eq!(fields.1, dist.1);
+        assert_eq!(
+            hashes(
+                &src.replace("def dist; x; end", "def dist; x; end\n    def far; 2; end"),
+                "Billing::Point::dist"
+            ),
+            dist
+        );
+        assert_ne!(
+            hashes(&src.replace("Point =", "Spot ="), "Billing::Spot::dist").0,
+            dist.0
         );
         let idx = index(src);
         let charge = unique(&idx, "Billing::charge");

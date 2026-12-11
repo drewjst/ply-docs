@@ -104,7 +104,7 @@ fn commonjs_export<'t>(
         return true;
     }
     let function = function_value(Some(value));
-    let (kind, declared, body) = match (function, wrapped_function(Some(value))) {
+    let (kind, declared, body) = match (function, wrapped_function(Some(value), cx.source())) {
         (Some(f), _) => ("fn", f, f.child_by_field_name("body").into_iter().collect()),
         (None, Some(f)) => (
             "const",

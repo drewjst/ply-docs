@@ -660,6 +660,8 @@ mod tests {
             "[[sym:Foo::__init__]] then *[[sym:h]]* and [[sym:i]][[sym:j]]\n",
             "| x | y |\n|---|---|\n| [[sym:k]] | `[[sym:cell_code]]` |\n",
             "- [ ] [[sym:l]]\n- [[sym:m]] ~~[[sym:n]]~~\n",
+            "[[1, 2], [3, 4] by [[sym:o]] and [[file:src/x.rs]](src/x.rs)\n",
+            "<https://example.com/[[sym:autolink]]> [[sym:p]] [x][ref]\n\n[ref]: [[sym:ref_def]]\n",
         ];
         for body in docs {
             let doc =

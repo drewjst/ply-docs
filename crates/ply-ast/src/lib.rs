@@ -101,6 +101,11 @@ pub struct SymbolRecord {
     /// The `::`-separated segments of `fqn`.
     pub segments: Vec<String>,
     pub kind: String,
+    /// The kind of each declaration that the symbol joins, in source order:
+    /// one entry, `kind`, unless `kind` is `merged`, as for a SQL table and a
+    /// function with one name.
+    #[serde(default)]
+    pub kinds: Vec<String>,
     /// True when the item carries a `#[test]`-style attribute.
     pub is_test: bool,
     pub file: PathBuf,
@@ -353,9 +358,19 @@ impl SymbolIndex {
     /// [`dotted_name`] reads it. Only symbols of the kinds that
     /// [`lang::TABLE_ANCHOR_KINDS`] lists match.
     pub fn resolve_table(&self, target: &str) -> Resolution<'_> {
-        self.resolve_filtered(&dotted_name(target), |s| {
-            lang::TABLE_ANCHOR_KINDS.contains(&s.kind.as_str())
-        })
+        self.resolve_filtered(&dotted_name(target), is_table_anchor_target)
+    }
+
+    /// True when a `[[proto:...]]` anchor can name a symbol of this index. A
+    /// repository whose protobuf definitions live elsewhere has none.
+    pub fn has_proto_targets(&self) -> bool {
+        self.symbols.iter().any(lang::proto::is_proto_anchor_target)
+    }
+
+    /// True when a `[[table:...]]` anchor can name a symbol of this index. A
+    /// repository whose tables an ORM or another repository defines has none.
+    pub fn has_table_targets(&self) -> bool {
+        self.symbols.iter().any(is_table_anchor_target)
     }
 
     fn resolve_filtered(
@@ -960,6 +975,16 @@ pub fn is_within(canonical_root: &Path, path: &Path) -> bool {
 /// form that the index names symbols with: `billing.v1.Invoice` is
 /// `billing::v1::Invoice`.
 ///
+/// True when a `[[table:...]]` anchor can name `symbol`: one of its
+/// declarations is of a kind that [`lang::TABLE_ANCHOR_KINDS`] lists. A table
+/// and a function with one name are one symbol, which a `table` anchor names.
+fn is_table_anchor_target(symbol: &SymbolRecord) -> bool {
+    symbol
+        .kinds
+        .iter()
+        .any(|kind| lang::TABLE_ANCHOR_KINDS.contains(&kind.as_str()))
+}
+
 /// A file path and `::` before the name keep their dots and restrict the
 /// match to that file, as in a `sym` anchor:
 /// `proto/billing.proto::billing.v1.Invoice`. A leading dot, as in protobuf's
@@ -1127,8 +1152,6 @@ impl BillingService {
         );
     }
 
-    /// The line-based extractor stopped reading a body after 200 lines, so a
-    /// change near the end of a long function was invisible.
     /// The (sig, body) hashes of `target` in `src`.
     fn sig_body(src: &str, target: &str) -> (String, String) {
         let idx = index(src);
@@ -1278,6 +1301,11 @@ pub trait Store: Send {
             ),
             ("m!([a], {b});", "m!([a,], {b,});"),
             ("m!(g()?(x));", "m!(g()?(x,));"),
+            ("m!(f /* c */ (x));", "m!(f /* c */ (x,));"),
+            (
+                "m!(f::<Vec<u8>>(x), f::<A<B<C>>>(y));",
+                "m!(f::<Vec<u8>>(x,), f::<A<B<C>>>(y,));",
+            ),
         ];
         let wrap = |body: &str| format!("pub fn f() {{\n    {body}\n}}\n");
         for (a, b) in same {
@@ -1300,6 +1328,12 @@ pub trait Store: Send {
             // `(x,)` is a tuple and `(x)` is not, also in a macro.
             ("m!((x,));", "m!((x));"),
             ("m!(return (x,));", "m!(return (x));"),
+            // A keyword that the grammar reads as a name, or a comparison,
+            // is not a callee.
+            ("m!(for x in (a,) {});", "m!(for x in (a) {});"),
+            ("assert!(t > (0,));", "assert!(t > (0));"),
+            ("assert!(t > u::<T> > (0,));", "assert!(t > u::<T> > (0));"),
+            ("assert!(t < u > (0,));", "assert!(t < u > (0));"),
             // A field named after another variable.
             ("let s = S { a: b };", "let s = S { a };"),
             ("let s = S { a: b };", "let s = S { b };"),
@@ -1315,8 +1349,26 @@ pub trait Store: Send {
                 "{a} / {b}"
             );
         }
+        for keyword in [
+            "abstract", "become", "box", "do", "dyn", "else", "extern", "final", "in", "macro",
+            "move", "override", "priv", "ref", "try", "typeof", "unsized", "virtual", "yield",
+        ] {
+            let tuple = wrap(&format!("m!({keyword} (a,));"));
+            let value = wrap(&format!("m!({keyword} (a));"));
+            assert_ne!(
+                sig_body(&tuple, "f").1,
+                sig_body(&value, "f").1,
+                "{keyword}"
+            );
+        }
+        assert_eq!(
+            sig_body(&wrap("m!(Self(a));"), "f"),
+            sig_body(&wrap("m!(Self(a,));"), "f")
+        );
     }
 
+    /// The line-based extractor stopped reading a body after 200 lines, so a
+    /// change near the end of a long function was invisible.
     #[test]
     fn body_change_late_in_a_long_function_is_detected() {
         let make = |tail: &str| {

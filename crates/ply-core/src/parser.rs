@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 
 use crate::model::{
@@ -251,7 +251,9 @@ fn scan_markdown_body(
     let mut generated = crate::render::generated_line_ranges(body)
         .into_iter()
         .peekable();
-    let mut spans = anchor_spans(body).into_iter().peekable();
+    let layout = Layout::of(body);
+    let mut spans = spans_in(body, &layout.literal).into_iter().peekable();
+    let mut headings = layout.headings.into_iter().peekable();
     let mut line_spans = Vec::new();
     let mut line_end = 0;
 
@@ -264,6 +266,12 @@ fn scan_markdown_body(
         line_spans.clear();
         while let Some(span) = spans.next_if(|s| s.start < line_end) {
             line_spans.push(span);
+        }
+        // CommonMark decides which lines are headings, as it decides which
+        // text holds anchors, so a `# ` line in code is not one.
+        let mut heading_here = false;
+        while headings.next_if(|&start| start < line_end).is_some() {
+            heading_here = true;
         }
 
         let was_in_fence = open_fence.is_some();
@@ -286,7 +294,8 @@ fn scan_markdown_body(
                 graph_buf.push_str(line);
                 graph_buf.push('\n');
             }
-        } else if let Some(level) = heading_level(trimmed) {
+        }
+        if let Some(level) = heading_level(trimmed).filter(|_| heading_here) {
             if level == 1 && title.is_none() {
                 title = Some(trimmed[1..].trim().to_string());
             }
@@ -326,22 +335,33 @@ pub const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
 /// An anchor is a `[[` and the first `]]` after it on the same line, as
 /// CommonMark reads them:
 ///
-/// - Text in a code span, a code block, raw HTML, or a link destination is
-///   shown as written, so no part of an anchor may be in one.
+/// - Text in a code span, a code block, raw HTML, a link destination, a link
+///   reference definition, or an autolink is shown as written or not shown,
+///   so no part of an anchor may be in one.
 /// - A backslash before the `[[` makes the bracket text, so `\[[x]]` is not
 ///   an anchor.
+/// - A `[[` with another `[[` between it and its `]]` is text, so in
+///   `[[1, 2], [[sym:a]]` the anchor is `[[sym:a]]`. Brackets that touch the
+///   opening pair belong to the target, as in `[[[x]y]]`.
 /// - The text between the brackets must be an anchor token: see
 ///   [`parse_anchor_token`].
 pub fn anchor_spans(body: &str) -> Vec<Range<usize>> {
-    let literal = literal_ranges(body);
+    spans_in(body, &Layout::of(body).literal)
+}
+
+/// The anchor spans of `body`, given its literal ranges.
+fn spans_in(body: &str, literal: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut line_start = 0;
     for line in body.split_inclusive('\n') {
         let mut from = 0;
+        // The first `]]` after the last `[[` looked at. A later `[[` before
+        // it closes there too, so each byte is searched once.
+        let mut close: Option<usize> = None;
         while let Some(found) = line[from..].find("[[") {
             let open = from + found;
             let at = line_start + open;
-            if let Some(code) = covering(&literal, at) {
+            if let Some(code) = covering(literal, at) {
                 // Every `[[` up to the end of this code is code too.
                 from = (code.end - line_start).clamp(open + 1, line.len());
                 continue;
@@ -350,13 +370,23 @@ pub fn anchor_spans(body: &str) -> Vec<Range<usize>> {
                 from = open + 1;
                 continue;
             }
-            let Some(close) = line[open + 2..].find("]]") else {
-                break;
+            let end = match close.filter(|&c| c >= open + 2) {
+                Some(c) => c + 2,
+                None => match line[open + 2..].find("]]") {
+                    Some(c) => {
+                        close = Some(open + 2 + c);
+                        open + 2 + c + 2
+                    }
+                    None => break,
+                },
             };
-            let end = open + 2 + close + 2;
+            if let Some(next) = line[open + 2..end - 2].find("[[") {
+                from = open + 2 + next;
+                continue;
+            }
             let span = at..line_start + end;
             from = end;
-            if overlaps(&literal, &span) {
+            if overlaps(literal, &span) {
                 continue;
             }
             if parse_anchor_token(span_text(body, &span), 0, None).is_some() {
@@ -373,39 +403,80 @@ fn span_text<'a>(body: &'a str, span: &Range<usize>) -> &'a str {
     body[span.start + 2..span.end - 2].trim()
 }
 
-/// Sorted, disjoint byte ranges that Markdown shows as written: code spans,
-/// code blocks, raw HTML, and the destination part of links and images.
-fn literal_ranges(body: &str) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    // For each open link or image: where its label's text ends so far.
-    let mut links: Vec<usize> = Vec::new();
-    for (event, range) in Parser::new_ext(body, MARKDOWN_OPTIONS).into_offset_iter() {
-        match &event {
-            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
-                if let Some(label_end) = links.last_mut() {
-                    *label_end = (*label_end).max(range.end);
+/// What the line scanner reads from CommonMark's reading of a doc body.
+struct Layout {
+    /// Sorted, disjoint byte ranges that Markdown shows as written or not at
+    /// all: code spans, code blocks, raw HTML, autolinks, link reference
+    /// definitions, and the part of a link or image after its label.
+    literal: Vec<Range<usize>>,
+    /// The byte where each heading starts, in order.
+    headings: Vec<usize>,
+}
+
+impl Layout {
+    fn of(body: &str) -> Self {
+        let parser = Parser::new_ext(body, MARKDOWN_OPTIONS);
+        // A repeated label's later definitions are not listed, so brackets
+        // in them still read as anchors.
+        let mut ranges: Vec<Range<usize>> = parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, def)| def.span.clone())
+            .collect();
+        let mut headings = Vec::new();
+        // For each open link or image: where its label's text ends so far.
+        let mut links: Vec<usize> = Vec::new();
+        for (event, range) in parser.into_offset_iter() {
+            match &event {
+                // An autolink's text is its destination.
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Autolink,
+                    ..
+                }) => ranges.push(range.clone()),
+                Event::Start(Tag::Heading { .. }) => headings.push(range.start),
+                _ => {}
+            }
+            match &event {
+                Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                    if let Some(label_end) = links.last_mut() {
+                        *label_end = (*label_end).max(range.end);
+                    }
+                    links.push(range.start + 1);
+                    continue;
                 }
-                links.push(range.start + 1);
-                continue;
+                Event::End(TagEnd::Link | TagEnd::Image) => {
+                    // The `]` that closes the label is the label's, as the
+                    // last bracket of `[[file:a.rs]](a.rs)` is the anchor's.
+                    let label_end = links.pop().unwrap_or(range.start);
+                    let after_label = body[label_end.min(range.end)..range.end]
+                        .find(']')
+                        .map_or(label_end, |i| label_end + i + 1);
+                    ranges.push(after_label.min(range.end)..range.end);
+                    continue;
+                }
+                _ => {}
             }
-            Event::End(pulldown_cmark::TagEnd::Link | pulldown_cmark::TagEnd::Image) => {
-                let label_end = links.pop().unwrap_or(range.start);
-                ranges.push(label_end.min(range.end)..range.end);
-                continue;
+            if let Some(label_end) = links.last_mut() {
+                *label_end = (*label_end).max(range.end);
             }
-            _ => {}
+            match event {
+                Event::Start(Tag::CodeBlock(_))
+                | Event::Code(_)
+                | Event::Html(_)
+                | Event::InlineHtml(_) => ranges.push(range),
+                _ => {}
+            }
         }
-        if let Some(label_end) = links.last_mut() {
-            *label_end = (*label_end).max(range.end);
-        }
-        match event {
-            Event::Start(Tag::CodeBlock(_))
-            | Event::Code(_)
-            | Event::Html(_)
-            | Event::InlineHtml(_) => ranges.push(range),
-            _ => {}
+        Self {
+            literal: merged(ranges),
+            headings,
         }
     }
+}
+
+/// `ranges` sorted, with overlapping ranges joined and empty ones dropped.
+fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.retain(|r| !r.is_empty());
     ranges.sort_by_key(|r| r.start);
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
     for range in ranges {
@@ -669,6 +740,31 @@ callers(sym:BillingService::charge, depth=2)
             ("[see [[sym:a]]](https://example.com)\n", &["a@1"]),
             ("| x |\n|---|\n| [[sym:a]] |\n", &["a@3"]),
             ("[[sym:x `y` z]] [[sym:a]]\n", &["a@1"]),
+            // A bracket that isn't an anchor doesn't hide the anchor after it.
+            (
+                "The matrix [[1, 2], [3, 4] is solved by [[sym:solve]].\n",
+                &["solve@1"],
+            ),
+            ("[[foo `x` [[sym:a]]\n", &["a@1"]),
+            // A link's label is text, its closing bracket included, so an
+            // anchor can be a link.
+            (
+                "See [[file:src/x.rs]](src/x.rs) and [[sym:b]]\n",
+                &["src/x.rs@1", "b@1"],
+            ),
+            ("[[sym:a]][ref]\n\n[ref]: https://example.com\n", &["a@1"]),
+            // A defined label makes `[sym:b]` a link, whose label holds all of it.
+            ("[[sym:b]]\n\n[sym:b]: https://example.com\n", &["b@1"]),
+            // A link reference definition isn't shown, and an autolink's text
+            // is its destination.
+            (
+                "[ref]: [[sym:in_ref_def]]\n\n[[sym:a]] [x][ref]\n",
+                &["a@3"],
+            ),
+            (
+                "<https://example.com/[[sym:in_autolink]]> [[sym:a]]\n",
+                &["a@1"],
+            ),
             // CommonMark reads emphasis in a dunder name. It is still one anchor.
             ("[[sym:Foo::__init__]]\n", &["Foo::__init__@1"]),
         ];
@@ -681,6 +777,25 @@ callers(sym:BillingService::charge, depth=2)
                 .collect();
             assert_eq!(&got, want, "{md:?}");
         }
+    }
+
+    /// A heading is a heading where CommonMark reads one, as an anchor is an
+    /// anchor where CommonMark reads text: after an indented
+    /// ```` ``` ````, which is text, and not in an indented code block.
+    #[test]
+    fn headings_are_read_where_commonmark_reads_them() {
+        let doc = parse_document_str(
+            Path::new("docs/x.md"),
+            "- item\n\n      ```\n# Second\n[[sym:b]]\n\n    # code\n\n[[sym:c]]\n",
+        )
+        .unwrap();
+        assert_eq!(doc.title, "Second");
+        let sections: Vec<(&str, Option<&str>)> = doc
+            .anchors
+            .iter()
+            .map(|a| (a.target.as_str(), a.section.as_deref()))
+            .collect();
+        assert_eq!(sections, [("b", Some("# Second")), ("c", Some("# Second"))]);
     }
 
     /// A backslash makes a bracket text, as everywhere in Markdown, so a writer

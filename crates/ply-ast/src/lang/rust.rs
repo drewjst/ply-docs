@@ -380,7 +380,7 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
         // A token tree's lone comma before `)` is kept, because in a macro
         // `(a,)` may be a tuple. In an argument list it is formatting, as in
         // any list: rustfmt adds it when it wraps `f(x)` in a macro call.
-        "token_tree" if !holds_tuple(node) => {
+        "token_tree" if !holds_tuple(node, e) => {
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
                 e.node_in_field(child, None);
@@ -409,24 +409,65 @@ fn ends_block_with_jump(statement: Node<'_>) -> bool {
 }
 
 /// True when a token tree may be a tuple, so that a lone comma in it is
-/// syntax. A tree that follows a callee is not: a name, `>`, `!`, `?`, or
-/// another `(...)` or `[...]`, as in `f(x,)`, `f::<T>(x,)`, `m!(x,)`,
-/// `f()?(x,)`, and `f()(x,)`. The emitter keeps a lone comma only before
-/// `)`, so a tree in `[...]` or `{...}` needs no rule, and rustfmt leaves the
-/// bodies of `macro_rules!` as they are, so a metavariable such as `$f` needs
-/// none either.
-fn holds_tuple(tree: Node<'_>) -> bool {
-    let mut prev = tree.prev_sibling();
-    while let Some(p) = prev.filter(|p| NORMALIZATION.comment_kinds.contains(&p.kind())) {
-        prev = p.prev_sibling();
-    }
+/// syntax. A tree that follows a callee is not: a name, the `>` that closes
+/// a turbofish, `!`, `?`, or another `(...)` or `[...]`, as in `f(x,)`,
+/// `f::<T>(x,)`, `m!(x,)`, `f()?(x,)`, and `f()(x,)`. In a token tree the
+/// grammar reads some keywords as names, so `in (x,)` is a tuple, as is
+/// `t > (x,)`. The emitter keeps a lone comma only before `)`, so a tree in
+/// `[...]` or `{...}` needs no rule, and rustfmt leaves the bodies of
+/// `macro_rules!` as they are, so a metavariable such as `$f` needs none
+/// either.
+fn holds_tuple(tree: Node<'_>, e: &Emitter<'_, '_>) -> bool {
+    let prev = previous_token(tree);
     let callee = prev.is_some_and(|p| match p.kind() {
-        "identifier" | ">" | "!" | "?" => true,
+        "identifier" => !KEYWORDS.contains(&e.text(p)),
+        ">" => closes_turbofish(p, 1),
+        ">>" => closes_turbofish(p, 2),
+        "!" | "?" => true,
         "token_tree" => p.child(0).is_some_and(|c| matches!(c.kind(), "(" | "[")),
         _ => false,
     });
     !callee
 }
+
+/// The sibling before `node`, past comments.
+fn previous_token(node: Node<'_>) -> Option<Node<'_>> {
+    let mut prev = node.prev_sibling();
+    while let Some(p) = prev.filter(|p| NORMALIZATION.comment_kinds.contains(&p.kind())) {
+        prev = p.prev_sibling();
+    }
+    prev
+}
+
+/// True when `close`, a `>` or `>>` token that closes `depth` angle
+/// brackets, ends generic arguments that `::<` opens, as in `f::<T>` or
+/// `f::<Vec<T>>`.
+fn closes_turbofish(close: Node<'_>, mut depth: usize) -> bool {
+    let mut prev = previous_token(close);
+    while let Some(p) = prev {
+        match p.kind() {
+            ">" => depth += 1,
+            ">>" => depth += 2,
+            "<" => {
+                depth -= 1;
+                if depth == 0 {
+                    return previous_token(p).is_some_and(|q| q.kind() == "::");
+                }
+            }
+            _ => {}
+        }
+        prev = previous_token(p);
+    }
+    false
+}
+
+/// The keywords of Rust that the grammar reads as an `identifier` in a token
+/// tree. None of them is a callee. It reads the others, such as `return`, as
+/// themselves, and `Self` can be called, as a tuple struct's constructor.
+const KEYWORDS: &[&str] = &[
+    "abstract", "become", "box", "do", "dyn", "else", "extern", "final", "in", "macro", "move",
+    "override", "priv", "ref", "try", "typeof", "unsized", "virtual", "yield",
+];
 
 /// The one node that `block` holds, unless it is a statement that ends with
 /// `;`, whose block's value is `()`. A block that holds one `let` or one

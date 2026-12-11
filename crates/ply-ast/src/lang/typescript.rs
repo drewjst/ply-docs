@@ -355,11 +355,12 @@ fn bindings<'t>(
         // A function's body is its body, and so is the body of a function
         // that the value wraps. A value has no body apart from its
         // declaration, as for a Rust `const`.
-        let body =
-            match function.or_else(|| wrapped_function(declarator.child_by_field_name("value"))) {
-                Some(f) => f.child_by_field_name("body").into_iter().collect(),
-                None => vec![*declarator],
-            };
+        let body = match function
+            .or_else(|| wrapped_function(declarator.child_by_field_name("value"), cx.source()))
+        {
+            Some(f) => f.child_by_field_name("body").into_iter().collect(),
+            None => vec![*declarator],
+        };
         add(
             pending,
             Pending {
@@ -401,11 +402,13 @@ pub(super) fn function_value(value: Option<Node<'_>>) -> Option<Node<'_>> {
 /// A declaration hash skips the function's body, and the symbol's body is
 /// that function's body, as for a binding whose value is the function. A
 /// call with more than one function argument, such as `p.then(a, b)`, wraps
-/// none.
-pub(super) fn wrapped_function(value: Option<Node<'_>>) -> Option<Node<'_>> {
+/// none, and neither does a call of an array or promise method that
+/// [`COMPUTING_METHODS`] lists, such as `items.reduce((a, b) => a + b, 0)`:
+/// its function computes the value, so the function is part of the value.
+pub(super) fn wrapped_function<'t>(value: Option<Node<'t>>, src: &[u8]) -> Option<Node<'t>> {
     let mut value = unparenthesized(value?)?;
     loop {
-        if value.kind() != "call_expression" {
+        if value.kind() != "call_expression" || calls_computing_method(value, src) {
             return None;
         }
         // A tagged template, such as `` css`...` ``, takes no function.
@@ -428,6 +431,37 @@ pub(super) fn wrapped_function(value: Option<Node<'_>>) -> Option<Node<'_>> {
             _ => return None,
         }
     }
+}
+
+/// The methods of JavaScript's arrays and promises that call a function to
+/// compute the value they return. A library's wrappers, such as `memo` or
+/// `debounce`, return a function, and no list of them could be complete.
+const COMPUTING_METHODS: &[&str] = &[
+    "every",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flatMap",
+    "forEach",
+    "map",
+    "reduce",
+    "reduceRight",
+    "some",
+    "sort",
+    "toSorted",
+    "then",
+    "catch",
+    "finally",
+];
+
+/// True when `call` calls a method that [`COMPUTING_METHODS`] lists, as in
+/// `items.map(f)` or `items?.map(f)`.
+fn calls_computing_method(call: Node<'_>, src: &[u8]) -> bool {
+    call.child_by_field_name("function")
+        .and_then(|f| f.child_by_field_name("property"))
+        .is_some_and(|p| COMPUTING_METHODS.contains(&super::node_text(p, src)))
 }
 
 /// Walks the body of a class or an interface. Decorators are siblings of the
@@ -477,7 +511,7 @@ fn members<'t>(
             ),
             ("field", None) => (
                 "field",
-                match wrapped_function(value) {
+                match wrapped_function(value, cx.source()) {
                     Some(f) => f.child_by_field_name("body").into_iter().collect(),
                     None => value.into_iter().collect(),
                 },
@@ -865,7 +899,7 @@ fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool
         // symbol's implementation, as it is in `const f = () => { ... }`, so
         // a declaration hash skips its body. See [`wrapped_function`].
         "arrow_function" | "function_expression" | "generator_function"
-            if is_wrapped_function(node) =>
+            if is_wrapped_function(node, e.source()) =>
         {
             if let Some(field) = field {
                 e.field(field);
@@ -950,7 +984,7 @@ fn in_optional_chain(mut node: Node<'_>) -> bool {
 
 /// True when `node` is the function that a binding's value wraps: see
 /// [`wrapped_function`].
-fn is_wrapped_function(node: Node<'_>) -> bool {
+fn is_wrapped_function(node: Node<'_>, src: &[u8]) -> bool {
     let mut ancestor = node.parent();
     while let Some(a) = ancestor.filter(|a| {
         matches!(
@@ -965,7 +999,7 @@ fn is_wrapped_function(node: Node<'_>) -> bool {
         "assignment_expression" => a.child_by_field_name("right"),
         _ => None,
     });
-    wrapped_function(value).is_some_and(|f| f.id() == node.id())
+    wrapped_function(value, src).is_some_and(|f| f.id() == node.id())
 }
 
 /// `node` without the parentheses around it, if any.
@@ -1335,6 +1369,40 @@ export class Form {
             assert_ne!(edited.0, base.0, "{target}");
             assert_ne!(edited.1, base.1, "{target}");
         }
+
+        // An array or promise method calls its function to compute the value,
+        // so the function is part of the value, in both hashes.
+        for method in [
+            "every",
+            "filter",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "flatMap",
+            "forEach",
+            "map",
+            "reduce",
+            "reduceRight",
+            "some",
+            "sort",
+            "toSorted",
+            "then",
+            "catch",
+            "finally",
+        ] {
+            let value = |n: u8| {
+                format!("export const total = items?.{method}((a, b) => {{\n  return a + {n};\n}}, 0);\n")
+            };
+            let (one, two) = (hashes(&value(1), "total"), hashes(&value(2), "total"));
+            assert_ne!(one.0, two.0, "{method}");
+            assert_ne!(one.1, two.1, "{method}");
+        }
+        let wrapped = |n: u8| format!("export const total = all(items.map((a) => a + {n}));\n");
+        assert_ne!(
+            hashes(&wrapped(1), "total").0,
+            hashes(&wrapped(2), "total").0
+        );
     }
 
     /// Parentheses around an optional chain end it, and parentheses around a
