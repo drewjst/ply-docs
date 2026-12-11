@@ -195,7 +195,12 @@ pub fn verify(
                 if !seen.insert(dedup_key) {
                     continue;
                 }
-                if let Some(reason) = checkable.unchecked(&anchor.kind) {
+                // A lock record means the anchor once resolved, so deleting the
+                // last file of its kind breaks it rather than unchecks it.
+                let recorded = doc.locked
+                    && anchor_key(anchor)
+                        .is_some_and(|key| locked.binds.contains_key(&(doc.id.clone(), key)));
+                if let Some(reason) = checkable.unchecked(&anchor.kind).filter(|_| !recorded) {
                     report.unverifiable_anchors += 1;
                     emit(
                         &mut report,
@@ -1274,6 +1279,47 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    /// Deleting the last `.proto` file or SQL table that a locked anchor
+    /// names breaks the anchor, as deleting a Rust function does. The
+    /// not-checked note is for a repository that never declared the kind, and
+    /// a lock record shows that this one did. As a note, the anchor passed
+    /// `ply check`, and the stale-lock warning's `ply ack` dropped the record.
+    #[test]
+    fn deleting_the_last_proto_or_table_behind_a_locked_anchor_breaks_it() {
+        let contract = "---\nid: contract/charges\nkind: contract\n---\n# Charges\n\n[[proto:billing.v1.ChargeRequest]] carries the key, and [[table:billing.charges]] stores it.\n";
+        let docs: &[(&str, &str)] = &[("docs/contracts/charges.md", contract)];
+        let lock = build_lock(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &proto_and_sql(CHARGES_PROTO, CHARGES_SQL),
+        );
+        assert_eq!(lock.binds.len(), 2);
+        let report = verify(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &index(CODE),
+            &LockState::Loaded(lock),
+            &PlyConfig::default(),
+        );
+        let found: Vec<(&str, String)> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.code, d.anchor.clone().unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "E_BROKEN_ANCHOR",
+                    "proto:billing.v1.ChargeRequest".to_string()
+                ),
+                ("E_BROKEN_ANCHOR", "table:billing.charges".to_string()),
+            ]
+        );
+        assert_eq!(report.unverifiable_anchors, 0);
+        assert!(!report.passes(false));
     }
 
     /// An unlocked doc's `proto` and `table` anchors are resolved as its `sym`
