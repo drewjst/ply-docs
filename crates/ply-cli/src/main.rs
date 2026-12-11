@@ -270,12 +270,94 @@ fn cmd_init(root: &Path) -> Result<ExitCode> {
     if cfg_path.exists() {
         println!("ply.toml already exists at {}", cfg_path.display());
     } else {
-        let cfg = PlyConfig::load_or_default(root)?;
+        let mut cfg = PlyConfig::load_or_default(root)?;
+        let (code, reason) = init_code_roots(root, &cfg.project.code)?;
+        cfg.project.code = code;
         let rendered = toml::to_string_pretty(&cfg)?;
         fs::write(&cfg_path, rendered)?;
         println!("created {}", cfg_path.display());
+        println!("code roots: {} ({reason})", cfg.project.code.join(", "));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Manifests that mark the repository root as a project in a language that
+/// this build indexes.
+const ROOT_MANIFESTS: &[&str] = &[
+    "Cargo.toml",
+    "go.mod",
+    "package.json",
+    "pyproject.toml",
+    "Gemfile",
+];
+
+/// The code roots that `ply init` writes, and why.
+///
+/// It writes the default roots that hold a source file that Ply indexes. A
+/// default folder that holds none, such as a `packages/` folder of packaging
+/// files, would index nothing without a note, so it doesn't count. When no
+/// default root holds code and the repository root holds a manifest from
+/// [`ROOT_MANIFESTS`] or a source file that a language adapter reads, as a Go
+/// module with its packages at the top does, the root itself is the code
+/// root. Otherwise it writes the defaults, and `ply check` notes each one that
+/// doesn't exist.
+fn init_code_roots(root: &Path, defaults: &[String]) -> Result<(Vec<String>, String)> {
+    let mut with_code: Vec<String> = Vec::new();
+    for default in defaults {
+        if root.join(default).is_dir()
+            && SymbolIndex::build_from_repo(root, std::slice::from_ref(default))?.total_files() > 0
+        {
+            with_code.push(default.clone());
+        }
+    }
+    if !with_code.is_empty() {
+        return Ok((
+            with_code,
+            "the default code roots that hold source files".to_string(),
+        ));
+    }
+    let defaults_named = defaults.join(", ");
+    if let Some(marker) = root_project_marker(root)? {
+        return Ok((
+            vec![".".to_string()],
+            format!(
+                "{marker} is at the repository root, and none of the default code roots ({defaults_named}) holds source files"
+            ),
+        ));
+    }
+    Ok((
+        defaults.to_vec(),
+        "none of them holds source files; set `code` in ply.toml to the folders that hold your source files"
+            .to_string(),
+    ))
+}
+
+/// The first manifest from [`ROOT_MANIFESTS`] at the repository root, or else
+/// the first file there, by name, that a language adapter reads. Dotfiles,
+/// such as `.eslintrc.js`, configure tools and don't count.
+fn root_project_marker(root: &Path) -> Result<Option<String>> {
+    if let Some(manifest) = ROOT_MANIFESTS.iter().find(|m| root.join(m).is_file()) {
+        return Ok(Some((*manifest).to_string()));
+    }
+    let mut sources: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root).with_context(|| format!("failed to read {}", root.display()))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let indexed = Path::new(&name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ply_ast::lang::for_extension(ext).is_some());
+        if indexed && !name.starts_with('.') {
+            sources.push(name);
+        }
+    }
+    sources.sort();
+    Ok(sources.into_iter().next())
 }
 
 fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
@@ -1636,6 +1718,108 @@ mod tests {
         let second = fs::read_to_string(root.join("ply.toml")).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(second, "[project]\nname = \"custom\"\n");
+    }
+
+    /// The first-run gap: `ply init` in a Go module with its code at the
+    /// root wrote `src`, `crates`, and `packages`, none of which existed, and
+    /// `ply check` then indexed no files, said nothing, and passed. After
+    /// `ply init`, the module's function must be indexed and anchorable, also
+    /// when a git worktree under `.claude/worktrees/` holds a copy of it.
+    #[test]
+    fn cmd_init_in_a_go_module_at_the_root_indexes_its_code() {
+        let root = env::temp_dir().join(format!("ply-cli-init-go-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let worktree = root.join(".claude/worktrees/a");
+        fs::create_dir_all(&worktree).unwrap();
+        for dir in [&root, &worktree] {
+            fs::write(dir.join("go.mod"), "module example.com/x\n\ngo 1.22\n").unwrap();
+            fs::write(
+                dir.join("main.go"),
+                "package main\n\nfunc Hello() string { return \"hi\" }\n",
+            )
+            .unwrap();
+        }
+        fs::write(worktree.join(".git"), "gitdir: ../../../.git/worktrees/a\n").unwrap();
+
+        assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let codes = check_codes(&root);
+        assert_eq!(cmd_check(&root, true, false).unwrap(), ExitCode::SUCCESS);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(cfg.project.code, ["."]);
+        assert_eq!(syms.total_files(), 1);
+        assert!(
+            matches!(syms.resolve("Hello"), Resolution::Unique(_)),
+            "{:?}",
+            syms.resolve("Hello")
+        );
+        assert!(codes.is_empty(), "{codes:?}");
+    }
+
+    /// `ply init` writes the default code roots that hold an indexed source
+    /// file, and only those: a default folder with no source file in it
+    /// would index nothing, and `ply check` doesn't note a folder that
+    /// exists. When no default root holds code, a manifest or an indexed
+    /// source file at the root makes the root the code root. With neither,
+    /// the defaults stay, and `ply check` names each missing one in a note
+    /// that `--strict` passes.
+    #[test]
+    fn cmd_init_writes_code_roots_that_exist_or_the_root() {
+        let defaults = ["src", "crates", "packages"];
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "src-and-packages",
+                &["src/", "src/a.rs", "packages/", "packages/b.ts", "lib.go"],
+                &["src", "packages"],
+            ),
+            ("crates", &["crates/", "crates/a.rs", "go.mod"], &["crates"]),
+            (
+                "one-default-holds-code",
+                &["src/", "src/a.py", "packages/", "packages/notes.md"],
+                &["src"],
+            ),
+            (
+                "default-root-without-code",
+                &["packages/", "packages/README.md", "go.mod", "main.go"],
+                &["."],
+            ),
+            ("pyproject", &["pyproject.toml", "app/"], &["."]),
+            ("package-json", &["package.json", "lib/"], &["."]),
+            ("cargo", &["Cargo.toml"], &["."]),
+            ("gemfile", &["Gemfile"], &["."]),
+            ("python-file", &["setup.py", "README.md"], &["."]),
+            ("ruby-file", &["app.rb"], &["."]),
+            ("dotfile-only", &[".eslintrc.js", "README.md"], &defaults),
+            ("docs-only", &["README.md", "docs/"], &defaults),
+        ];
+        for (name, entries, expected) in cases {
+            let root = env::temp_dir().join(format!("ply-cli-init-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            for entry in *entries {
+                match entry.strip_suffix('/') {
+                    Some(dir) => fs::create_dir_all(root.join(dir)).unwrap(),
+                    None => fs::write(root.join(entry), "").unwrap(),
+                }
+            }
+
+            assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
+            let cfg = PlyConfig::load_or_default(&root).unwrap();
+            let codes = check_codes(&root);
+            let strict = cmd_check(&root, true, false).unwrap();
+            fs::remove_dir_all(&root).unwrap();
+
+            assert_eq!(cfg.project.code, *expected, "{name}");
+            let missing = codes
+                .iter()
+                .filter(|c| **c == "N_MISSING_CODE_ROOT")
+                .count();
+            let expected_missing = if *expected == defaults { 3 } else { 0 };
+            assert_eq!(missing, expected_missing, "{name}: {codes:?}");
+            assert_eq!(strict, ExitCode::SUCCESS, "{name}");
+        }
     }
 
     /// A repository with `files`, one binding doc whose body is `doc`, and a

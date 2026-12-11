@@ -28,14 +28,16 @@ pub struct PlyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "RawProjectConfig")]
 pub struct ProjectConfig {
-    #[serde(default = "default_project_name")]
     pub name: String,
-    #[serde(default = "default_doc_roots")]
     pub docs: Vec<String>,
-    #[serde(default = "default_code_roots")]
     pub code: Vec<String>,
+    /// Whether `ply.toml` lists `code` itself. When it doesn't, `code` holds
+    /// the default roots, which are a guess about the layout, so `ply check`
+    /// doesn't report a default root that doesn't exist.
+    #[serde(skip_serializing)]
+    pub code_is_explicit: bool,
 }
 
 impl Default for ProjectConfig {
@@ -44,6 +46,31 @@ impl Default for ProjectConfig {
             name: default_project_name(),
             docs: default_doc_roots(),
             code: default_code_roots(),
+            code_is_explicit: false,
+        }
+    }
+}
+
+/// `[project]` as `ply.toml` spells it. `code` stays optional here so that
+/// [`ProjectConfig::code_is_explicit`] can tell a listed `code` from the
+/// default one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProjectConfig {
+    #[serde(default = "default_project_name")]
+    name: String,
+    #[serde(default = "default_doc_roots")]
+    docs: Vec<String>,
+    code: Option<Vec<String>>,
+}
+
+impl From<RawProjectConfig> for ProjectConfig {
+    fn from(raw: RawProjectConfig) -> Self {
+        Self {
+            name: raw.name,
+            docs: raw.docs,
+            code_is_explicit: raw.code.is_some(),
+            code: raw.code.unwrap_or_else(default_code_roots),
         }
     }
 }
@@ -253,6 +280,43 @@ mod tests {
             assert!(err.contains(&format!("unknown field `{key}`")), "{err}");
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `ply check` names a code root that doesn't exist only when `ply.toml`
+    /// lists it, so the config must tell a listed `code` from the defaults,
+    /// even when the list equals them. The flag is never written: `ply init`
+    /// serializes the config, and an unknown key would fail the next load.
+    #[test]
+    fn code_is_explicit_only_when_ply_toml_lists_code() {
+        let parsed = |raw: &str| -> PlyConfig { toml::from_str(raw).unwrap() };
+        let defaults = PlyConfig::default().project.code;
+
+        assert!(!PlyConfig::default().project.code_is_explicit);
+        for raw in [
+            "",
+            "[project]\nname = \"x\"\n",
+            "[drift]\nbody_drift = \"off\"\n",
+        ] {
+            let cfg = parsed(raw);
+            assert!(!cfg.project.code_is_explicit, "{raw:?}");
+            assert_eq!(cfg.project.code, defaults, "{raw:?}");
+        }
+        for (raw, code) in [
+            ("[project]\ncode = [\".\"]\n", vec!["."]),
+            ("[project]\ncode = []\n", vec![]),
+            (
+                "[project]\ncode = [\"src\", \"crates\", \"packages\"]\n",
+                vec!["src", "crates", "packages"],
+            ),
+        ] {
+            let cfg = parsed(raw);
+            assert!(cfg.project.code_is_explicit, "{raw:?}");
+            assert_eq!(cfg.project.code, code, "{raw:?}");
+        }
+
+        let written = toml::to_string_pretty(&parsed("[project]\ncode = [\".\"]\n")).unwrap();
+        assert!(!written.contains("code_is_explicit"), "{written}");
+        assert!(parsed(&written).project.code_is_explicit);
     }
 
     #[test]

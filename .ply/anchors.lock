@@ -7,9 +7,9 @@
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"6abf6434afe2676f"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:doc_text_hash","symbol":"ply_core::lock::doc_text_hash","sig":"e4e55d7f0ce07ac9","body":"0de8d4e14c4ec91d"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:parse_document","symbol":"ply_core::parser::parse_document","sig":"6ba423039695d8ed","body":"b058f4d734761624"}
-{"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"576eecbe87fd0599"}
+{"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"c12235cf42f205e3"}
 {"bind":"adr/003-drift-severity-by-authority","anchor":"sym:DriftConfig","symbol":"ply_core::config::DriftConfig","sig":"e93b4828ce9de2c8","body":"e5804a6a1d849792"}
-{"bind":"adr/003-drift-severity-by-authority","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"576eecbe87fd0599"}
+{"bind":"adr/003-drift-severity-by-authority","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"c12235cf42f205e3"}
 {"bind":"adr/003-drift-severity-by-authority","anchor":"test:binding_body_drift_stays_warning_even_when_tested","symbol":"ply_core::verify::tests::binding_body_drift_stays_warning_even_when_tested","sig":"cf0e82988bb514d2","body":"7b69df048dec33bf"}
 {"bind":"adr/003-drift-severity-by-authority","anchor":"test:non_binding_body_drift_defaults_to_note_while_binding_stays_warning","symbol":"ply_core::verify::tests::non_binding_body_drift_defaults_to_note_while_binding_stays_warning","sig":"df3ec32e09081f43","body":"ee7911fb8f587d0f"}
 {"bind":"inv/agent-authority-boundaries","anchor":"sym:KnowledgeGraph::compile_context","symbol":"ply_core::graph::KnowledgeGraph::compile_context","sig":"db81a6deae759d72","body":"a5ababa101e5e2c1"}
@@ -34,7 +34,7 @@
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:parse_document","symbol":"ply_core::parser::parse_document","sig":"6ba423039695d8ed","body":"b058f4d734761624"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"337d349dabe49670"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"sym:split_frontmatter","symbol":"ply_core::parser::split_frontmatter","sig":"da27af9775d441e5","body":"b89fac0796ada5b6"}
-{"bind":"spec/v0.2-verified-foundation","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"576eecbe87fd0599"}
+{"bind":"spec/v0.2-verified-foundation","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"c12235cf42f205e3"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:a_backslash_before_the_brackets_makes_them_text","symbol":"ply_core::parser::tests::a_backslash_before_the_brackets_makes_them_text","sig":"a93736712745fb76","body":"2ee61101562d4da8"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:a_damaged_lock_is_an_error_not_a_panic","symbol":"ply_core::tests::parser_properties::a_damaged_lock_is_an_error_not_a_panic","sig":"70fdc0454a7f5679","body":"e6807979dcc08c03"}
 {"bind":"spec/v0.2-verified-foundation","anchor":"test:ambiguous_targets_are_reported_and_resolved_by_qualifying","symbol":"ply_ast::tests::ambiguous_targets_are_reported_and_resolved_by_qualifying","sig":"a885cfd4401b6d24","body":"de93284ffa1a2d3b"}
@@ -96,7 +96,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"sym:parse_lock","symbol":"ply_core::lock::parse_lock","sig":"0bfd36590051af70","body":"337d349dabe49670"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"774b24ae3c0c0347"}
 {"bind":"spec/v0.2.x-languages","anchor":"sym:tree_depth","symbol":"ply_ast::tree_depth","sig":"b77e63afef73b26b","body":"c67b07bf13bef340"}
-{"bind":"spec/v0.2.x-languages","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"576eecbe87fd0599"}
+{"bind":"spec/v0.2.x-languages","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"c12235cf42f205e3"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_cache_inside_the_repository_is_never_used","symbol":"ply_ast::tests::a_cache_inside_the_repository_is_never_used","sig":"756bbdde12d30f40","body":"984620955cc2bf97"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_damaged_or_foreign_cache_is_ignored_and_replaced","symbol":"ply_ast::tests::a_damaged_or_foreign_cache_is_ignored_and_replaced","sig":"adbfeeba8c42d21d","body":"9a15301a85a94bc7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:a_deleted_file_leaves_the_index_and_the_cache","symbol":"ply_ast::tests::a_deleted_file_leaves_the_index_and_the_cache","sig":"95e26f1fc07b7674","body":"87aeceb8db59756a"}
@@ -107,6 +107,7 @@
 {"bind":"spec/v0.2.x-languages","anchor":"test:an_edit_that_keeps_size_and_modification_time_is_indexed","symbol":"ply_ast::tests::an_edit_that_keeps_size_and_modification_time_is_indexed","sig":"e199bbb159b8c2f8","body":"f439203c21144656"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:an_unwritable_cache_directory_does_not_change_the_index","symbol":"ply_ast::tests::an_unwritable_cache_directory_does_not_change_the_index","sig":"48186a19125fbe45","body":"27c034fc5cf706c7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:build_from_repo_records_non_utf8_files_without_aborting","symbol":"ply_ast::tests::build_from_repo_records_non_utf8_files_without_aborting","sig":"baca8a4325edd8ce","body":"cf21101df15a54e4"}
+{"bind":"spec/v0.2.x-languages","anchor":"test:build_from_repo_skips_nested_checkouts","symbol":"ply_ast::tests::build_from_repo_skips_nested_checkouts","sig":"fa52468e5edc6a84","body":"1fb51c50c1f071b7"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:build_from_repo_skips_venv_and_vendor_dirs","symbol":"ply_ast::tests::build_from_repo_skips_venv_and_vendor_dirs","sig":"8e00025df1f5bb35","body":"3e02a566c9ff504b"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:cache_location_comes_from_the_environment","symbol":"ply_ast::cache::tests::cache_location_comes_from_the_environment","sig":"bf1aa9f015fefe8d","body":"45307054214beb54"}
 {"bind":"spec/v0.2.x-languages","anchor":"test:cached_and_parallel_builds_equal_a_serial_build_without_a_cache","symbol":"ply_ast::tests::cached_and_parallel_builds_equal_a_serial_build_without_a_cache","sig":"e77742257dbfd487","body":"f10f7cf0de877b84"}
@@ -219,11 +220,16 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:build_scoped_lock","symbol":"ply_core::lock::build_scoped_lock","sig":"4e51de97b237e78c","body":"78a526eb5f54ed2b"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:diff_locks","symbol":"ply_core::lock::diff_locks","sig":"05c534a3d7566e47","body":"6abf6434afe2676f"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:extract_doc_section","symbol":"ply_core::report::extract_doc_section","sig":"7c42581dc72a1938","body":"267621bc0466b9dc"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:init_code_roots","symbol":"ply_docs::init_code_roots","sig":"26e91e2d663482a6","body":"87b3d05cc99fd16e"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:render_pr_markdown","symbol":"ply_core::report::render_pr_markdown","sig":"583e13baf6149851","body":"5371660675f77caa"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:unified_diff","symbol":"ply_core::report::unified_diff","sig":"04c908d118458531","body":"903e2d1023424d25"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"576eecbe87fd0599"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"c12235cf42f205e3"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"sym:write_lock_atomic","symbol":"ply_core::lock::write_lock_atomic","sig":"155446cdf654913d","body":"69f76f387c187742"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:binding_authority_is_declared_never_inferred","symbol":"ply_core::parser::tests::binding_authority_is_declared_never_inferred","sig":"0110c37e0ad9b8dd","body":"1132fb8c3c5fb05f"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:cmd_init_in_a_go_module_at_the_root_indexes_its_code","symbol":"ply_docs::tests::cmd_init_in_a_go_module_at_the_root_indexes_its_code","sig":"abd96b678e57d1b3","body":"c43e731889b9d7d2"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:cmd_init_writes_code_roots_that_exist_or_the_root","symbol":"ply_docs::tests::cmd_init_writes_code_roots_that_exist_or_the_root","sig":"619ebde17c5d7c8a","body":"031937d8311541aa"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:code_is_explicit_only_when_ply_toml_lists_code","symbol":"ply_core::config::tests::code_is_explicit_only_when_ply_toml_lists_code","sig":"a163140ee6f7dc04","body":"35b71369dc4aa3c8"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:code_roots_that_ply_toml_lists_and_that_do_not_exist_are_noted","symbol":"ply_core::verify::tests::code_roots_that_ply_toml_lists_and_that_do_not_exist_are_noted","sig":"59ea2bcba155b4fd","body":"24489ea133b9af74"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:pr_report_clean_branch_is_one_line","symbol":"ply_docs::tests::pr_report_clean_branch_is_one_line","sig":"f4a58ef3ba61c517","body":"26f1522205b2cdf8"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence","symbol":"ply_docs::tests::pr_report_moves_body_drift_from_unacknowledged_to_acknowledged_with_evidence","sig":"abbd12b8cb73731d","body":"dee2b264c8145c18"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"test:scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted","symbol":"ply_core::lock::tests::scoped_ack_clears_only_the_requested_doc_and_leaves_others_drifted","sig":"ff316d2a859186d4","body":"7e91272421ff208b"}
@@ -254,7 +260,7 @@
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"774b24ae3c0c0347"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:server::serve","symbol":"ply_lsp::server::serve","sig":"e5615a40f49e66a2","body":"6e1c787ee13e9946"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:unified_diff","symbol":"ply_core::report::unified_diff","sig":"04c908d118458531","body":"903e2d1023424d25"}
-{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"576eecbe87fd0599"}
+{"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"c12235cf42f205e3"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"test:build_output_is_deterministic","symbol":"ply_ui::tests::build_output_is_deterministic","sig":"435a60700021a417","body":"c5c5f33b6630f55b"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"test:build_output_loads_only_local_resources","symbol":"ply_ui::tests::build_output_loads_only_local_resources","sig":"c72363a79205a32b","body":"df17c175816666ec"}
 {"bind":"spec/v0.4-editor-server-and-local-ui","anchor":"test:build_refuses_a_directory_it_did_not_create","symbol":"ply_ui::tests::build_refuses_a_directory_it_did_not_create","sig":"afc4c66b2bd2b6e5","body":"507e94a04e4cc9be"}
@@ -292,7 +298,7 @@
 {"bind":"spec/v0.4.x-doc-sources","anchor":"sym:build_scoped_lock","symbol":"ply_core::lock::build_scoped_lock","sig":"4e51de97b237e78c","body":"78a526eb5f54ed2b"}
 {"bind":"spec/v0.4.x-doc-sources","anchor":"sym:doc_text_hash","symbol":"ply_core::lock::doc_text_hash","sig":"e4e55d7f0ce07ac9","body":"0de8d4e14c4ec91d"}
 {"bind":"spec/v0.4.x-doc-sources","anchor":"sym:parse_document_str_with","symbol":"ply_core::parser::parse_document_str_with","sig":"325018e89897ad54","body":"6510fead6be38f8a"}
-{"bind":"spec/v0.4.x-doc-sources","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"576eecbe87fd0599"}
+{"bind":"spec/v0.4.x-doc-sources","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"c12235cf42f205e3"}
 {"bind":"spec/v0.4.x-doc-sources","anchor":"test:a_rule_cannot_set_binding_authority","symbol":"ply_core::sources::repo_tests::a_rule_cannot_set_binding_authority","sig":"d782038e0861984a","body":"66378bc2bd6e37c1"}
 {"bind":"spec/v0.4.x-doc-sources","anchor":"test:archived_openspec_change_parses_as_inactive","symbol":"ply_core::sources::repo_tests::archived_openspec_change_parses_as_inactive","sig":"16cf3be6481af5bb","body":"4ca54fe8c39f08d9"}
 {"bind":"spec/v0.4.x-doc-sources","anchor":"test:board_separates_archived_from_deprecated","symbol":"ply_ui::tests::board_separates_archived_from_deprecated","sig":"c0290b406ce80f08","body":"31ead7a987a27188"}
@@ -322,7 +328,7 @@
 {"bind":"spec/v0.4.x-generated-views","anchor":"sym:render_doc","symbol":"ply_core::render::render_doc","sig":"ce5c3010f5b1b575","body":"02cda6a4bf6d328f"}
 {"bind":"spec/v0.4.x-generated-views","anchor":"sym:render_repo","symbol":"ply_core::render::render_repo","sig":"8c738261b3863794","body":"7a92be6e3094b465"}
 {"bind":"spec/v0.4.x-generated-views","anchor":"sym:resolved_evidence","symbol":"ply_core::lock::resolved_evidence","sig":"174d8179a498ae4a","body":"774b24ae3c0c0347"}
-{"bind":"spec/v0.4.x-generated-views","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"576eecbe87fd0599"}
+{"bind":"spec/v0.4.x-generated-views","anchor":"sym:verify","symbol":"ply_core::verify::verify","sig":"d02befd52f79b57e","body":"c12235cf42f205e3"}
 {"bind":"spec/v0.4.x-generated-views","anchor":"test:a_region_frame_closes_at_its_marker_inside_hand_written_html","symbol":"ply_ui::render::tests::a_region_frame_closes_at_its_marker_inside_hand_written_html","sig":"de744754a29c8a9a","body":"e2651c1b969b3768"}
 {"bind":"spec/v0.4.x-generated-views","anchor":"test:a_region_frame_opens_at_its_marker_inside_hand_written_html","symbol":"ply_ui::render::tests::a_region_frame_opens_at_its_marker_inside_hand_written_html","sig":"a31425c0f413c7d9","body":"196f4d8c841d0fae"}
 {"bind":"spec/v0.4.x-generated-views","anchor":"test:anchors_inside_a_region_are_ignored","symbol":"ply_core::render::tests::anchors_inside_a_region_are_ignored","sig":"ae9f80de068f7db8","body":"f55e4e7eecc64435"}
@@ -349,6 +355,6 @@
 {"bind":"adr/004-apache-2-license","anchor":"file:LICENSING.md","content":"549a752c28776bdc"}
 {"bind":"adr/004-apache-2-license","anchor":"file:NOTICE","content":"1cf76378d9e311a2"}
 {"bind":"adr/004-apache-2-license","anchor":"file:deny.toml","content":"47a5f7e728376a22"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"171152dd0a55746a"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"db384965649a12da"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"a164b0e00e7f26c2"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"a1ed0393c42c741e"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"7707c9759c9acd3e"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"e00d79ea45b7439e"}
