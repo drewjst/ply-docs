@@ -238,13 +238,16 @@ jobs:
   ply-report:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: drewjst/ply-docs@main
 ```
 
-The action needs the full history to find the merge base, so `fetch-depth: 0` is required. If the checkout is shallow, the action fails and says so.
+The action needs the full history to find the merge base, so `fetch-depth: 0` is required. If the checkout is shallow, the action fails and says so. The action doesn't push or fetch, so `persist-credentials: false` keeps the token out of `.git/config` and costs nothing.
+
+The action runs with a token that can write pull request comments. To make sure a later push to the action can't change what runs in your repository, replace `main` with a commit SHA. The action pins its own dependencies to commit SHAs for the same reason.
 
 The action gets `ply` in one of two ways:
 
