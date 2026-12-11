@@ -352,6 +352,6 @@
 {"bind":"spec/v0.4.x-generated-views","anchor":"test:unpaired_marker_is_an_error","symbol":"ply_core::render::tests::unpaired_marker_is_an_error","sig":"faebf073af16cc59","body":"b59e1f16c6fd5212"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:Cargo.toml","content":"b08f6dba4b7759ee"}
 {"bind":"adr/001-rust-monorepo-and-agpl","anchor":"file:LICENSING.md","content":"781f60e3327cf740"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"171152dd0a55746a"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"db384965649a12da"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"a164b0e00e7f26c2"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"a1ed0393c42c741e"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"7707c9759c9acd3e"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"e00d79ea45b7439e"}

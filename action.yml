@@ -61,7 +61,7 @@ runs:
 
     - name: Restore ply from the cache
       id: restore
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/ply-bin
         key: ${{ steps.key.outputs.key }}
@@ -83,7 +83,7 @@ runs:
     - name: Restore compiled dependencies from the cache
       id: deps
       if: steps.plan.outputs.source-build == 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           ~/.cargo/registry/index/
@@ -104,14 +104,14 @@ runs:
 
     - name: Save ply to the cache
       if: steps.restore.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/ply-bin
         key: ${{ steps.key.outputs.key }}
 
     - name: Save compiled dependencies to the cache
       if: steps.plan.outputs.source-build == 'true' && steps.deps.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           ~/.cargo/registry/index/
@@ -134,7 +134,7 @@ runs:
 
     - name: Create or update the pull request comment
       if: inputs.comment == 'true'
-      uses: actions/github-script@v7
+      uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
       env:
         PLY_ACTION_PATH: ${{ steps.key.outputs.action-path }}
         PLY_REPORT_PATH: ${{ steps.report.outputs.report-path }}
