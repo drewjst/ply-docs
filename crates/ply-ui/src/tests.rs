@@ -344,6 +344,46 @@ fn proto_and_table_anchors_that_ply_check_leaves_unchecked_are_unchecked_nodes()
     assert_eq!(ids(NodeKind::Broken), ["broken:sym:refund"]);
 }
 
+/// Whether `ply check` checks an anchor depends on the doc: an anchor with a
+/// lock record is checked after the last `.proto` file is deleted, and the
+/// same anchor in a doc without one is not. One doc's note must not make
+/// another doc's broken anchor look unchecked.
+#[test]
+fn whether_a_proto_anchor_is_unchecked_is_decided_per_doc() {
+    let repo = Repo::with_config("proto-unchecked-per-doc");
+    repo.git(&["init", "-q"]);
+    repo.write(
+        "src/billing.proto",
+        "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice { int64 amount_cents = 1; }\n",
+    );
+    repo.write(
+        "docs/a.md",
+        &doc("inv/a", "invariant", "active", "[[proto:billing.v1.Invoice]]"),
+    );
+    repo.ack();
+    repo.write(
+        "docs/b.md",
+        &doc("inv/b", "invariant", "active", "[[proto:billing.v1.Invoice]]"),
+    );
+    fs::remove_file(repo.root.join("src/billing.proto")).unwrap();
+    let snapshot = repo.snapshot(50);
+
+    let mut edges: Vec<(&str, &str)> = snapshot
+        .graph
+        .edges
+        .iter()
+        .map(|e| (e.from.as_str(), e.to.as_str()))
+        .collect();
+    edges.sort_unstable();
+    assert_eq!(
+        edges,
+        [
+            ("doc:inv/a", "broken:proto:billing.v1.Invoice"),
+            ("doc:inv/b", "unchecked:proto:billing.v1.Invoice"),
+        ]
+    );
+}
+
 /// `proto` and `table` anchors resolve to code, so the graph joins them to
 /// the declaration they name and the heatmap shows their drift with a diff
 /// from the acknowledged version. Only a `route` anchor stays unchecked.

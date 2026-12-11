@@ -1320,6 +1320,24 @@ mod tests {
         );
         assert_eq!(report.unverifiable_anchors, 0);
         assert!(!report.passes(false));
+
+        // An unlocked doc never reads the lock, so a record left from before
+        // it was unlocked doesn't make the anchor checkable.
+        let mut unlocked = parse_document_str(Path::new(docs[0].0), docs[0].1).unwrap();
+        unlocked.locked = false;
+        let report = verify(
+            Path::new("/nonexistent"),
+            &KnowledgeGraph::from_documents(vec![unlocked]).unwrap(),
+            &index(CODE),
+            &LockState::Loaded(build_lock(
+                Path::new("/nonexistent"),
+                &graph(docs),
+                &proto_and_sql(CHARGES_PROTO, CHARGES_SQL),
+            )),
+            &PlyConfig::default(),
+        );
+        assert_eq!(report.unverifiable_anchors, 2);
+        assert!(!report.has("N_UNRESOLVED_UNLOCKED_ANCHOR"));
     }
 
     /// An unlocked doc's `proto` and `table` anchors are resolved as its `sym`
