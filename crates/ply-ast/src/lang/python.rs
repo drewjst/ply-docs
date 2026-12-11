@@ -66,8 +66,8 @@ static NORMALIZATION: Normalization = Normalization {
         transparent_kinds: &["parenthesized_expression"],
         dropped_leaf_kinds: &[";", "line_continuation"],
         separator_kinds: &[],
-        rewrite,
     }),
+    rewrite: Some(rewrite),
 };
 
 impl Language for Python {
@@ -105,6 +105,7 @@ impl Language for Python {
         let context = Context {
             test_file: is_test_file(cx.file()),
             class: None,
+            headers: Vec::new(),
         };
         let mut pending = Vec::new();
         statements(root, cx, scope, &context, &mut pending);
@@ -113,11 +114,16 @@ impl Language for Python {
 }
 
 /// Where a statement is.
-struct Context {
+struct Context<'t> {
     /// True in a file that pytest collects tests from.
     test_file: bool,
     /// In a class body: whether pytest collects the class as a test class.
     class: Option<bool>,
+    /// The decorators and `class` line of each enclosing class, outermost
+    /// first. They change what a member means: `@dataclass` makes its
+    /// attributes fields, `@pytest.mark.skip` skips its tests, and the bases
+    /// decide what `super()` calls.
+    headers: Vec<Node<'t>>,
 }
 
 /// True for a file name that pytest collects tests from by default.
@@ -132,7 +138,7 @@ fn statements<'t>(
     body: Node<'t>,
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
-    context: &Context,
+    context: &Context<'t>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     let mut cursor = body.walk();
@@ -171,6 +177,7 @@ fn statements<'t>(
                         node: definition,
                         declaration: vec![definition],
                         body: vec![definition],
+                        context: context.headers.clone(),
                     },
                 );
             }
@@ -185,7 +192,7 @@ fn function<'t>(
     node: Node<'t>,
     cx: &mut Collector<'_>,
     scope: &[String],
-    context: &Context,
+    context: &Context<'t>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     let Some(name) = node.child_by_field_name("name").map(|n| cx.text(n)) else {
@@ -209,6 +216,7 @@ fn function<'t>(
             node: line_node,
             declaration,
             body: node.child_by_field_name("body").into_iter().collect(),
+            context: context.headers.clone(),
         },
     );
 }
@@ -219,7 +227,7 @@ fn class<'t>(
     node: Node<'t>,
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
-    context: &Context,
+    context: &Context<'t>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     let Some(name) = node.child_by_field_name("name").map(|n| cx.text(n)) else {
@@ -232,6 +240,9 @@ fn class<'t>(
         && context.class != Some(false)
         && (name.starts_with("Test") && !body.is_some_and(|b| defines_init(b, cx))
             || subclasses_test_case(node, cx));
+    let mut headers = context.headers.clone();
+    headers.extend(&decorators);
+    headers.push(node);
     let mut declaration = decorators;
     declaration.push(node);
     add(
@@ -243,6 +254,7 @@ fn class<'t>(
             node: line_node,
             declaration,
             body: body.into_iter().collect(),
+            context: context.headers.clone(),
         },
     );
     if let Some(body) = body {
@@ -250,6 +262,7 @@ fn class<'t>(
         let inner = Context {
             test_file: context.test_file,
             class: Some(is_test),
+            headers,
         };
         statements(body, cx, scope, &inner, pending);
         scope.pop();
@@ -296,7 +309,7 @@ fn assignment<'t>(
     statement: Node<'t>,
     cx: &mut Collector<'_>,
     scope: &[String],
-    context: &Context,
+    context: &Context<'t>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     let Some(node) = statement
@@ -333,6 +346,7 @@ fn assignment<'t>(
             node: statement,
             declaration: vec![statement],
             body,
+            context: context.headers.clone(),
         },
     );
 }
@@ -367,7 +381,48 @@ fn type_alias_name(node: Node<'_>) -> Option<Node<'_>> {
 /// Rewrites the tokens that black and `ruff format` change without changing
 /// the code.
 fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool {
+    // In an annotation, which hashes as its tokens, only the rules that spell
+    // a token one way apply. The others drop commas and parentheses that
+    // only shape markers would keep apart, and a `type` inside the
+    // annotation keeps its parentheses, as the same text parsed as an
+    // expression does.
+    if e.is_flat()
+        && !matches!(
+            node.kind(),
+            "string" | "concatenated_string" | "integer" | "float" | "format_specifier"
+        )
+    {
+        return false;
+    }
     match node.kind() {
+        // An annotation hashes as its tokens. The grammar parses `x: A | B`
+        // as a type and `x: (A | B)`, which black writes for a long
+        // annotation, as an expression, and the two nest differently. The
+        // parentheses around the whole annotation are dropped, and any inside
+        // it are kept, so `Annotated[int, (a + b) * c]` is not
+        // `Annotated[int, a + b * c]`. The keyword of `type X = int` is a
+        // `type` leaf.
+        "type" if node.is_named() => {
+            mark_field(e, field);
+            e.open("type");
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                let mut inner = child;
+                while inner.kind() == "parenthesized_expression" {
+                    let mut cursor = inner.walk();
+                    let Some(next) = inner
+                        .named_children(&mut cursor)
+                        .find(|c| c.kind() != "comment")
+                    else {
+                        break;
+                    };
+                    inner = next;
+                }
+                e.tokens(inner);
+            }
+            e.close();
+            true
+        }
         // Formatters rewrite a docstring's indentation, trailing whitespace,
         // and quotes. A docstring documents the code, as a comment does.
         "expression_statement" if is_docstring(e, node) => true,
@@ -977,6 +1032,46 @@ LIMIT = \
         );
     }
 
+    /// black wraps a long annotation in parentheses, and the grammar parses
+    /// the annotation with them as an expression and without them as a type,
+    /// which nests differently. An annotation hashes as its tokens, without
+    /// the parentheses around it, and with the rules that spell a token one
+    /// way. Parentheses inside it are code.
+    #[test]
+    fn python_parenthesized_annotations_are_formatting() {
+        let sig = |s: &str| hashes(&format!("def f{s}:\n    pass\n"), "f").0;
+        for (wrapped, bare) in [
+            ("(x: (A | B) = 1)", "(x: A | B = 1)"),
+            (
+                "(x: (dict[str, Any] | a.B | None) = 1)",
+                "(x: dict[str, Any] | a.B | None = 1)",
+            ),
+            ("(x: ((tuple[int, str])))", "(x: tuple[int, str])"),
+            ("() -> (list[int])", "() -> list[int]"),
+            ("(x: (dict[(str), int]))", "(x: dict[(str), int])"),
+            ("(x: ('Foo'))", "(x: \"Foo\")"),
+            ("(x: (Literal[0XFF, 1E5]))", "(x: Literal[0xff, 1e5])"),
+            ("(x: (Literal['a' \"b\"]))", "(x: Literal[\"ab\"])"),
+        ] {
+            assert_eq!(sig(wrapped), sig(bare), "{wrapped}");
+        }
+        for (a, b) in [
+            ("(x: A | B)", "(x: A | C)"),
+            ("(x: tuple[A, B])", "(x: tuple[A][B])"),
+            (
+                "(x: (Annotated[int, (a + b) * c]))",
+                "(x: Annotated[int, a + b * c])",
+            ),
+            (
+                "(x: Annotated[int, (a + b) * c])",
+                "(x: Annotated[int, a + b * c])",
+            ),
+            ("(x: A[f\"{a:>1}\"])", "(x: A[f\"{a:<1}\"])"),
+        ] {
+            assert_ne!(sig(a), sig(b), "{a}");
+        }
+    }
+
     /// Dropping parentheses, commas, and semicolons is safe only because the
     /// tree's shape is hashed.
     #[test]
@@ -1188,6 +1283,82 @@ class Helpers:
         assert_eq!(base.1, skipped.1);
         assert_eq!(base.0, gutted.0);
         assert_ne!(base.1, gutted.1);
+
+        // A decorator on the test class skips each test in it.
+        let method = |src: &str| {
+            let idx = SymbolIndex::from_sources(&[("tests/test_billing.py", src)]).unwrap();
+            let sym = unique(&idx, "TestRefunds::test_are_idempotent");
+            (sym.sig_hash.clone(), sym.body_hash.clone())
+        };
+        let base = method(TESTS);
+        let skipped = method(&TESTS.replace(
+            "class TestRefunds:",
+            "@pytest.mark.skip\nclass TestRefunds:",
+        ));
+        assert_ne!(base.0, skipped.0);
+        assert_eq!(base.1, skipped.1);
+    }
+
+    /// A member means what its class header says. `@dataclass(frozen=True)`
+    /// decides whether its attributes can be set, `@pytest.mark.skip` skips
+    /// its tests, and the bases decide what `super()` calls. Changing the
+    /// header of the class, or of a class around it, is a signature change on
+    /// each member, while another member or the class docstring is not, and
+    /// the member's lines stay its own.
+    #[test]
+    fn python_a_member_signature_covers_its_class_header() {
+        let src = r#"
+@dataclass(frozen=True)
+class Order(Base, metaclass=Meta):
+    total: int = 0
+    type Id = int
+
+    def pay(self):
+        return self.total
+
+    class Line:
+        def cost(self):
+            return 1
+"#;
+        for target in [
+            "Order::total",
+            "Order::Id",
+            "Order::pay",
+            "Order::Line",
+            "Order::Line::cost",
+        ] {
+            let base = hashes(src, target);
+            for (from, to) in [
+                ("frozen=True", "frozen=False"),
+                ("(Base,", "(Other,"),
+                (", metaclass=Meta", ""),
+            ] {
+                let changed = hashes(&src.replace(from, to), target);
+                assert_ne!(changed.0, base.0, "{target}: {from} -> {to}");
+                assert_eq!(changed.1, base.1, "{target}: {from} -> {to}");
+            }
+        }
+        let line = hashes(
+            &src.replace("class Line:", "class Line(Base):"),
+            "Order::Line::cost",
+        );
+        assert_ne!(line.0, hashes(src, "Order::Line::cost").0);
+
+        let pay = hashes(src, "Order::pay");
+        let sibling = src.replace("total: int = 0", "total: int = 1");
+        assert_eq!(hashes(&sibling, "Order::pay"), pay);
+        let documented = src.replace(
+            "metaclass=Meta):\n",
+            "metaclass=Meta):\n    \"\"\"An order.\"\"\"\n\n",
+        );
+        assert_eq!(hashes(&documented, "Order::pay"), pay);
+        // A decorator on a sibling method is that method's own.
+        let decorated = src.replace("    class Line:", "    @staticmethod\n    class Line:");
+        assert_eq!(hashes(&decorated, "Order::pay"), pay);
+
+        let idx = index(src);
+        let pay = unique(&idx, "Order::pay");
+        assert_eq!((pay.start_line, pay.end_line), (7, 8));
     }
 
     /// A property and its setter bind one name twice. The name is one

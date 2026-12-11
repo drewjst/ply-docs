@@ -2,7 +2,7 @@
 
 > **Plain Markdown in git at rest. Incremental semantic graph, drift compiler, agent context engine, and cross-repo contract verifier in motion.**
 >
-> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4, v0.2.x, v0.4 Steps 1, 2, and 4–6):** Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL tree-sitter AST indexing, with a content-keyed cache of each file's symbols and parallel parsing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; the CLI commands that section 5.4 lists, generated from the code, among them the `ply lsp` editor server (hover cards and drift diagnostics over stdio, not yet checked in a real editor), the read-only `ply ui` local app, the `ply build` static export, and `ply render` generated views (symbol, schema, coverage, and drift inventories, which `ply ui` and `ply build` also render live from the working tree; [spec](./specs/v0.4.x-generated-views.md)). **Design vision (v0.4–v0.5 / unimplemented):** `ply mcp` stdio/HTTP server, search in the UI, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route`, `proto`, `table`, and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`).
+> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–4, v0.2.x, v0.4 Steps 1, 2, and 4–6):** Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL tree-sitter AST indexing, with a content-keyed cache of each file's symbols and parallel parsing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; the CLI commands that section 5.4 lists, generated from the code, among them the `ply lsp` editor server (hover cards and drift diagnostics over stdio, not yet checked in a real editor), the read-only `ply ui` local app, the `ply build` static export, and `ply render` generated views (symbol, schema, coverage, and drift inventories, which `ply ui` and `ply build` also render live from the working tree; [spec](./specs/v0.4.x-generated-views.md)). **Design vision (v0.4–v0.5 / unimplemented):** `ply mcp` stdio/HTTP server, search in the UI, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route` and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`). `proto` and `table` anchors resolve through the Proto and SQL adapters, and are notes when the index holds nothing they can name and the lock has no record of them.
 
 Think of **Ply** as **`rust-analyzer` + Obsidian + Linear + Pact (contract testing)**—compiled directly from your repository’s Markdown files and source-code AST into a single zero-runtime-dependency Rust binary.
 
@@ -87,19 +87,21 @@ Ply uses a unified wikilink grammar that stays readable as plain text:
 | `[[sym:Path::Symbol]]` | Function, struct, class, trait, method | Tree-sitter AST + language-specific symbol resolver |
 | `[[file:src/auth/mod.rs]]` | Whole module / file | Repo-relative path hash |
 | `[[route:POST /v1/charges]]` | HTTP / REST endpoint | OpenAPI / Axum / FastAPI / Express route extractor |
-| `[[proto:pkg.v1.Message]]` | Protobuf / gRPC message or RPC | Tree-sitter proto parser |
-| `[[table:public.invoices]]` | SQL / Prisma / Drizzle schema table | SQL/DDL extractor |
+| `[[proto:pkg.v1.Message]]` | Protobuf message, field, enum, service, or RPC | Tree-sitter proto adapter; dots name the segments |
+| `[[table:billing.invoices]]` | SQL table, view, column, or named constraint (Prisma and Drizzle later) | Tree-sitter SQL adapter; dots name the segments |
 | `[[test:path::test_name]]` | Verification test case | Test AST node + optional JUnit/cargo-test result link |
 | `[[adr/014-retry-storm]]` | Internal Ply doc node | Graph node ID |
 | `[[ext:billing::contract/idempotent-writes]]` | Cross-repo federated contract | Resolved via `ply.toml` + `ply.lock` |
+
+Ply reads the brackets as CommonMark reads the doc: a `[[...]]` in a code span, a code block, raw HTML, or a link destination is not an anchor, and neither is `\[[...]]` or a kindless `[[...]]` with a comma in it, such as the matrix `[[32, 2]]`. `ply check` and `ply ui` read the same spans. See "Which brackets are anchors" in the v0.2 foundation spec.
 
 ### 2.4 Drift Fingerprinting and the Agreement Ledger (`.ply/anchors.lock`)
 
 Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed **Lock v3** file at `.ply/anchors.lock`. The lock is JSON Lines starting with a `{"ply_lock":3}` version header, sorted with one record per line so branches that touch different anchors merge cleanly. It holds three kinds of record:
 
 - A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, and `superseded_by`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
-- A **`bind` record** for every `[[sym:...]]` and `[[test:...]]` anchor across indexed languages (Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL), with the fully qualified name of the symbol that the anchor resolved to and **two structural hashes** (comment- and formatter-stable):
-  1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields). A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
+- A **`bind` record** for every `[[sym:...]]`, `[[test:...]]`, `[[proto:...]]`, and `[[table:...]]` anchor across indexed languages (Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL), with the fully qualified name of the symbol that the anchor resolved to and **two structural hashes** (comment- and formatter-stable):
+  1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields), and of the headers of the scopes around it, such as a method's `impl` or class header. A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
   2. **`body`**: Hash of the implementation's token stream, without comments or formatting. A change is **Soft Drift** (`W_BODY_DRIFT`), reported as a warning for binding docs and as a note by default for non-binding docs (see [ADR-003](./adrs/003-drift-severity-by-authority.md)), which tells the human or agent: *"You changed the logic of `BillingService::charge`. Verify that section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
 - A **`file` record** for every `[[file:...]]` anchor in any language, storing a line-ending-normalized (`CRLF` → `LF`) content hash (`W_FILE_DRIFT` on change).
 

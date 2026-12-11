@@ -101,6 +101,11 @@ pub struct SymbolRecord {
     /// The `::`-separated segments of `fqn`.
     pub segments: Vec<String>,
     pub kind: String,
+    /// The kind of each declaration that the symbol joins, in source order:
+    /// one entry, `kind`, unless `kind` is `merged`, as for a SQL table and a
+    /// function with one name.
+    #[serde(default)]
+    pub kinds: Vec<String>,
     /// True when the item carries a `#[test]`-style attribute.
     pub is_test: bool,
     pub file: PathBuf,
@@ -339,6 +344,33 @@ impl SymbolIndex {
     /// Resolves a `[[test:...]]` anchor target. Only test functions match.
     pub fn resolve_test(&self, target: &str) -> Resolution<'_> {
         self.resolve_filtered(target, |s| s.is_test)
+    }
+
+    /// Resolves a `[[proto:...]]` anchor target, a protobuf name written with
+    /// dots, such as `billing.v1.Invoice`, as [`dotted_name`] reads it. Only
+    /// symbols from `.proto` files match.
+    pub fn resolve_proto(&self, target: &str) -> Resolution<'_> {
+        self.resolve_filtered(&dotted_name(target), lang::proto::is_proto_anchor_target)
+    }
+
+    /// Resolves a `[[table:...]]` anchor target, a SQL name written with dots,
+    /// such as `billing.invoices` or `billing.invoices.amount_cents`, as
+    /// [`dotted_name`] reads it. Only symbols of the kinds that
+    /// [`lang::TABLE_ANCHOR_KINDS`] lists match.
+    pub fn resolve_table(&self, target: &str) -> Resolution<'_> {
+        self.resolve_filtered(&dotted_name(target), is_table_anchor_target)
+    }
+
+    /// True when a `[[proto:...]]` anchor can name a symbol of this index. A
+    /// repository whose protobuf definitions live elsewhere has none.
+    pub fn has_proto_targets(&self) -> bool {
+        self.symbols.iter().any(lang::proto::is_proto_anchor_target)
+    }
+
+    /// True when a `[[table:...]]` anchor can name a symbol of this index. A
+    /// repository whose tables an ORM or another repository defines has none.
+    pub fn has_table_targets(&self) -> bool {
+        self.symbols.iter().any(is_table_anchor_target)
     }
 
     fn resolve_filtered(
@@ -938,6 +970,37 @@ pub fn is_within(canonical_root: &Path, path: &Path) -> bool {
         .is_ok_and(|resolved| resolved.starts_with(canonical_root))
 }
 
+/// True when a `[[table:...]]` anchor can name `symbol`: one of its
+/// declarations is of a kind that [`lang::TABLE_ANCHOR_KINDS`] lists. A table
+/// and a function with one name are one symbol, which a `table` anchor names.
+fn is_table_anchor_target(symbol: &SymbolRecord) -> bool {
+    symbol
+        .kinds
+        .iter()
+        .any(|kind| lang::TABLE_ANCHOR_KINDS.contains(&kind.as_str()))
+}
+
+/// Converts the target of a `[[proto:...]]` or `[[table:...]]` anchor, which
+/// separates name segments with dots as protobuf and SQL do, into the `::`
+/// form that the index names symbols with: `billing.v1.Invoice` is
+/// `billing::v1::Invoice`.
+///
+/// A file path and `::` before the name keep their dots and restrict the
+/// match to that file, as in a `sym` anchor:
+/// `proto/billing.proto::billing.v1.Invoice`. A leading dot, as in protobuf's
+/// fully qualified `.billing.v1.Invoice`, is dropped.
+pub fn dotted_name(target: &str) -> String {
+    let (file, name) = match target.split_once("::") {
+        Some((file, name)) => (Some(file), name.trim()),
+        None => (None, target.trim()),
+    };
+    let name = name.strip_prefix('.').unwrap_or(name).replace('.', "::");
+    match file {
+        Some(file) => format!("{file}::{name}"),
+        None => name,
+    }
+}
+
 fn normalize_rel_path(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
@@ -1089,6 +1152,221 @@ impl BillingService {
         );
     }
 
+    /// The (sig, body) hashes of `target` in `src`.
+    fn sig_body(src: &str, target: &str) -> (String, String) {
+        let idx = index(src);
+        let s = unique(&idx, target);
+        (s.sig_hash.clone(), s.body_hash.clone())
+    }
+
+    /// A method means what its `impl` or `trait` header says: the trait it
+    /// implements, the bounds on its type parameters, and attributes such as
+    /// `#[async_trait]`. Changing the header is a signature change on every
+    /// method in it, and the method's lines stay its own.
+    #[test]
+    fn a_method_signature_covers_its_impl_or_trait_header() {
+        let src = r#"
+pub struct Wrapper<T>(T);
+
+impl<T: Clone> Wrapper<T> {
+    pub fn get(&self) -> T {
+        self.0.clone()
+    }
+}
+
+impl<T> std::fmt::Display for Wrapper<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "w")
+    }
+}
+
+pub trait Store: Send {
+    fn put(&self);
+}
+"#;
+        let base_get = sig_body(src, "Wrapper::get");
+        let base_fmt = sig_body(src, "Wrapper::fmt");
+        let base_put = sig_body(src, "Store::put");
+
+        let bound = sig_body(
+            &src.replace("impl<T: Clone>", "impl<T: Clone + Send>"),
+            "Wrapper::get",
+        );
+        assert_ne!(
+            bound.0, base_get.0,
+            "a bound on the impl is in the signature"
+        );
+        assert_eq!(bound.1, base_get.1);
+
+        let attribute = sig_body(
+            &src.replace("impl<T: Clone>", "#[cfg(unix)]\nimpl<T: Clone>"),
+            "Wrapper::get",
+        );
+        assert_ne!(
+            attribute.0, base_get.0,
+            "the impl's attributes are in the signature"
+        );
+
+        let other_trait = sig_body(
+            &src.replace("std::fmt::Display for", "std::fmt::Debug for"),
+            "Wrapper::fmt",
+        );
+        assert_ne!(
+            other_trait.0, base_fmt.0,
+            "the implemented trait is in the signature"
+        );
+
+        let supertrait = sig_body(
+            &src.replace("Store: Send", "Store: Send + Sync"),
+            "Store::put",
+        );
+        assert_ne!(
+            supertrait.0, base_put.0,
+            "a trait's header is in its methods' signatures"
+        );
+        let trait_attribute = sig_body(
+            &src.replace("pub trait Store", "#[async_trait]\npub trait Store"),
+            "Store::put",
+        );
+        assert_ne!(
+            trait_attribute.0, base_put.0,
+            "a trait's attributes are in its methods' signatures"
+        );
+
+        // A sibling is the impl's body, not its header.
+        let sibling = src.replace(
+            "    pub fn get(",
+            "    pub fn len(&self) -> usize { 1 }\n    pub fn get(",
+        );
+        assert_eq!(sig_body(&sibling, "Wrapper::get"), base_get);
+
+        let idx = index(src);
+        let get = unique(&idx, "Wrapper::get");
+        assert_eq!(
+            (get.start_line, get.end_line),
+            (5, 7),
+            "the impl header isn't the method's lines"
+        );
+    }
+
+    /// `#[cfg(test)] mod tests` decides whether the tests in it are compiled,
+    /// so changing a module's `cfg` is a signature change on each item in it,
+    /// as an item's own `#[cfg]` already is. Other module attributes, such as
+    /// `#[allow]`, are not.
+    #[test]
+    fn disabling_a_test_module_is_a_signature_change() {
+        let src = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn charges() {\n        assert!(true);\n    }\n}\n";
+        let base = sig_body(src, "tests::charges");
+        for disabled in [
+            src.replace("#[cfg(test)]", "#[cfg(all(test, feature = \"slow\"))]"),
+            src.replace("mod tests {\n", "mod tests {\n    #![cfg(any())]\n"),
+            format!("#![cfg(unix)]\n{src}"),
+        ] {
+            let changed = sig_body(&disabled, "tests::charges");
+            assert_ne!(changed.0, base.0, "{disabled}");
+            assert_eq!(changed.1, base.1, "{disabled}");
+        }
+        let lint = src.replace("#[cfg(test)]", "#[cfg(test)]\n#[allow(dead_code)]");
+        assert_eq!(sig_body(&lint, "tests::charges"), base);
+        let inner_lint = src.replace("mod tests {\n", "mod tests {\n    #![allow(dead_code)]\n");
+        assert_eq!(sig_body(&inner_lint, "tests::charges"), base);
+    }
+
+    /// rustfmt rewrites these tokens when it wraps a line or applies an
+    /// option, and the code means the same. Each pair must hash the same, and
+    /// the near misses after them, which mean something else, must not.
+    #[test]
+    fn rustfmt_rewrites_are_formatting() {
+        let same = [
+            ("let f = |x| { x + 1 };", "let f = |x| x + 1;"),
+            (
+                "match v { A => { a() } B => b(), }",
+                "match v { A => a(), B => { b() } }",
+            ),
+            ("match v { A | B => a(), }", "match v { | A | B => a(), }"),
+            ("let s = S { a: a, b: c };", "let s = S { a, b: c };"),
+            (
+                "let s = S { #[cfg(x)] a: a };",
+                "let s = S { #[cfg(x)] a };",
+            ),
+            (
+                "let Some(x) = o else { return };",
+                "let Some(x) = o else { return; };",
+            ),
+            ("loop { if c { break } }", "loop { if c { break; } }"),
+            ("assert!(f(x));", "assert!(f(x,));"),
+            (
+                "m!(f::<T>(x), v[0](y), z!(w));",
+                "m!(f::<T>(x,), v[0](y,), z!(w,));",
+            ),
+            ("m!([a], {b});", "m!([a,], {b,});"),
+            ("m!(g()?(x));", "m!(g()?(x,));"),
+            ("m!(f /* c */ (x));", "m!(f /* c */ (x,));"),
+            (
+                "m!(f::<Vec<u8>>(x), f::<A<B<C>>>(y));",
+                "m!(f::<Vec<u8>>(x,), f::<A<B<C>>>(y,));",
+            ),
+        ];
+        let wrap = |body: &str| format!("pub fn f() {{\n    {body}\n}}\n");
+        for (a, b) in same {
+            assert_eq!(
+                sig_body(&wrap(a), "f"),
+                sig_body(&wrap(b), "f"),
+                "{a} / {b}"
+            );
+        }
+        let differ = [
+            // A statement is not a value.
+            ("match v { A => { a(); } }", "match v { A => a(), }"),
+            ("let f = |x| { x; };", "let f = |x| x;"),
+            ("let f = || { a(); };", "let f = || a();;"),
+            // A block of several statements keeps them all.
+            (
+                "match v { A => { let x = 1; x } }",
+                "match v { A => { let x = 1; y } }",
+            ),
+            // `(x,)` is a tuple and `(x)` is not, also in a macro.
+            ("m!((x,));", "m!((x));"),
+            ("m!(return (x,));", "m!(return (x));"),
+            // A keyword that the grammar reads as a name, or a comparison,
+            // is not a callee.
+            ("m!(for x in (a,) {});", "m!(for x in (a) {});"),
+            ("assert!(t > (0,));", "assert!(t > (0));"),
+            ("assert!(t > u::<T> > (0,));", "assert!(t > u::<T> > (0));"),
+            ("assert!(t < u > (0,));", "assert!(t < u > (0));"),
+            // A field named after another variable.
+            ("let s = S { a: b };", "let s = S { a };"),
+            ("let s = S { a: b };", "let s = S { b };"),
+            // The `;` after any other expression makes the block's value `()`,
+            // and a `return;` before the end of a block returns `()`.
+            ("let v = { g(); };", "let v = { g() };"),
+            ("if c { return; g() }", "if c { return g() }"),
+        ];
+        for (a, b) in differ {
+            assert_ne!(
+                sig_body(&wrap(a), "f").1,
+                sig_body(&wrap(b), "f").1,
+                "{a} / {b}"
+            );
+        }
+        for keyword in [
+            "abstract", "become", "box", "do", "dyn", "else", "extern", "final", "in", "macro",
+            "move", "override", "priv", "ref", "try", "typeof", "unsized", "virtual", "yield",
+        ] {
+            let tuple = wrap(&format!("m!({keyword} (a,));"));
+            let value = wrap(&format!("m!({keyword} (a));"));
+            assert_ne!(
+                sig_body(&tuple, "f").1,
+                sig_body(&value, "f").1,
+                "{keyword}"
+            );
+        }
+        assert_eq!(
+            sig_body(&wrap("m!(Self(a));"), "f"),
+            sig_body(&wrap("m!(Self(a,));"), "f")
+        );
+    }
+
     /// The line-based extractor stopped reading a body after 200 lines, so a
     /// change near the end of a long function was invisible.
     #[test]
@@ -1172,6 +1450,23 @@ impl BillingService {
         );
         assert_eq!(unique(&idx, "A::new").fqn, "billing::A::new");
         assert_eq!(unique(&idx, "B::new").fqn, "billing::B::new");
+    }
+
+    /// Protobuf and SQL write a name with dots, and the index with `::`. A
+    /// file path keeps its dots, so it can still qualify the name.
+    #[test]
+    fn dotted_names_become_segments_and_a_file_path_keeps_its_dots() {
+        assert_eq!(dotted_name("billing.v1.Invoice"), "billing::v1::Invoice");
+        assert_eq!(dotted_name(".billing.v1.Invoice"), "billing::v1::Invoice");
+        assert_eq!(dotted_name("invoices"), "invoices");
+        assert_eq!(
+            dotted_name("proto/billing.proto::billing.v1.Invoice"),
+            "proto/billing.proto::billing::v1::Invoice"
+        );
+        assert_eq!(
+            dotted_name("db/schema.sql:: billing.invoices "),
+            "db/schema.sql::billing::invoices"
+        );
     }
 
     /// Picking the first of several matches made `check` depend on file order.

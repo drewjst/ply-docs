@@ -40,8 +40,8 @@ static NORMALIZATION: Normalization = Normalization {
         transparent_kinds: &[],
         dropped_leaf_kinds: &[],
         separator_kinds: &[],
-        rewrite,
     }),
+    rewrite: Some(rewrite),
 };
 
 impl Language for Sql {
@@ -230,6 +230,7 @@ fn push<'t>(
             node,
             declaration,
             body,
+            context: Vec::new(),
         },
     );
 }
@@ -576,6 +577,70 @@ INSERT INTO billing.invoices (id) VALUES (1);
         assert_eq!(
             unique(&idx, "db/schema.sql::invoices").file,
             std::path::PathBuf::from("db/schema.sql")
+        );
+    }
+
+    /// A `[[table:...]]` anchor names a table, a view, or a table's column or
+    /// constraint as SQL writes it, with dots. A function, a procedure, a
+    /// type, or an index is not a table, and neither is a symbol of another
+    /// language with the same name.
+    #[test]
+    fn table_anchors_name_tables_views_columns_and_constraints_only() {
+        let idx = SymbolIndex::from_sources(&[
+            ("db/schema.sql", BASE),
+            (
+                "src/billing.rs",
+                "pub struct invoices;\npub fn add_fee() {}\n",
+            ),
+        ])
+        .unwrap();
+        let kind = |target: &str| match idx.resolve_table(target) {
+            Resolution::Unique(s) => s.kind.clone(),
+            other => panic!("expected `{target}` to resolve uniquely, got {other:?}"),
+        };
+        assert_eq!(kind("billing.invoices"), "table");
+        assert_eq!(kind("billing.invoices.amount_cents"), "column");
+        assert_eq!(kind("billing.invoices.amount_positive"), "constraint");
+        assert_eq!(kind("open_invoices"), "view");
+        assert_eq!(kind("daily_totals"), "materialized_view");
+        assert_eq!(kind("db/schema.sql::billing.invoices"), "table");
+        assert!(matches!(idx.resolve("invoices"), Resolution::Ambiguous(v) if v.len() == 2));
+        assert_eq!(kind("invoices"), "table");
+
+        for other in [
+            "add_fee",
+            "archive",
+            "invoice_status",
+            "billing.invoices_customer_idx",
+        ] {
+            assert_eq!(idx.resolve_table(other), Resolution::Missing, "{other}");
+            assert_ne!(
+                idx.resolve(&crate::dotted_name(other)),
+                Resolution::Missing,
+                "{other}"
+            );
+        }
+        // Case is part of a SQL name.
+        assert_eq!(idx.resolve_table("billing.Invoices"), Resolution::Missing);
+
+        // PostgreSQL lets a table and a function share a name. They are one
+        // symbol, which a `table` anchor names because one of its
+        // declarations is a table.
+        let shared = SymbolIndex::from_sources(&[(
+            "db/schema.sql",
+            "CREATE TABLE billing.charges (id bigint);\nCREATE FUNCTION billing.charges(x bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT x $$;\n",
+        )])
+        .unwrap();
+        match shared.resolve_table("billing.charges") {
+            Resolution::Unique(s) => {
+                assert_eq!(s.kind, "merged");
+                assert_eq!(s.kinds, ["table", "function"]);
+            }
+            other => panic!("expected one symbol, got {other:?}"),
+        }
+        assert_eq!(
+            unique(&idx, "db/schema.sql::billing::invoices").kinds,
+            ["table"]
         );
     }
 
