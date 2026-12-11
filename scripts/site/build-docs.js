@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 // Builds Ply's public docs site, which GitHub Pages serves at /docs/. It has
-// three views of this repository's own docs:
+// four views of this repository's own docs:
 //   - Docs: each doc as people read it, or as the Markdown agents read, with
 //     the code it names and the files whose agents receive it,
 //   - Agent context: for each source file, the docs that cover it beside the
 //     exact bundle that `ply context` gives an agent that edits it,
-//   - Graph: every anchor between docs, code, and tests.
+//   - Graph: every anchor between docs, code, and tests,
+//   - Roadmap: the state of every spec step, above the roadmap doc.
 //
 // Everything the site shows comes from running `ply` against the repository:
 //   - `ply build` for the docs, their rendered HTML, and the anchor graph,
-//   - `ply context --for <file>` (Markdown and JSON) for every source file.
+//   - `ply context --for <file>` (Markdown and JSON) for every source file,
+//   - `ply graph --json` for each spec's body, which steps.js reads the
+//     step headings from. A step heading without a state fails the build.
 //
 // The output directory also holds the agent-facing files: one bundle per
 // source file under context/, and an llms.txt index of the bundles and docs.
@@ -23,6 +26,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { STATES, ROADMAP_ID, collect, countByState } = require('./steps.js');
 
 const REPO_URL = 'https://github.com/drewjst/ply-docs';
 // Extensions that Ply's symbol index reads. A file with another extension
@@ -85,7 +89,29 @@ function writeFile(rel, text) {
   fs.writeFileSync(dest, text);
 }
 
+// Each spec's steps and their states, for the Roadmap view. scripts/check.sh
+// runs the same reader, so an error here means a check was skipped.
+function roadmap() {
+  const { specs, errors } = collect(JSON.parse(run(['graph', '--json'])));
+  if (errors.length) {
+    process.stderr.write(`docs site: step headings that need a fix:\n  ${errors.join('\n  ')}\n`);
+    process.exit(1);
+  }
+  return {
+    doc: ROADMAP_ID,
+    states: STATES,
+    counts: countByState(specs),
+    specs: specs.map(({ id, status, steps }) => ({
+      id,
+      status,
+      steps: steps.map(({ label, title, state, line }) => ({ label, title, state, line })),
+    })),
+  };
+}
+
 function main() {
+  // Read the steps first, so a heading error leaves the last build in place.
+  const road = roadmap();
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
 
@@ -121,6 +147,7 @@ function main() {
     docs: snap.docs.map((d) => ({ ...d, markdown: fs.readFileSync(path.join(root, d.path), 'utf8') })),
     graph: snap.graph,
     files,
+    roadmap: road,
   };
   writeFile('site-data.js', `window.PLY_SITE = ${JSON.stringify(data)};\n`);
 
@@ -152,7 +179,8 @@ function main() {
   const short = files.filter((f) => f.omitted.length).length;
   process.stdout.write(
     `docs site: ${files.length} files, ${snap.docs.length} docs, commit ${snap.commit.slice(0, 7)}; ` +
-      `${short} files leave out an anchoring doc for the budget. Wrote ${path.relative(root, out) || out}\n`,
+      `${short} files leave out an anchoring doc for the budget; ` +
+      `${road.specs.reduce((n, s) => n + s.steps.length, 0)} spec steps. Wrote ${path.relative(root, out) || out}\n`,
   );
 }
 
