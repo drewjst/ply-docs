@@ -15,7 +15,7 @@ The [Roadmap tab](https://drewjst.github.io/ply-docs/docs/#/roadmap) of the docs
 
 ## Steps by spec
 
-Five specs divide their work into steps, and each step heading ends with its state. `scripts/check.sh` fails when a step heading has no state, and when the following table differs from the headings or from a spec's `status`.
+Six specs divide their work into steps, and each step heading ends with its state. `scripts/check.sh` fails when a step heading has no state, and when the following table differs from the headings or from a spec's `status`.
 
 Each state has one meaning:
 
@@ -34,6 +34,7 @@ Each state has one meaning:
 | [[spec/v0.4-editor-server-and-local-ui]] | accepted | 1, 2, 4, 5, 6 | 3 | 7 | |
 | [[spec/v0.4.x-doc-sources]] | proposed | A, B, C | | | |
 | [[spec/v0.4.x-generated-views]] | proposed | 1, 2, 3, 4 | 5 | | |
+| [[spec/v0.4.x-docs-site-export]] | proposed | | | 1, 2, 3, 4, 5, 6 | |
 | [[spec/eval-agent-context]] | draft | | | | |
 
 **Status** is the spec's frontmatter `status`. It records the decision about the spec, not how much of the spec is built. A spec with no step headings has empty cells, and its row under "Shipped on `main`" says what it delivered.
@@ -71,6 +72,7 @@ The following close-out work has no technical gate and can land in any order:
 
 - **Section-level context (v0.3.x)**: when a doc doesn't fit the token budget, `ply context` delivers the sections that anchor the target files, and it never slices a binding doc. The [spec](./specs/v0.3.x-section-level-context.md) is proposed, and no code changes until the eval pilot ends, because the pilot measures `ply context`.
 - **MCP over HTTP (v0.4 Step 7)**: waits on the stdio server.
+- **Docs site export (v0.4.x)**: `ply build` writes the docs site that this repository publishes, for any repository: the Docs, Agent context, and Ledger tabs, `llms.txt`, a context bundle for each anchored file, and the lock's history. The [spec](./specs/v0.4.x-docs-site-export.md) is proposed. Its last step, which retires `web/docs/`, waits on a `steps` generated view.
 - **Federated org graph (v0.5)**: manifest publishing, `ply.lock` sync, `ply check --can-i-deploy`, and a graph across repositories. It needs a signing and trust design first, because it places text from an upstream repository into the context of agents that work downstream.
 
 ## Out of scope
