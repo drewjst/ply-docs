@@ -970,11 +970,6 @@ pub fn is_within(canonical_root: &Path, path: &Path) -> bool {
         .is_ok_and(|resolved| resolved.starts_with(canonical_root))
 }
 
-/// Converts the target of a `[[proto:...]]` or `[[table:...]]` anchor, which
-/// separates name segments with dots as protobuf and SQL do, into the `::`
-/// form that the index names symbols with: `billing.v1.Invoice` is
-/// `billing::v1::Invoice`.
-///
 /// True when a `[[table:...]]` anchor can name `symbol`: one of its
 /// declarations is of a kind that [`lang::TABLE_ANCHOR_KINDS`] lists. A table
 /// and a function with one name are one symbol, which a `table` anchor names.
@@ -985,6 +980,11 @@ fn is_table_anchor_target(symbol: &SymbolRecord) -> bool {
         .any(|kind| lang::TABLE_ANCHOR_KINDS.contains(&kind.as_str()))
 }
 
+/// Converts the target of a `[[proto:...]]` or `[[table:...]]` anchor, which
+/// separates name segments with dots as protobuf and SQL do, into the `::`
+/// form that the index names symbols with: `billing.v1.Invoice` is
+/// `billing::v1::Invoice`.
+///
 /// A file path and `::` before the name keep their dots and restrict the
 /// match to that file, as in a `sym` anchor:
 /// `proto/billing.proto::billing.v1.Invoice`. A leading dot, as in protobuf's
