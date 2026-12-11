@@ -186,12 +186,15 @@ pub fn load_lock(repo_root: &Path) -> Result<LockState> {
 
 /// The lock key for an anchor, or `None` for anchor kinds that are not locked.
 pub fn anchor_key(anchor: &Anchor) -> Option<String> {
-    match anchor.kind {
-        AnchorKind::Sym => Some(format!("sym:{}", anchor.target)),
-        AnchorKind::Test => Some(format!("test:{}", anchor.target)),
-        AnchorKind::File => Some(format!("file:{}", anchor.target)),
-        _ => None,
-    }
+    let prefix = match anchor.kind {
+        AnchorKind::Sym => "sym",
+        AnchorKind::Test => "test",
+        AnchorKind::Proto => "proto",
+        AnchorKind::Table => "table",
+        AnchorKind::File => "file",
+        AnchorKind::Route | AnchorKind::Ext | AnchorKind::Doc => return None,
+    };
+    Some(format!("{prefix}:{}", anchor.target))
 }
 
 /// What the path in a `[[file:...]]` anchor names.
@@ -266,16 +269,21 @@ pub fn file_content_hash(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())[..16].to_string()
 }
 
-/// Resolves a `sym` or `test` anchor. Test anchors match test functions only.
+/// Resolves an anchor that names a symbol (see [`AnchorKind::names_symbol`]).
+/// A test anchor matches test functions only, a proto anchor symbols from
+/// `.proto` files only, and a table anchor SQL tables, views, columns, and
+/// constraints only.
 pub fn resolve_anchor<'a>(syms: &'a SymbolIndex, anchor: &Anchor) -> Resolution<'a> {
     match anchor.kind {
         AnchorKind::Test => syms.resolve_test(&anchor.target),
+        AnchorKind::Proto => syms.resolve_proto(&anchor.target),
+        AnchorKind::Table => syms.resolve_table(&anchor.target),
         _ => syms.resolve(&anchor.target),
     }
 }
 
-/// The evidence tier that a doc's anchors support. A `sym` or `test` anchor
-/// counts only when it resolves to exactly one symbol, so a doc whose cited
+/// The evidence tier that a doc's anchors support. An anchor that names a
+/// symbol counts only when it resolves to exactly one, so a doc whose cited
 /// test was renamed or deleted is not reported as backed by a test. A `file`
 /// anchor counts only when [`file_target`] finds a file or a directory under
 /// `repo_root`, so a doc that cites a deleted file is not reported as anchored.
@@ -286,12 +294,8 @@ pub fn resolved_evidence(repo_root: &Path, doc: &Document, syms: &SymbolIndex) -
             // Ply has no resolver for these kinds, so citing one checks
             // nothing and is not evidence (ADR-002: only anchors that resolve
             // count).
-            AnchorKind::Doc
-            | AnchorKind::Ext
-            | AnchorKind::Route
-            | AnchorKind::Proto
-            | AnchorKind::Table => continue,
-            AnchorKind::Sym | AnchorKind::Test
+            AnchorKind::Doc | AnchorKind::Ext | AnchorKind::Route => continue,
+            AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table
                 if !matches!(resolve_anchor(syms, anchor), Resolution::Unique(_)) =>
             {
                 continue

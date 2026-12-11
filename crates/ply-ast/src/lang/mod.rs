@@ -44,6 +44,13 @@ const LANGUAGES: &[&dyn Language] = &[
     &sql::Sql,
 ];
 
+/// The symbol kinds that a `[[table:...]]` anchor can name: a table, a view,
+/// a materialized view, and a table's columns and named constraints. Only the
+/// SQL adapter declares them, and its functions, procedures, types, and
+/// indexes are named with `sym` anchors.
+pub const TABLE_ANCHOR_KINDS: &[&str] =
+    &["table", "view", "materialized_view", "column", "constraint"];
+
 /// The adapter that owns files with extension `ext`, if any.
 pub fn for_extension(ext: &str) -> Option<&'static dyn Language> {
     LANGUAGES
@@ -64,6 +71,14 @@ pub trait Language: Sync {
 
     /// File extensions, without the dot, that this adapter parses.
     fn extensions(&self) -> &'static [&'static str];
+
+    /// True when this adapter reads `file`, judged by its extension, as the
+    /// index chooses an adapter.
+    fn owns(&self, file: &Path) -> bool {
+        file.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| self.extensions().contains(&ext))
+    }
 
     /// The grammar for a file with extension `ext`. A language can have more
     /// than one grammar, such as TypeScript and TSX.

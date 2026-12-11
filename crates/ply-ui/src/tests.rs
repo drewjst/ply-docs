@@ -302,6 +302,77 @@ fn heatmap_cell_takes_the_most_severe_state() {
     assert_eq!(drifted, [("sym:charge", "E_SIGNATURE_DRIFT")]);
 }
 
+/// `proto` and `table` anchors resolve to code, so the graph joins them to
+/// the declaration they name and the heatmap shows their drift with a diff
+/// from the acknowledged version. Only a `route` anchor stays unchecked.
+#[test]
+fn proto_and_table_anchors_are_code_nodes_with_drift_diffs() {
+    let repo = Repo::with_config("proto-table");
+    repo.git(&["init", "-q"]);
+    let proto =
+        "syntax = \"proto3\";\npackage billing.v1;\n\nmessage Invoice {\n  int64 amount_cents = 1;\n}\n";
+    repo.write("src/billing.proto", proto);
+    repo.write(
+        "src/schema.sql",
+        "CREATE TABLE billing.invoices (\n  amount_cents bigint NOT NULL\n);\n",
+    );
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/wire",
+            "invariant",
+            "active",
+            "[[proto:billing.v1.Invoice]] and [[table:billing.invoices]] hold cents. [[route:POST /v1/charges]] takes them.",
+        ),
+    );
+    repo.ack();
+    let acknowledged = repo.commit("acknowledged");
+    repo.write(
+        "src/billing.proto",
+        &proto.replace("amount_cents = 1", "amount_cents = 2"),
+    );
+    let snapshot = repo.snapshot(50);
+
+    let ids = |kind: NodeKind| -> Vec<&str> {
+        let mut ids: Vec<&str> = snapshot
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == kind)
+            .map(|n| n.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(
+        ids(NodeKind::Symbol),
+        [
+            "code:src/billing.proto#billing::v1::Invoice",
+            "code:src/schema.sql#billing::invoices"
+        ]
+    );
+    assert_eq!(
+        ids(NodeKind::Unchecked),
+        ["unchecked:route:POST /v1/charges"]
+    );
+    assert!(ids(NodeKind::Broken).is_empty());
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(
+        (drift.anchor.as_str(), drift.code.as_str()),
+        ("proto:billing.v1.Invoice", "E_SIGNATURE_DRIFT")
+    );
+    assert_eq!(
+        drift.acknowledged_commit.as_deref(),
+        Some(acknowledged.as_str())
+    );
+    let diff = drift.diff.as_deref().unwrap();
+    assert!(diff.contains("-  int64 amount_cents = 1;"), "{diff}");
+    assert!(diff.contains("+  int64 amount_cents = 2;"), "{diff}");
+}
+
 /// Ply doesn't compare an unlocked doc's anchors with the lock, so their
 /// state reads as clean. A clean cell would tell a reviewer that the doc
 /// matches code that nobody checked it against.

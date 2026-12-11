@@ -74,7 +74,7 @@ The following fields and anchors are supported:
 - **`kind`**: `invariant`, `contract`, `spec`, `adr`, `runbook`, `view`, `scratch`, or `doc`. Without frontmatter, Ply infers the kind from folder names.
 - **`authority`**: `binding`, `advisory`, `historical`, or `ephemeral`. Invariants and contracts default to binding, specs, runbooks, and docs to advisory, ADRs to historical, and views and scratch notes to ephemeral. Ply never infers binding authority from a path. For the reasons, see [ADR-002](./docs/adrs/002-lock-as-ledger-and-evidence-tiers.md).
 - **`status`**: `superseded`, `deprecated`, and `archived` docs are inactive. They leave the lock and agent context.
-- **Anchors**: `ply check` verifies `sym`, `file`, and `test` anchors. It parses `route`, `proto`, `table`, and `ext` anchors and reports them as unverified notes. A `[[doc-id]]` link points to another doc, and a broken link is an error.
+- **Anchors**: `ply check` verifies `sym`, `file`, `test`, `proto`, and `table` anchors. A `proto` anchor names a protobuf definition with dots, such as `billing.v1.Invoice`, and a `table` anchor names a SQL table, view, column, or constraint, such as `billing.invoices.amount_cents`. It parses `route` and `ext` anchors and reports them as unverified notes. A `[[doc-id]]` link points to another doc, and a broken link is an error.
 
 ### Drift severity
 
@@ -316,7 +316,7 @@ Version labels name milestones, not releases. No release is published, and the w
 | :--- | :--- | :--- |
 | v0.1 | Frontmatter parser, anchor extraction, the lock file, `ply context`, and CI that runs Ply on this repository. | [v0.1](./docs/specs/v0.1-drift-engine.md) |
 | v0.2 | Rust symbol index, suffix-resolved anchors, the lock as a ledger of acknowledged docs and code, test anchors and evidence tiers, `ply diff`, and a verifier that reports everything it can't check. | [v0.2](./docs/specs/v0.2-verified-foundation.md) |
-| v0.2.x | File anchors in any language, adapters for TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL, and an incremental index. With no change, `ply check` on a 16,552-file JavaScript corpus takes 0.34 seconds instead of 12.2 seconds. | [v0.2.x](./docs/specs/v0.2.x-languages.md) |
+| v0.2.x | File anchors in any language, adapters for TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL, `proto` and `table` anchors that name protobuf and SQL definitions with dots, and an incremental index. With no change, `ply check` on a 16,552-file JavaScript corpus takes 0.34 seconds instead of 12.2 seconds. | [v0.2.x](./docs/specs/v0.2.x-languages.md) |
 | v0.3, Steps 0 and 2 to 4 | The PR report and its GitHub Action, with a triage comment, a job summary of doc sections beside code diffs, and a `fail-on` gate. Scoped `ply ack`, and drift severity by authority. Step 1, `ply scan`, was dropped after measurement found no true findings outside changelogs. | [v0.3](./docs/specs/v0.3-first-run-and-review-loop.md) |
 | v0.4, Steps 1, 2, and 4 to 6 | Hover cards matched by anchor resolution, `ply lsp`, `ply ui`, and `ply build`. | [v0.4](./docs/specs/v0.4-editor-server-and-local-ui.md) |
 | v0.4.x | Doc-source path rules, the `archived` status, and the OpenSpec preset. Generated views: `ply render` with the `symbols`, `schema`, `coverage`, and `drift` views, and live views in `ply ui` and `ply build`, which render each region from the working tree and mark a stale one. Both specs are proposed and await review. | [Doc sources](./docs/specs/v0.4.x-doc-sources.md), [generated views](./docs/specs/v0.4.x-generated-views.md) |

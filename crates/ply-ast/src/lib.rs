@@ -341,6 +341,23 @@ impl SymbolIndex {
         self.resolve_filtered(target, |s| s.is_test)
     }
 
+    /// Resolves a `[[proto:...]]` anchor target, a protobuf name written with
+    /// dots, such as `billing.v1.Invoice`, as [`dotted_name`] reads it. Only
+    /// symbols from `.proto` files match.
+    pub fn resolve_proto(&self, target: &str) -> Resolution<'_> {
+        self.resolve_filtered(&dotted_name(target), lang::proto::is_proto_anchor_target)
+    }
+
+    /// Resolves a `[[table:...]]` anchor target, a SQL name written with dots,
+    /// such as `billing.invoices` or `billing.invoices.amount_cents`, as
+    /// [`dotted_name`] reads it. Only symbols of the kinds that
+    /// [`lang::TABLE_ANCHOR_KINDS`] lists match.
+    pub fn resolve_table(&self, target: &str) -> Resolution<'_> {
+        self.resolve_filtered(&dotted_name(target), |s| {
+            lang::TABLE_ANCHOR_KINDS.contains(&s.kind.as_str())
+        })
+    }
+
     fn resolve_filtered(
         &self,
         target: &str,
@@ -938,6 +955,27 @@ pub fn is_within(canonical_root: &Path, path: &Path) -> bool {
         .is_ok_and(|resolved| resolved.starts_with(canonical_root))
 }
 
+/// Converts the target of a `[[proto:...]]` or `[[table:...]]` anchor, which
+/// separates name segments with dots as protobuf and SQL do, into the `::`
+/// form that the index names symbols with: `billing.v1.Invoice` is
+/// `billing::v1::Invoice`.
+///
+/// A file path and `::` before the name keep their dots and restrict the
+/// match to that file, as in a `sym` anchor:
+/// `proto/billing.proto::billing.v1.Invoice`. A leading dot, as in protobuf's
+/// fully qualified `.billing.v1.Invoice`, is dropped.
+pub fn dotted_name(target: &str) -> String {
+    let (file, name) = match target.split_once("::") {
+        Some((file, name)) => (Some(file), name.trim()),
+        None => (None, target.trim()),
+    };
+    let name = name.strip_prefix('.').unwrap_or(name).replace('.', "::");
+    match file {
+        Some(file) => format!("{file}::{name}"),
+        None => name,
+    }
+}
+
 fn normalize_rel_path(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
@@ -1172,6 +1210,23 @@ impl BillingService {
         );
         assert_eq!(unique(&idx, "A::new").fqn, "billing::A::new");
         assert_eq!(unique(&idx, "B::new").fqn, "billing::B::new");
+    }
+
+    /// Protobuf and SQL write a name with dots, and the index with `::`. A
+    /// file path keeps its dots, so it can still qualify the name.
+    #[test]
+    fn dotted_names_become_segments_and_a_file_path_keeps_its_dots() {
+        assert_eq!(dotted_name("billing.v1.Invoice"), "billing::v1::Invoice");
+        assert_eq!(dotted_name(".billing.v1.Invoice"), "billing::v1::Invoice");
+        assert_eq!(dotted_name("invoices"), "invoices");
+        assert_eq!(
+            dotted_name("proto/billing.proto::billing.v1.Invoice"),
+            "proto/billing.proto::billing::v1::Invoice"
+        );
+        assert_eq!(
+            dotted_name("db/schema.sql:: billing.invoices "),
+            "db/schema.sql::billing::invoices"
+        );
     }
 
     /// Picking the first of several matches made `check` depend on file order.

@@ -579,6 +579,50 @@ INSERT INTO billing.invoices (id) VALUES (1);
         );
     }
 
+    /// A `[[table:...]]` anchor names a table, a view, or a table's column or
+    /// constraint as SQL writes it, with dots. A function, a procedure, a
+    /// type, or an index is not a table, and neither is a symbol of another
+    /// language with the same name.
+    #[test]
+    fn table_anchors_name_tables_views_columns_and_constraints_only() {
+        let idx = SymbolIndex::from_sources(&[
+            ("db/schema.sql", BASE),
+            (
+                "src/billing.rs",
+                "pub struct invoices;\npub fn add_fee() {}\n",
+            ),
+        ])
+        .unwrap();
+        let kind = |target: &str| match idx.resolve_table(target) {
+            Resolution::Unique(s) => s.kind.clone(),
+            other => panic!("expected `{target}` to resolve uniquely, got {other:?}"),
+        };
+        assert_eq!(kind("billing.invoices"), "table");
+        assert_eq!(kind("billing.invoices.amount_cents"), "column");
+        assert_eq!(kind("billing.invoices.amount_positive"), "constraint");
+        assert_eq!(kind("open_invoices"), "view");
+        assert_eq!(kind("daily_totals"), "materialized_view");
+        assert_eq!(kind("db/schema.sql::billing.invoices"), "table");
+        assert!(matches!(idx.resolve("invoices"), Resolution::Ambiguous(v) if v.len() == 2));
+        assert_eq!(kind("invoices"), "table");
+
+        for other in [
+            "add_fee",
+            "archive",
+            "invoice_status",
+            "billing.invoices_customer_idx",
+        ] {
+            assert_eq!(idx.resolve_table(other), Resolution::Missing, "{other}");
+            assert_ne!(
+                idx.resolve(&crate::dotted_name(other)),
+                Resolution::Missing,
+                "{other}"
+            );
+        }
+        // Case is part of a SQL name.
+        assert_eq!(idx.resolve_table("billing.Invoices"), Resolution::Missing);
+    }
+
     /// A column's type, default, and constraints are its contract, so a
     /// change to any of them is signature drift on the column and on its
     /// table. So is a change to a named constraint or an index.

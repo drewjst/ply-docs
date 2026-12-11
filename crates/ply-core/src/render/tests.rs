@@ -358,6 +358,37 @@ fn coverage_view_joins_symbol_and_file_anchors() {
     );
 }
 
+/// A `proto` or `table` anchor resolves to a declaration in a `.proto` or
+/// `.sql` file, so that file counts as anchored, as it does for `sym`.
+#[test]
+fn coverage_view_counts_proto_and_table_anchors() {
+    let fx = fixture_with_docs(
+        &[
+            (
+                "api/billing.proto",
+                "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice { int64 amount_cents = 1; }\n",
+            ),
+            (
+                "db/schema.sql",
+                "CREATE TABLE billing.invoices (amount_cents bigint);\n",
+            ),
+        ],
+        &[
+            ("docs/a.md", "# A\n\n[[proto:billing.v1.Invoice]]\n"),
+            ("docs/b.md", "# B\n\n[[table:billing.invoices.amount_cents]]\n"),
+        ],
+    );
+    assert_eq!(
+        view(&fx, "coverage()")[2..],
+        [
+            "| `api/billing.proto` | 2 | `docs/a` |",
+            "| `db/schema.sql` | 2 | `docs/b` |",
+            "",
+            "2 of 2 files have a doc that anchors them.",
+        ]
+    );
+}
+
 /// The drift view reports what `ply check` reports, so it must move with the
 /// lock: drift appears when the code changes and clears after `ply ack`.
 #[test]

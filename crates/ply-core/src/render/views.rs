@@ -107,7 +107,7 @@ pub(super) fn view_coverage(query: &Query, cx: &ViewContext<'_>) -> Result<Vec<S
         }
         for anchor in &doc.anchors {
             match anchor.kind {
-                AnchorKind::Sym | AnchorKind::Test => {
+                AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
                     if let Resolution::Unique(sym) = resolve_anchor(cx.syms, anchor) {
                         if let Some(entry) = files.get_mut(&file_key(&sym.file)) {
                             entry.1.insert(&doc.id);
