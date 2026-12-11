@@ -170,7 +170,9 @@ pub enum NodeKind {
     Test,
     File,
     External,
-    /// A `route` anchor, which Ply has no resolver for.
+    /// A `route` anchor, which Ply has no resolver for, or a `proto` or
+    /// `table` anchor that `ply check` doesn't check because the index holds
+    /// nothing of its kind.
     Unchecked,
     /// An anchor that resolves to nothing, or to more than one thing.
     Broken,
@@ -662,7 +664,23 @@ fn graph_view(
                 .get(&(doc.id.clone(), key.clone()))
                 .copied()
                 .unwrap_or(State::Clean);
+            // `ply check` leaves a `proto` or `table` anchor unchecked when the
+            // index holds nothing of its kind, so the graph does too.
+            let unchecked = || {
+                inputs.report.diagnostics.iter().any(|d| {
+                    d.code == "N_UNVERIFIED_ANCHOR"
+                        && d.doc.as_deref() == Some(doc.id.as_str())
+                        && d.anchor.as_deref() == Some(anchor.raw.as_str())
+                })
+            };
             let (to, kind) = match anchor.kind {
+                AnchorKind::Proto | AnchorKind::Table if unchecked() => (
+                    add(
+                        &mut nodes,
+                        simple_node(format!("unchecked:{key}"), &anchor.raw, NodeKind::Unchecked),
+                    ),
+                    EdgeKind::Anchor,
+                ),
                 AnchorKind::Sym
                 | AnchorKind::Test
                 | AnchorKind::Proto

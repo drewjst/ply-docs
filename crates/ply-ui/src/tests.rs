@@ -302,6 +302,48 @@ fn heatmap_cell_takes_the_most_severe_state() {
     assert_eq!(drifted, [("sym:charge", "E_SIGNATURE_DRIFT")]);
 }
 
+/// In a repository whose tables and protobuf definitions are declared
+/// elsewhere, `ply check` reports a `proto` or `table` anchor as not checked.
+/// Drawn as broken, the graph told a reader that a check failed when none ran.
+#[test]
+fn proto_and_table_anchors_that_ply_check_leaves_unchecked_are_unchecked_nodes() {
+    let repo = Repo::with_config("proto-table-unchecked");
+    repo.git(&["init", "-q"]);
+    repo.write("src/lib.rs", "pub fn charge() {}\n");
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/wire",
+            "invariant",
+            "active",
+            "[[table:public.invoices]] and [[proto:billing.v1.Invoice]] hold cents. [[sym:charge]] charges. [[sym:refund]] refunds.",
+        ),
+    );
+    repo.ack();
+    let snapshot = repo.snapshot(50);
+
+    let ids = |kind: NodeKind| -> Vec<&str> {
+        let mut ids: Vec<&str> = snapshot
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == kind)
+            .map(|n| n.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(
+        ids(NodeKind::Unchecked),
+        [
+            "unchecked:proto:billing.v1.Invoice",
+            "unchecked:table:public.invoices"
+        ]
+    );
+    // A `sym` anchor that names nothing is still broken.
+    assert_eq!(ids(NodeKind::Broken), ["broken:sym:refund"]);
+}
+
 /// `proto` and `table` anchors resolve to code, so the graph joins them to
 /// the declaration they name and the heatmap shows their drift with a diff
 /// from the acknowledged version. Only a `route` anchor stays unchecked.
