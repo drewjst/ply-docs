@@ -45,7 +45,7 @@ pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     /// Anchors that resolved to exactly one target.
     pub verified_anchors: usize,
-    /// Anchors of a kind that Ply has no resolver for (`route`, `proto`, `table`, `ext`).
+    /// Anchors of a kind that Ply has no resolver for (`route`, `ext`).
     pub unverifiable_anchors: usize,
     /// Evidence tier of every binding doc, by doc ID.
     pub binding_docs: BTreeMap<String, Evidence>,
@@ -106,6 +106,13 @@ pub fn verify(
     let body_drift = configured(&cfg.drift.body_drift);
     let advisory_body_drift = configured(&cfg.drift.advisory_body_drift);
     let file_drift = configured(&cfg.drift.file_drift);
+
+    // A `proto` or `table` anchor can be checked only when the index holds
+    // something it can name.
+    let checkable = Checkable {
+        proto: syms.has_proto_targets(),
+        table: syms.has_table_targets(),
+    };
 
     // Every (doc, anchor) pair that a doc still declares, resolved or not.
     let mut declared: BTreeSet<(String, String)> = BTreeSet::new();
@@ -188,6 +195,24 @@ pub fn verify(
                 if !seen.insert(dedup_key) {
                     continue;
                 }
+                // A lock record means the anchor once resolved, so deleting the
+                // last file of its kind breaks it rather than unchecks it.
+                let recorded = doc.locked
+                    && anchor_key(anchor)
+                        .is_some_and(|key| locked.binds.contains_key(&(doc.id.clone(), key)));
+                if let Some(reason) = checkable.unchecked(&anchor.kind).filter(|_| !recorded) {
+                    report.unverifiable_anchors += 1;
+                    emit(
+                        &mut report,
+                        Some(Severity::Note),
+                        "N_UNVERIFIED_ANCHOR",
+                        anchor.line,
+                        Some(anchor.raw.clone()),
+                        format!("`{}` is not checked: {reason}", anchor.raw),
+                        None,
+                    );
+                    continue;
+                }
                 // An unlocked doc's code and file anchors are resolved, never
                 // compared with the lock, and never errors: an in-flight
                 // change often names code that doesn't exist yet.
@@ -213,9 +238,9 @@ pub fn verify(
                     }
                 }
                 match anchor.kind {
-                    AnchorKind::Sym | AnchorKind::Test => {
-                        // `anchor_key` returns a key for every `sym` and `test` anchor, so
-                        // this arm never skips. The `else` replaces a panic.
+                    AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
+                        // `anchor_key` returns a key for every anchor that names a
+                        // symbol, so this arm never skips. The `else` replaces a panic.
                         let Some(key) = anchor_key(anchor) else {
                             continue;
                         };
@@ -223,11 +248,7 @@ pub fn verify(
                         declared.insert(lock_key.clone());
                         lockable += 1;
                         let prev = locked.binds.get(&lock_key);
-                        let noun = if anchor.kind == AnchorKind::Test {
-                            "test"
-                        } else {
-                            "symbol"
-                        };
+                        let (noun, nouns) = symbol_noun(&anchor.kind);
 
                         match resolve_anchor(syms, anchor) {
                             Resolution::Missing => {
@@ -241,19 +262,7 @@ pub fn verify(
                                             c.line
                                         )
                                     })
-                                    .or_else(|| {
-                                        (anchor.kind == AnchorKind::Test
-                                            && !matches!(
-                                                syms.resolve(&anchor.target),
-                                                Resolution::Missing
-                                            ))
-                                        .then(|| {
-                                            format!(
-                                                "`{}` exists but is not a test function",
-                                                anchor.target
-                                            )
-                                        })
-                                    });
+                                    .or_else(|| wrong_kind_help(syms, anchor));
                                 emit(
                                     &mut report,
                                     broken,
@@ -278,7 +287,7 @@ pub fn verify(
                                     anchor.line,
                                     Some(key.clone()),
                                     format!(
-                                        "`{}` matches {} {noun}s",
+                                        "`{}` matches {} {nouns}",
                                         anchor.target,
                                         candidates.len()
                                     ),
@@ -495,21 +504,8 @@ pub fn verify(
                             );
                         }
                     }
-                    AnchorKind::Route | AnchorKind::Proto | AnchorKind::Table | AnchorKind::Ext => {
-                        report.unverifiable_anchors += 1;
-                        emit(
-                            &mut report,
-                            Some(Severity::Note),
-                            "N_UNVERIFIED_ANCHOR",
-                            anchor.line,
-                            Some(anchor.raw.clone()),
-                            format!(
-                                "`{}` is not checked: this build has no resolver for that anchor kind",
-                                anchor.raw
-                            ),
-                            None,
-                        );
-                    }
+                    // Reported as not checked above.
+                    AnchorKind::Route | AnchorKind::Ext => {}
                 }
             }
             if unlocked_anchors > 0 {
@@ -689,9 +685,65 @@ fn push_code_root_notes(report: &mut Report, repo_root: &Path, cfg: &PlyConfig) 
     }
 }
 
-/// Resolves a `sym`, `test`, or `file` anchor of an unlocked doc: `Ok` when
-/// it names exactly one target, `Err` with the reason when it doesn't, and
-/// `None` for anchor kinds that the lock never records.
+/// What an anchor that names a symbol names, in the singular and the plural,
+/// for messages.
+fn symbol_noun(kind: &AnchorKind) -> (&'static str, &'static str) {
+    match kind {
+        AnchorKind::Test => ("test", "tests"),
+        AnchorKind::Proto => ("proto definition", "proto definitions"),
+        AnchorKind::Table => ("table", "tables"),
+        _ => ("symbol", "symbols"),
+    }
+}
+
+/// Which anchor kinds this run can check.
+struct Checkable {
+    proto: bool,
+    table: bool,
+}
+
+impl Checkable {
+    /// Why an anchor of `kind` is not checked, or `None` when it is. A
+    /// repository can cite protobuf definitions or tables that it doesn't
+    /// declare, such as a buf dependency or tables an ORM defines; with
+    /// nothing of that kind indexed, such an anchor is a note, not broken.
+    fn unchecked(&self, kind: &AnchorKind) -> Option<&'static str> {
+        match kind {
+            AnchorKind::Route | AnchorKind::Ext => {
+                Some("this build has no resolver for that anchor kind")
+            }
+            AnchorKind::Proto if !self.proto => Some("no indexed `.proto` file declares anything"),
+            AnchorKind::Table if !self.table => {
+                Some("no indexed SQL file declares a table, view, column, or constraint")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Help for an anchor that names no symbol of its kind but names a symbol of
+/// another, such as a `test` anchor that names a helper function, or a `table`
+/// anchor that names a SQL function.
+fn wrong_kind_help(syms: &SymbolIndex, anchor: &Anchor) -> Option<String> {
+    let (name, help) = match anchor.kind {
+        AnchorKind::Test => (anchor.target.clone(), "is not a test function"),
+        AnchorKind::Proto => (
+            ply_ast::dotted_name(&anchor.target),
+            "is not declared in a `.proto` file, so a `sym` anchor names it",
+        ),
+        AnchorKind::Table => (
+            ply_ast::dotted_name(&anchor.target),
+            "is not a SQL table, view, column, or constraint, so a `sym` anchor names it",
+        ),
+        _ => return None,
+    };
+    (!matches!(syms.resolve(&name), Resolution::Missing))
+        .then(|| format!("`{}` exists but {help}", anchor.target))
+}
+
+/// Resolves an anchor of an unlocked doc that names a symbol or a file: `Ok`
+/// when it names exactly one target, `Err` with the reason when it doesn't,
+/// and `None` for anchor kinds that the lock never records.
 fn check_unlocked_anchor(
     repo_root: &Path,
     syms: &SymbolIndex,
@@ -699,17 +751,13 @@ fn check_unlocked_anchor(
 ) -> Option<Result<(), String>> {
     let target = &anchor.target;
     match anchor.kind {
-        AnchorKind::Sym | AnchorKind::Test => {
-            let noun = if anchor.kind == AnchorKind::Test {
-                "test"
-            } else {
-                "symbol"
-            };
+        AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
+            let (noun, nouns) = symbol_noun(&anchor.kind);
             Some(match resolve_anchor(syms, anchor) {
                 Resolution::Unique(_) => Ok(()),
                 Resolution::Missing => Err(format!("{noun} `{target}` not found")),
                 Resolution::Ambiguous(candidates) => {
-                    Err(format!("`{target}` matches {} {noun}s", candidates.len()))
+                    Err(format!("`{target}` matches {} {nouns}", candidates.len()))
                 }
             })
         }
@@ -805,7 +853,7 @@ fn push_index_notes(report: &mut Report, syms: &SymbolIndex) {
             severity: Severity::Note,
             code: "N_UNREADABLE_SOURCES",
             message: format!(
-                "{} source {noun} not be read ({}{more}); `sym` and `test` anchors into those files cannot resolve, and `file` anchors still track them",
+                "{} source {noun} not be read ({}{more}); `sym`, `test`, `proto`, and `table` anchors into those files cannot resolve, and `file` anchors still track them",
                 unreadable.len(),
                 shown.join(", ")
             ),
@@ -1095,28 +1143,299 @@ mod tests {
         assert_eq!(outside, 3);
     }
 
-    /// `route`, `proto`, `table`, and `ext` anchors are never resolved, so a
-    /// binding doc that cites only those is backed by its prose alone.
-    /// Grading it `anchored` would tell a reviewer that Ply checks a claim it
-    /// can't check.
+    /// `route` and `ext` anchors are never resolved, so a binding doc that
+    /// cites only those is backed by its prose alone. Grading it `anchored`
+    /// would tell a reviewer that Ply checks a claim it can't check. A
+    /// `proto` or `table` anchor is evidence only when it resolves, as a `sym`
+    /// anchor is: one that names nothing is broken. When the index holds
+    /// nothing of its kind, as in a repository whose protobuf definitions are
+    /// a dependency or whose tables an ORM defines, it is not checked.
     #[test]
     fn unverifiable_anchors_are_not_evidence() {
         let cites = |id: &str, anchor: &str| {
             format!("---\nid: {id}\nkind: invariant\n---\n# {id}\n\nSee [[{anchor}]].\n")
         };
         let route = cites("inv/route", "route:POST /v1/charges");
-        let proto = cites("inv/proto", "proto:billing.v1.ChargeRequest");
+        let ext = cites("inv/ext", "ext:billing::contract/x");
+        let proto = cites("inv/proto", "proto:billing.v1.RefundRequest");
         let table = cites("inv/table", "table:public.invoices");
         let docs: &[(&str, &str)] = &[
             ("docs/invariants/route.md", &route),
+            ("docs/invariants/ext.md", &ext),
             ("docs/invariants/proto.md", &proto),
             ("docs/invariants/table.md", &table),
         ];
-        let report = run(docs, CODE, &LockState::Missing);
-        assert_eq!(report.unverifiable_anchors, 3);
-        for id in ["inv/route", "inv/proto", "inv/table"] {
-            assert_eq!(report.binding_docs[id], Evidence::Prose, "{id}");
-        }
+        let check = |syms: &SymbolIndex| {
+            let report = verify(
+                Path::new("/nonexistent"),
+                &graph(docs),
+                syms,
+                &LockState::Missing,
+                &PlyConfig::default(),
+            );
+            for id in ["inv/route", "inv/ext", "inv/proto", "inv/table"] {
+                assert_eq!(report.binding_docs[id], Evidence::Prose, "{id}");
+            }
+            let broken: Vec<String> = report
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "E_BROKEN_ANCHOR")
+                .filter_map(|d| d.anchor.clone())
+                .collect();
+            (report.unverifiable_anchors, broken)
+        };
+
+        // Rust code alone: nothing that a `proto` or `table` anchor names.
+        assert_eq!(check(&index(CODE)), (4, Vec::new()));
+        // A `.proto` file and a SQL function, but no SQL table.
+        let no_tables = SymbolIndex::from_sources(&[
+            ("proto/billing.proto", CHARGES_PROTO),
+            (
+                "db/fees.sql",
+                "CREATE FUNCTION billing.add_fee(amount bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT amount + 30 $$;\n",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(
+            check(&no_tables),
+            (3, vec!["proto:billing.v1.RefundRequest".to_string()])
+        );
+        // Both kinds indexed: names that match nothing are broken.
+        assert_eq!(
+            check(&proto_and_sql(CHARGES_PROTO, CHARGES_SQL)),
+            (
+                2,
+                vec![
+                    "proto:billing.v1.RefundRequest".to_string(),
+                    "table:public.invoices".to_string()
+                ]
+            )
+        );
+    }
+
+    const CHARGES_PROTO: &str = "syntax = \"proto3\";\npackage billing.v1;\nmessage ChargeRequest {\n  string idempotency_key = 1;\n  int64 amount_cents = 2;\n}\n";
+    const CHARGES_SQL: &str = "CREATE TABLE billing.charges (\n  idempotency_key text PRIMARY KEY,\n  amount_cents bigint NOT NULL\n);\nCREATE FUNCTION billing.add_fee(amount bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT amount + 30 $$;\n";
+
+    fn proto_and_sql(proto: &str, sql: &str) -> SymbolIndex {
+        SymbolIndex::from_sources(&[
+            ("proto/billing.proto", proto),
+            ("db/schema.sql", sql),
+            ("src/billing.rs", CODE),
+        ])
+        .unwrap()
+    }
+
+    /// `proto` and `table` anchors name a protobuf definition and a SQL
+    /// table as those languages write them, and Ply tracks them as it tracks
+    /// a `sym` anchor: the lock records the symbol's hashes, a changed field
+    /// or column is signature drift, an anchor with no lock record is
+    /// reported, and a resolved anchor is evidence.
+    #[test]
+    fn proto_and_table_anchors_are_locked_and_drift_tracked() {
+        let contract = "---\nid: contract/charges\nkind: contract\n---\n# Charges\n\n[[proto:billing.v1.ChargeRequest]] carries the key, and [[table:billing.charges.idempotency_key]] stores it once.\n";
+        let docs: &[(&str, &str)] = &[("docs/contracts/charges.md", contract)];
+        let check = |proto: &str, sql: &str, lock: &LockState| {
+            verify(
+                Path::new("/nonexistent"),
+                &graph(docs),
+                &proto_and_sql(proto, sql),
+                lock,
+                &PlyConfig::default(),
+            )
+        };
+        let lock = build_lock(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &proto_and_sql(CHARGES_PROTO, CHARGES_SQL),
+        );
+        let symbols: Vec<(&str, &str)> = lock
+            .binds
+            .values()
+            .map(|b| (b.anchor.as_str(), b.symbol.as_str()))
+            .collect();
+        assert_eq!(
+            symbols,
+            [
+                (
+                    "proto:billing.v1.ChargeRequest",
+                    "billing::v1::ChargeRequest"
+                ),
+                (
+                    "table:billing.charges.idempotency_key",
+                    "billing::charges::idempotency_key"
+                ),
+            ]
+        );
+        let lock = LockState::Loaded(lock);
+
+        let clean = check(CHARGES_PROTO, CHARGES_SQL, &lock);
+        assert!(clean.diagnostics.is_empty(), "{:?}", clean.diagnostics);
+        assert_eq!(clean.verified_anchors, 2);
+        assert_eq!(clean.unverifiable_anchors, 0);
+        assert_eq!(clean.binding_docs["contract/charges"], Evidence::Anchored);
+
+        let drifted = |report: &Report| -> Vec<(&str, String)> {
+            report
+                .diagnostics
+                .iter()
+                .map(|d| (d.code, d.anchor.clone().unwrap_or_default()))
+                .collect()
+        };
+        let renumbered = CHARGES_PROTO.replace("idempotency_key = 1", "idempotency_key = 3");
+        assert_eq!(
+            drifted(&check(&renumbered, CHARGES_SQL, &lock)),
+            [(
+                "E_SIGNATURE_DRIFT",
+                "proto:billing.v1.ChargeRequest".to_string()
+            )]
+        );
+        let retyped = CHARGES_SQL.replace("idempotency_key text", "idempotency_key uuid");
+        assert_eq!(
+            drifted(&check(CHARGES_PROTO, &retyped, &lock)),
+            [(
+                "E_SIGNATURE_DRIFT",
+                "table:billing.charges.idempotency_key".to_string()
+            )]
+        );
+        let unlocked = check(
+            CHARGES_PROTO,
+            CHARGES_SQL,
+            &LockState::Loaded(Lock::default()),
+        );
+        assert_eq!(
+            unlocked
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "W_UNLOCKED_ANCHOR")
+                .count(),
+            2
+        );
+    }
+
+    /// Deleting the last `.proto` file or SQL table that a locked anchor
+    /// names breaks the anchor, as deleting a Rust function does. The
+    /// not-checked note is for a repository that never declared the kind, and
+    /// a lock record shows that this one did. As a note, the anchor passed
+    /// `ply check`, and the stale-lock warning's `ply ack` dropped the record.
+    #[test]
+    fn deleting_the_last_proto_or_table_behind_a_locked_anchor_breaks_it() {
+        let contract = "---\nid: contract/charges\nkind: contract\n---\n# Charges\n\n[[proto:billing.v1.ChargeRequest]] carries the key, and [[table:billing.charges]] stores it.\n";
+        let docs: &[(&str, &str)] = &[("docs/contracts/charges.md", contract)];
+        let lock = build_lock(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &proto_and_sql(CHARGES_PROTO, CHARGES_SQL),
+        );
+        assert_eq!(lock.binds.len(), 2);
+        let report = verify(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &index(CODE),
+            &LockState::Loaded(lock),
+            &PlyConfig::default(),
+        );
+        let found: Vec<(&str, String)> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.code, d.anchor.clone().unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "E_BROKEN_ANCHOR",
+                    "proto:billing.v1.ChargeRequest".to_string()
+                ),
+                ("E_BROKEN_ANCHOR", "table:billing.charges".to_string()),
+            ]
+        );
+        assert_eq!(report.unverifiable_anchors, 0);
+        assert!(!report.passes(false));
+
+        // An unlocked doc never reads the lock, so a record left from before
+        // it was unlocked doesn't make the anchor checkable.
+        let mut unlocked = parse_document_str(Path::new(docs[0].0), docs[0].1).unwrap();
+        unlocked.locked = false;
+        let report = verify(
+            Path::new("/nonexistent"),
+            &KnowledgeGraph::from_documents(vec![unlocked]).unwrap(),
+            &index(CODE),
+            &LockState::Loaded(build_lock(
+                Path::new("/nonexistent"),
+                &graph(docs),
+                &proto_and_sql(CHARGES_PROTO, CHARGES_SQL),
+            )),
+            &PlyConfig::default(),
+        );
+        assert_eq!(report.unverifiable_anchors, 2);
+        assert!(!report.has("N_UNRESOLVED_UNLOCKED_ANCHOR"));
+    }
+
+    /// An unlocked doc's `proto` and `table` anchors are resolved as its `sym`
+    /// anchors are: one that names a definition counts as verified, and one
+    /// that names nothing yet is a note, never an error.
+    #[test]
+    fn unlocked_proto_and_table_anchors_are_resolved_without_errors() {
+        let raw = "# Design\n\n[[proto:billing.v1.ChargeRequest]] stays, and [[table:billing.refunds]] is new.\n";
+        let mut design = parse_document_str(Path::new("docs/specs/design.md"), raw).unwrap();
+        design.locked = false;
+        let report = verify(
+            Path::new("/nonexistent"),
+            &KnowledgeGraph::from_documents(vec![design]).unwrap(),
+            &proto_and_sql(CHARGES_PROTO, CHARGES_SQL),
+            &LockState::Missing,
+            &PlyConfig::default(),
+        );
+        let found: Vec<(&str, &str)> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.code, d.message.as_str()))
+            .filter(|(code, _)| *code != "N_UNLOCKED_DOC")
+            .collect();
+        assert_eq!(
+            found,
+            [(
+                "N_UNRESOLVED_UNLOCKED_ANCHOR",
+                "table `billing.refunds` not found"
+            )]
+        );
+        assert_eq!(report.verified_anchors, 1);
+        assert!(report.passes(true));
+    }
+
+    /// A `proto` or `table` anchor that names a symbol of another kind, such
+    /// as a Rust type or a SQL function, is broken, and the help says that the
+    /// name exists and which anchor names it.
+    #[test]
+    fn proto_and_table_anchors_that_name_another_kind_say_so() {
+        let doc = "---\nid: spec/charges\nkind: spec\n---\n# Charges\n\n[[proto:Billing]] and [[table:billing.add_fee]].\n";
+        let docs: &[(&str, &str)] = &[("docs/specs/charges.md", doc)];
+        let report = verify(
+            Path::new("/nonexistent"),
+            &graph(docs),
+            &proto_and_sql(CHARGES_PROTO, CHARGES_SQL),
+            &LockState::Missing,
+            &PlyConfig::default(),
+        );
+        let broken: Vec<(&str, &str)> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E_BROKEN_ANCHOR")
+            .map(|d| (d.message.as_str(), d.help.as_deref().unwrap_or("")))
+            .collect();
+        assert_eq!(
+            broken,
+            [
+                (
+                    "proto definition `Billing` not found",
+                    "`Billing` exists but is not declared in a `.proto` file, so a `sym` anchor names it"
+                ),
+                (
+                    "table `billing.add_fee` not found",
+                    "`billing.add_fee` exists but is not a SQL table, view, column, or constraint, so a `sym` anchor names it"
+                ),
+            ]
+        );
     }
 
     /// The evidence tier tells a reviewer and an agent how far to trust a

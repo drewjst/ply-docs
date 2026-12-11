@@ -47,8 +47,8 @@ static NORMALIZATION: Normalization = Normalization {
         transparent_kinds: &["parenthesized_expression", "parenthesized_type"],
         dropped_leaf_kinds: &[";", "\n"],
         separator_kinds: &[],
-        rewrite,
     }),
+    rewrite: Some(rewrite),
 };
 
 impl Language for Go {
@@ -129,6 +129,7 @@ fn function<'t>(
             node,
             declaration: vec![node],
             body: body.into_iter().collect(),
+            context: Vec::new(),
         },
     );
     if let (Some(Some(t)), Some(body)) = (tester, body) {
@@ -251,6 +252,7 @@ fn subtests<'t>(
                     .chain(func.child_by_field_name("parameters"))
                     .collect(),
                 body: func_body.into_iter().collect(),
+                context: Vec::new(),
             },
         );
         if let (Some(inner_t), Some(func_body)) = (inner_t, func_body) {
@@ -305,6 +307,7 @@ fn method<'t>(
             node,
             declaration: vec![node],
             body: node.child_by_field_name("body").into_iter().collect(),
+            context: Vec::new(),
         },
     );
 }
@@ -359,6 +362,7 @@ fn types<'t>(
                 node: spec,
                 declaration: keyword.into_iter().chain([spec]).collect(),
                 body: vec![spec],
+                context: Vec::new(),
             },
         );
         // The methods of an interface are anchorable as `Interface::Method`.
@@ -381,6 +385,7 @@ fn types<'t>(
                         node: elem,
                         declaration: vec![elem],
                         body: Vec::new(),
+                        context: Vec::new(),
                     },
                 );
             }
@@ -450,6 +455,7 @@ fn values<'t>(
                     node: spec,
                     declaration: keyword.into_iter().chain([spec]).collect(),
                     body: body.clone(),
+                    context: Vec::new(),
                 },
             );
         }

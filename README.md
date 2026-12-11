@@ -74,7 +74,7 @@ The following fields and anchors are supported:
 - **`kind`**: `invariant`, `contract`, `spec`, `adr`, `runbook`, `view`, `scratch`, or `doc`. Without frontmatter, Ply infers the kind from folder names.
 - **`authority`**: `binding`, `advisory`, `historical`, or `ephemeral`. Invariants and contracts default to binding, specs, runbooks, and docs to advisory, ADRs to historical, and views and scratch notes to ephemeral. Ply never infers binding authority from a path. For the reasons, see [ADR-002](./docs/adrs/002-lock-as-ledger-and-evidence-tiers.md).
 - **`status`**: `superseded`, `deprecated`, and `archived` docs are inactive. They leave the lock and agent context.
-- **Anchors**: `ply check` verifies `sym`, `file`, and `test` anchors. It parses `route`, `proto`, `table`, and `ext` anchors and reports them as unverified notes. A `[[doc-id]]` link points to another doc, and a broken link is an error.
+- **Anchors**: `ply check` verifies `sym`, `file`, `test`, `proto`, and `table` anchors. A `proto` anchor names a protobuf definition with dots, such as `billing.v1.Invoice`, and a `table` anchor names a SQL table, view, column, or constraint, such as `billing.invoices.amount_cents`. It parses `route` and `ext` anchors and reports them as unverified notes. A `[[doc-id]]` link points to another doc, and a broken link is an error.
 
 ### Drift severity
 

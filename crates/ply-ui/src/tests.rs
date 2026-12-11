@@ -302,6 +302,169 @@ fn heatmap_cell_takes_the_most_severe_state() {
     assert_eq!(drifted, [("sym:charge", "E_SIGNATURE_DRIFT")]);
 }
 
+/// In a repository whose tables and protobuf definitions are declared
+/// elsewhere, `ply check` reports a `proto` or `table` anchor as not checked.
+/// Drawn as broken, the graph told a reader that a check failed when none ran.
+#[test]
+fn proto_and_table_anchors_that_ply_check_leaves_unchecked_are_unchecked_nodes() {
+    let repo = Repo::with_config("proto-table-unchecked");
+    repo.git(&["init", "-q"]);
+    repo.write("src/lib.rs", "pub fn charge() {}\n");
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/wire",
+            "invariant",
+            "active",
+            "[[table:public.invoices]] and [[proto:billing.v1.Invoice]] hold cents. [[sym:charge]] charges. [[sym:refund]] refunds.",
+        ),
+    );
+    repo.ack();
+    let snapshot = repo.snapshot(50);
+
+    let ids = |kind: NodeKind| -> Vec<&str> {
+        let mut ids: Vec<&str> = snapshot
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == kind)
+            .map(|n| n.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(
+        ids(NodeKind::Unchecked),
+        [
+            "unchecked:proto:billing.v1.Invoice",
+            "unchecked:table:public.invoices"
+        ]
+    );
+    // A `sym` anchor that names nothing is still broken.
+    assert_eq!(ids(NodeKind::Broken), ["broken:sym:refund"]);
+}
+
+/// Whether `ply check` checks an anchor depends on the doc: an anchor with a
+/// lock record is checked after the last `.proto` file is deleted, and the
+/// same anchor in a doc without one is not. One doc's note must not make
+/// another doc's broken anchor look unchecked.
+#[test]
+fn whether_a_proto_anchor_is_unchecked_is_decided_per_doc() {
+    let repo = Repo::with_config("proto-unchecked-per-doc");
+    repo.git(&["init", "-q"]);
+    repo.write(
+        "src/billing.proto",
+        "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice { int64 amount_cents = 1; }\n",
+    );
+    repo.write(
+        "docs/a.md",
+        &doc(
+            "inv/a",
+            "invariant",
+            "active",
+            "[[proto:billing.v1.Invoice]]",
+        ),
+    );
+    repo.ack();
+    repo.write(
+        "docs/b.md",
+        &doc(
+            "inv/b",
+            "invariant",
+            "active",
+            "[[proto:billing.v1.Invoice]]",
+        ),
+    );
+    fs::remove_file(repo.root.join("src/billing.proto")).unwrap();
+    let snapshot = repo.snapshot(50);
+
+    let mut edges: Vec<(&str, &str)> = snapshot
+        .graph
+        .edges
+        .iter()
+        .map(|e| (e.from.as_str(), e.to.as_str()))
+        .collect();
+    edges.sort_unstable();
+    assert_eq!(
+        edges,
+        [
+            ("doc:inv/a", "broken:proto:billing.v1.Invoice"),
+            ("doc:inv/b", "unchecked:proto:billing.v1.Invoice"),
+        ]
+    );
+}
+
+/// `proto` and `table` anchors resolve to code, so the graph joins them to
+/// the declaration they name and the heatmap shows their drift with a diff
+/// from the acknowledged version. Only a `route` anchor stays unchecked.
+#[test]
+fn proto_and_table_anchors_are_code_nodes_with_drift_diffs() {
+    let repo = Repo::with_config("proto-table");
+    repo.git(&["init", "-q"]);
+    let proto =
+        "syntax = \"proto3\";\npackage billing.v1;\n\nmessage Invoice {\n  int64 amount_cents = 1;\n}\n";
+    repo.write("src/billing.proto", proto);
+    repo.write(
+        "src/schema.sql",
+        "CREATE TABLE billing.invoices (\n  amount_cents bigint NOT NULL\n);\n",
+    );
+    repo.write(
+        "docs/inv.md",
+        &doc(
+            "inv/wire",
+            "invariant",
+            "active",
+            "[[proto:billing.v1.Invoice]] and [[table:billing.invoices]] hold cents. [[route:POST /v1/charges]] takes them.",
+        ),
+    );
+    repo.ack();
+    let acknowledged = repo.commit("acknowledged");
+    repo.write(
+        "src/billing.proto",
+        &proto.replace("amount_cents = 1", "amount_cents = 2"),
+    );
+    let snapshot = repo.snapshot(50);
+
+    let ids = |kind: NodeKind| -> Vec<&str> {
+        let mut ids: Vec<&str> = snapshot
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == kind)
+            .map(|n| n.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(
+        ids(NodeKind::Symbol),
+        [
+            "code:src/billing.proto#billing::v1::Invoice",
+            "code:src/schema.sql#billing::invoices"
+        ]
+    );
+    assert_eq!(
+        ids(NodeKind::Unchecked),
+        ["unchecked:route:POST /v1/charges"]
+    );
+    assert!(ids(NodeKind::Broken).is_empty());
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(
+        (drift.anchor.as_str(), drift.code.as_str()),
+        ("proto:billing.v1.Invoice", "E_SIGNATURE_DRIFT")
+    );
+    assert_eq!(
+        drift.acknowledged_commit.as_deref(),
+        Some(acknowledged.as_str())
+    );
+    let diff = drift.diff.as_deref().unwrap();
+    assert!(diff.contains("-  int64 amount_cents = 1;"), "{diff}");
+    assert!(diff.contains("+  int64 amount_cents = 2;"), "{diff}");
+}
+
 /// Ply doesn't compare an unlocked doc's anchors with the lock, so their
 /// state reads as clean. A clean cell would tell a reviewer that the doc
 /// matches code that nobody checked it against.

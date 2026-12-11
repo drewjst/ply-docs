@@ -677,13 +677,9 @@ fn resolve_anchor_location(
         return encode_rel_path(path).map(|_| (path.replace('\\', "/"), None));
     }
     let syms = syms?;
-    let res = if let Some(target) = anchor_str.strip_prefix("test:") {
-        syms.resolve_test(target)
-    } else {
-        let target = anchor_str.strip_prefix("sym:")?;
-        syms.resolve(target)
-    };
-    match res {
+    let anchor =
+        crate::parser::parse_anchor_token(anchor_str, 0, None).filter(|a| a.kind.names_symbol())?;
+    match crate::lock::resolve_anchor(syms, &anchor) {
         Resolution::Unique(sym) => Some((
             sym.file.to_string_lossy().replace('\\', "/"),
             Some(sym.start_line),
@@ -2005,7 +2001,10 @@ fn format_link_group(
     let mut files = 0usize;
     let mut other = 0usize;
     for anc in anchors {
-        if anc.starts_with("sym:") {
+        if ["sym:", "proto:", "table:"]
+            .iter()
+            .any(|prefix| anc.starts_with(prefix))
+        {
             syms += 1;
         } else if anc.starts_with("test:") {
             tests += 1;
@@ -3166,6 +3165,50 @@ mod tests {
             summary.contains("Sym7"),
             "Job Summary should list all added links:\n{summary}"
         );
+    }
+
+    /// `proto` and `table` anchors name symbols, as `sym` anchors do, so the
+    /// report links them to their code and counts them as symbols.
+    #[test]
+    fn proto_and_table_anchors_link_to_their_code() {
+        let syms = SymbolIndex::from_sources(&[
+            (
+                "proto/billing.proto",
+                "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice {\n  int64 amount_cents = 1;\n}\n",
+            ),
+            (
+                "db/schema.sql",
+                "CREATE TABLE billing.invoices (\n  amount_cents bigint NOT NULL\n);\n",
+            ),
+        ])
+        .unwrap();
+        let opts = RenderOptions {
+            link_base: Some("https://github.com/o/r/blob/abc123"),
+            syms: Some(&syms),
+            ..RenderOptions::default()
+        };
+        for (anchor, location) in [
+            ("proto:billing.v1.Invoice", "proto/billing.proto#L3"),
+            ("table:billing.invoices.amount_cents", "db/schema.sql#L2"),
+            ("sym:billing::invoices", "db/schema.sql#L1"),
+            ("test:billing::invoices", ""),
+        ] {
+            let cell = format_anchor_cell(anchor, &opts, false, true);
+            let link = format!("](https://github.com/o/r/blob/abc123/{location})");
+            assert_eq!(cell.contains(&link), !location.is_empty(), "{cell}");
+        }
+
+        let group = format_link_group(
+            "added",
+            &[
+                "proto:billing.v1.Invoice",
+                "table:billing.invoices",
+                "route:GET /x",
+            ],
+            &RenderOptions::default(),
+            true,
+        );
+        assert!(group.starts_with("added 2 symbols, 1 link: "), "{group}");
     }
 
     /// A doc that gains many links must still name some of them in the PR

@@ -18,7 +18,7 @@ use std::path::Path;
 
 use tree_sitter::Node;
 
-use super::typescript::{self, function_value};
+use super::typescript::{self, function_value, wrapped_function};
 use super::{add, flush, named, Collector, Language, Manifests, Normalization, Pending};
 
 pub struct JavaScript;
@@ -104,9 +104,14 @@ fn commonjs_export<'t>(
         return true;
     }
     let function = function_value(Some(value));
-    let (kind, declared, body) = match function {
-        Some(f) => ("fn", f, f.child_by_field_name("body").into_iter().collect()),
-        None => ("const", value, vec![value]),
+    let (kind, declared, body) = match (function, wrapped_function(Some(value), cx.source())) {
+        (Some(f), _) => ("fn", f, f.child_by_field_name("body").into_iter().collect()),
+        (None, Some(f)) => (
+            "const",
+            value,
+            f.child_by_field_name("body").into_iter().collect(),
+        ),
+        (None, None) => ("const", value, vec![value]),
     };
     add(
         pending,
@@ -117,6 +122,7 @@ fn commonjs_export<'t>(
             node,
             declaration: vec![left, declared],
             body,
+            context: Vec::new(),
         },
     );
     true
@@ -421,5 +427,25 @@ exports.refund = function (id) {
             unique(&idx, "src/billing.js::charge").file,
             std::path::PathBuf::from("src/billing.js")
         );
+    }
+
+    /// JavaScript shares the TypeScript rules: a method's signature covers its
+    /// class header, and the body of an export that wraps a function is that
+    /// function's body.
+    #[test]
+    fn javascript_class_headers_and_wrapped_functions() {
+        let src = "class Repo extends Base {\n  find(id) {\n    return id;\n  }\n}\nexports.Button = memo((props) => {\n  return props.a;\n});\n";
+        let find = hashes(src, "Repo::find");
+        let rebased = hashes(&src.replace("Base", "Other"), "Repo::find");
+        assert_ne!(rebased.0, find.0);
+        assert_eq!(rebased.1, find.1);
+
+        let button = hashes(src, "Button");
+        let body = hashes(&src.replace("props.a", "props.b"), "Button");
+        assert_eq!(body.0, button.0);
+        assert_ne!(body.1, button.1);
+        let wrapper = hashes(&src.replace("memo(", "observer("), "Button");
+        assert_ne!(wrapper.0, button.0);
+        assert_eq!(wrapper.1, button.1);
     }
 }

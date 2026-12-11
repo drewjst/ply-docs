@@ -366,6 +366,7 @@ dependencies = [
  "hex",
  "petgraph",
  "ply-ast",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "serde_yaml",

@@ -6,7 +6,7 @@ pub mod server;
 use anyhow::{bail, Result};
 use ply_ast::{Resolution, SymbolIndex, SymbolRecord};
 use ply_core::lock::{anchor_key, resolve_anchor};
-use ply_core::{AnchorKind, Authority, DocKind, KnowledgeGraph, Report, Severity};
+use ply_core::{Authority, DocKind, KnowledgeGraph, Report, Severity};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,7 +65,7 @@ pub fn hover_card(
         }
         let mut entry: Option<BoundDocSummary> = None;
         for anchor in &doc.anchors {
-            if !matches!(anchor.kind, AnchorKind::Sym | AnchorKind::Test) {
+            if !anchor.kind.names_symbol() {
                 continue;
             }
             let Resolution::Unique(resolved) = resolve_anchor(syms, anchor) else {
@@ -242,6 +242,51 @@ mod tests {
         assert_eq!(card_ids(&card), vec!["spec/a", "spec/c"]);
         assert_eq!(card.line, 2);
         assert_eq!(card.file, "src/lib.rs");
+    }
+
+    /// A `.proto` message is bound by `[[proto:...]]` anchors as well as
+    /// `[[sym:...]]` ones, so its card lists both, each with the anchor as
+    /// the doc wrote it.
+    #[test]
+    fn hover_card_lists_docs_bound_by_proto_anchors() {
+        let kg = graph(&[
+            (
+                "docs/a.md",
+                doc("spec/a", "spec", "", "[[proto:billing.v1.Invoice]]"),
+            ),
+            (
+                "docs/b.md",
+                doc("spec/b", "spec", "", "[[sym:billing::v1::Invoice]]"),
+            ),
+        ]);
+        let syms = SymbolIndex::from_sources(&[(
+            "proto/billing.proto",
+            "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice { int64 amount_cents = 1; }\n",
+        )])
+        .unwrap();
+        let report = verify(
+            Path::new("/nonexistent"),
+            &kg,
+            &syms,
+            &LockState::Missing,
+            &PlyConfig::default(),
+        );
+        let Resolution::Unique(invoice) = syms.resolve_proto("billing.v1.Invoice") else {
+            panic!("billing.v1.Invoice must resolve");
+        };
+        let card = hover_card(&kg, &syms, &report, invoice);
+        let anchors: Vec<(&str, &str)> = card
+            .bound_docs
+            .iter()
+            .map(|d| (d.id.as_str(), d.anchor.as_str()))
+            .collect();
+        assert_eq!(
+            anchors,
+            [
+                ("spec/a", "proto:billing.v1.Invoice"),
+                ("spec/b", "sym:billing::v1::Invoice")
+            ]
+        );
     }
 
     /// Rule 1 of `inv/agent-authority-boundaries` for people: a decision that

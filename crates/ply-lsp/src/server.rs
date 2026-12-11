@@ -33,9 +33,7 @@ use ply_ast::{is_skipped_dir_name, Resolution, SymbolIndex, SymbolRecord};
 use ply_core::graph::is_skipped_doc_dir_name;
 use ply_core::lock::{anchor_key, resolve_anchor};
 use ply_core::report::{md_code, md_text};
-use ply_core::{
-    load_lock, verify, AnchorKind, KnowledgeGraph, PlyConfig, Report, Severity, LOCK_PATH,
-};
+use ply_core::{load_lock, verify, KnowledgeGraph, PlyConfig, Report, Severity, LOCK_PATH};
 
 use crate::{hover_card, SymbolHoverCard};
 
@@ -558,7 +556,7 @@ fn diagnostics_by_file(
         else {
             continue;
         };
-        if !matches!(anchor.kind, AnchorKind::Sym | AnchorKind::Test) {
+        if !anchor.kind.names_symbol() {
             continue;
         }
         let Resolution::Unique(symbol) = resolve_anchor(&analysis.syms, anchor) else {
@@ -1001,6 +999,41 @@ mod tests {
         let related = &on_code[0]["relatedInformation"][0]["location"];
         assert_eq!(related["uri"], doc.as_str());
         assert_eq!(related["range"]["start"]["line"], ANCHOR_LINE);
+    }
+
+    /// Drift on a `[[proto:...]]` anchor is shown on the `.proto` declaration
+    /// as well as on the doc, as drift on a `sym` anchor is.
+    #[test]
+    fn drift_on_a_proto_anchor_is_shown_on_the_proto_declaration() {
+        let root = fixture("proto-drift");
+        let proto =
+            "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice {\n  int64 amount_cents = 1;\n}\n";
+        fs::write(root.join("src/billing.proto"), proto).unwrap();
+        fs::write(
+            root.join("docs/invariants/wire.md"),
+            "---\nid: inv/wire\nkind: invariant\n---\n# Wire\n\n[[proto:billing.v1.Invoice]] is in cents.\n",
+        )
+        .unwrap();
+        ack(&root);
+        fs::write(
+            root.join("src/billing.proto"),
+            proto.replace("amount_cents = 1", "amount_cents = 2"),
+        )
+        .unwrap();
+        let by_file = diagnostics_by_file(&root, &analyze(&root).unwrap());
+        fs::remove_dir_all(&root).unwrap();
+
+        let on_proto: Vec<(Option<NumberOrString>, u32)> = by_file[Path::new("src/billing.proto")]
+            .iter()
+            .map(|d| (d.code.clone(), d.range.start.line))
+            .collect();
+        assert_eq!(
+            on_proto,
+            [(
+                Some(NumberOrString::String("E_SIGNATURE_DRIFT".to_string())),
+                2
+            )]
+        );
     }
 
     /// After `ply ack` accepts the drift, a squiggle that stays would tell the

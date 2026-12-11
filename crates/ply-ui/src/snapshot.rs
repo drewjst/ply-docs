@@ -170,7 +170,9 @@ pub enum NodeKind {
     Test,
     File,
     External,
-    /// A `route`, `proto`, or `table` anchor, which Ply has no resolver for.
+    /// A `route` anchor, which Ply has no resolver for, or a `proto` or
+    /// `table` anchor that `ply check` doesn't check because the index holds
+    /// nothing of its kind.
     Unchecked,
     /// An anchor that resolves to nothing, or to more than one thing.
     Broken,
@@ -546,28 +548,30 @@ fn broken(key: &str, label: &str) -> Target {
 /// Resolves a code anchor, so that two spellings of one symbol share a node.
 fn code_target(inputs: &Inputs<'_>, anchor: &Anchor, key: &str) -> Option<Target> {
     match anchor.kind {
-        AnchorKind::Sym | AnchorKind::Test => Some(match resolve_anchor(inputs.syms, anchor) {
-            Resolution::Unique(symbol) => {
-                let file = symbol.file.to_string_lossy().replace('\\', "/");
-                Target {
-                    node: GraphNode {
-                        id: format!("code:{file}#{}", symbol.fqn),
-                        label: short_label(symbol),
-                        kind: if symbol.is_test {
-                            NodeKind::Test
-                        } else {
-                            NodeKind::Symbol
+        AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
+            Some(match resolve_anchor(inputs.syms, anchor) {
+                Resolution::Unique(symbol) => {
+                    let file = symbol.file.to_string_lossy().replace('\\', "/");
+                    Target {
+                        node: GraphNode {
+                            id: format!("code:{file}#{}", symbol.fqn),
+                            label: short_label(symbol),
+                            kind: if symbol.is_test {
+                                NodeKind::Test
+                            } else {
+                                NodeKind::Symbol
+                            },
+                            doc_kind: None,
+                            file: Some(file.clone()),
+                            line: Some(symbol.line),
+                            state: State::Clean,
                         },
-                        doc_kind: None,
-                        file: Some(file.clone()),
-                        line: Some(symbol.line),
-                        state: State::Clean,
-                    },
-                    column: parent_dir(&file),
+                        column: parent_dir(&file),
+                    }
                 }
-            }
-            _ => broken(key, &anchor.target),
-        }),
+                _ => broken(key, &anchor.target),
+            })
+        }
         AnchorKind::File => {
             let file = anchor.target.replace('\\', "/");
             let file = file.trim_start_matches("./").to_string();
@@ -660,8 +664,28 @@ fn graph_view(
                 .get(&(doc.id.clone(), key.clone()))
                 .copied()
                 .unwrap_or(State::Clean);
+            // `ply check` leaves a `proto` or `table` anchor unchecked when the
+            // index holds nothing of its kind, so the graph does too.
+            let unchecked = || {
+                inputs.report.diagnostics.iter().any(|d| {
+                    d.code == "N_UNVERIFIED_ANCHOR"
+                        && d.doc.as_deref() == Some(doc.id.as_str())
+                        && d.anchor.as_deref() == Some(anchor.raw.as_str())
+                })
+            };
             let (to, kind) = match anchor.kind {
-                AnchorKind::Sym | AnchorKind::Test | AnchorKind::File => {
+                AnchorKind::Proto | AnchorKind::Table if unchecked() => (
+                    add(
+                        &mut nodes,
+                        simple_node(format!("unchecked:{key}"), &anchor.raw, NodeKind::Unchecked),
+                    ),
+                    EdgeKind::Anchor,
+                ),
+                AnchorKind::Sym
+                | AnchorKind::Test
+                | AnchorKind::Proto
+                | AnchorKind::Table
+                | AnchorKind::File => {
                     let Some(target) = code_target(inputs, anchor, &key) else {
                         continue;
                     };
@@ -688,7 +712,7 @@ fn graph_view(
                     ),
                     EdgeKind::Anchor,
                 ),
-                AnchorKind::Route | AnchorKind::Proto | AnchorKind::Table => (
+                AnchorKind::Route => (
                     add(
                         &mut nodes,
                         simple_node(format!("unchecked:{key}"), &anchor.raw, NodeKind::Unchecked),
@@ -828,10 +852,7 @@ fn heatmap_view(inputs: &Inputs<'_>, anchor_states: &AnchorStates) -> HeatmapVie
             continue;
         }
         for (anchor, key) in unique_anchors(doc) {
-            if !matches!(
-                anchor.kind,
-                AnchorKind::Sym | AnchorKind::Test | AnchorKind::File
-            ) {
+            if !(anchor.kind.names_symbol() || anchor.kind == AnchorKind::File) {
                 continue;
             }
             let Some(target) = code_target(inputs, anchor, &key) else {
@@ -955,7 +976,7 @@ fn drift_diff(
     };
     let record_key = (doc_id.to_string(), key.to_string());
     let (search, new_path, new_start, new_text) = match anchor.kind {
-        AnchorKind::Sym | AnchorKind::Test => {
+        AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
             let Some(record) = lock.binds.get(&record_key) else {
                 return no_diff("the anchor has no lock record".to_string());
             };

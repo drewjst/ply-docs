@@ -914,7 +914,7 @@ fn compute_anchor_diff(
                 (BaseFile::Missing, BaseFile::Missing) => Ok(None),
             }
         }
-        AnchorKind::Sym | AnchorKind::Test => {
+        AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
             let Resolution::Unique(head_sym) = resolve_anchor(syms, anchor) else {
                 return Ok(None);
             };
@@ -1537,6 +1537,40 @@ mod tests {
         assert!(diff.contains("+#[inline]"), "{diff}");
     }
 
+    /// The PR report pairs drift on a `[[table:...]]` anchor with the SQL
+    /// that changed, as it does for a `sym` anchor.
+    #[test]
+    fn pr_report_captures_a_table_anchor_diff() {
+        let root = init_fixture_repo("pr-table");
+        let schema = "CREATE TABLE billing.invoices (\n  amount_cents bigint NOT NULL\n);\n";
+        fs::write(root.join("src/schema.sql"), schema).unwrap();
+        fs::write(
+            root.join("docs/invariants/ledger.md"),
+            "---\nid: inv/ledger\nkind: invariant\n---\n# Ledger\n\n[[table:billing.invoices]] stores cents.\n",
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "ledger"]);
+        git(&root, &["checkout", "-b", "feature"]);
+        fs::write(
+            root.join("src/schema.sql"),
+            schema.replace("bigint", "numeric"),
+        )
+        .unwrap();
+
+        let (_kg, report) = build_diff_report(&root, "main", true).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.counts.unacknowledged, 1);
+        assert_eq!(report.unacknowledged[0].code, "E_SIGNATURE_DRIFT");
+        assert_eq!(report.evidence.len(), 1);
+        assert_eq!(report.evidence[0].anchor, "table:billing.invoices");
+        let diff = report.evidence[0].symbol_diff.as_deref().unwrap();
+        assert!(diff.contains("-  amount_cents bigint NOT NULL"), "{diff}");
+        assert!(diff.contains("+  amount_cents numeric NOT NULL"), "{diff}");
+    }
+
     #[test]
     fn pr_report_binary_file_drift_does_not_emit_corrupt_deletion_diff() {
         let root = init_fixture_repo("pr-binary-file");
@@ -1985,6 +2019,96 @@ mod tests {
                     &["E_BROKEN_ANCHOR", "E_SIGNATURE_DRIFT"],
                 ),
             ],
+        );
+    }
+
+    /// Before the proto and table resolvers, `[[proto:...]]` and
+    /// `[[table:...]]` anchors were notes that checked nothing. They now
+    /// resolve through the proto and SQL adapters, and drift on them is
+    /// reported as it is for `sym` anchors. A Rust type with the same name
+    /// does not make them ambiguous.
+    #[test]
+    fn ply_check_reports_proto_and_table_anchor_drift_on_a_fixture() {
+        let proto = "proto/billing/v1/billing.proto";
+        let sql = "db/schema.sql";
+        let files = &[
+            (
+                proto,
+                "syntax = \"proto3\";\npackage billing.v1;\n\nmessage Invoice {\n  int64 amount_cents = 1;\n}\n\nservice BillingService {\n  rpc Charge(ChargeRequest) returns (ChargeResponse);\n}\n",
+            ),
+            (
+                sql,
+                "CREATE TABLE billing.invoices (\n  id bigserial PRIMARY KEY,\n  amount_cents bigint NOT NULL\n);\n\nCREATE VIEW open_invoices AS SELECT id FROM billing.invoices WHERE paid = false;\n",
+            ),
+            ("src/invoice.rs", "pub struct Invoice;\n"),
+        ];
+        let doc = "[[proto:billing.v1.Invoice.amount_cents]] is in cents, [[proto:Invoice]] is the wire contract, [[proto:billing.v1.BillingService.Charge]] charges once, [[table:billing.invoices.amount_cents]] stores cents, and [[table:open_invoices]] lists unpaid invoices.";
+        assert_drift_cases(
+            "proto-table",
+            files,
+            doc,
+            &[
+                (
+                    proto,
+                    "amount_cents = 1",
+                    "amount_cents = 2",
+                    &["E_SIGNATURE_DRIFT", "E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    proto,
+                    "returns (ChargeResponse)",
+                    "returns (stream ChargeResponse)",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (
+                    proto,
+                    "message Invoice {\n  int64 amount_cents = 1;",
+                    "// The invoice.\nmessage Invoice {\n    int64 amount_cents = 1; // cents",
+                    &[],
+                ),
+                (
+                    sql,
+                    "amount_cents bigint NOT NULL",
+                    "amount_cents numeric NOT NULL",
+                    &["E_SIGNATURE_DRIFT"],
+                ),
+                (sql, "paid = false", "paid = true", &["W_BODY_DRIFT"]),
+                (
+                    sql,
+                    "CREATE TABLE billing.invoices (\n  id bigserial PRIMARY KEY,",
+                    "-- The ledger.\ncreate table billing.invoices\n(\n    id BIGSERIAL primary key,",
+                    &[],
+                ),
+                (
+                    sql,
+                    "amount_cents bigint",
+                    "amount bigint",
+                    &["E_BROKEN_ANCHOR"],
+                ),
+            ],
+        );
+
+        // `ply context` for the schema file finds the doc through its anchors.
+        let root = drift_fixture("proto-table-context", files, doc);
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let lock = fs::read_to_string(root.join(ply_core::LOCK_PATH)).unwrap();
+        let bundle = kg.compile_context(&root, &[sql.to_string()], &syms, &cfg, None);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(
+            lock.contains("\"anchor\":\"proto:Invoice\",\"symbol\":\"billing::v1::Invoice\""),
+            "{lock}"
+        );
+        let reason = &bundle
+            .slices
+            .iter()
+            .find(|s| s.doc_id == "inv/rule")
+            .unwrap()
+            .reason;
+        assert!(
+            reason.contains("anchors `billing.invoices.amount_cents`"),
+            "{reason}"
         );
     }
 

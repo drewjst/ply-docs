@@ -74,8 +74,8 @@ static NORMALIZATION: Normalization = Normalization {
             "method_parameters",
             "lambda_parameters",
         ],
-        rewrite,
     }),
+    rewrite: Some(rewrite),
 };
 
 impl Language for Ruby {
@@ -107,6 +107,7 @@ impl Language for Ruby {
             namespace: false,
             singleton: false,
             test_class: false,
+            headers: &[],
         };
         let mut pending = Vec::new();
         statements(root, cx, scope, &context, &mut pending);
@@ -116,7 +117,7 @@ impl Language for Ruby {
 
 /// Where a statement is.
 #[derive(Clone, Copy)]
-struct Context {
+struct Context<'h, 't> {
     /// True in a file that RSpec or Minitest loads tests from.
     test_file: bool,
     /// True in a `module` or `class` body, where a `def` is a method.
@@ -126,6 +127,10 @@ struct Context {
     singleton: bool,
     /// True in the body of a Minitest or Rails test class.
     test_class: bool,
+    /// The `class` and `module` lines around the statement, outermost first.
+    /// A superclass changes what each method means: what `super` calls and
+    /// which methods it overrides.
+    headers: &'h [Node<'t>],
 }
 
 /// True for a file name that RSpec or Minitest loads tests from by default:
@@ -142,7 +147,7 @@ fn statements<'t>(
     body: Node<'t>,
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
-    context: &Context,
+    context: &Context<'_, 't>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     let mut cursor = body.walk();
@@ -229,7 +234,7 @@ fn namespace<'t>(
     node: Node<'t>,
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
-    context: &Context,
+    context: &Context<'_, 't>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     let Some(segments) = node
@@ -263,16 +268,20 @@ fn namespace<'t>(
             node,
             declaration: vec![node],
             body: body.into_iter().collect(),
+            context: context.headers.to_vec(),
         },
     );
     if let Some(body) = body {
         let depth = scope.len();
         scope.extend(segments);
+        let mut headers = context.headers.to_vec();
+        headers.push(node);
         let inner = Context {
             test_file: context.test_file,
             namespace: true,
             singleton: false,
             test_class,
+            headers: &headers,
         };
         statements(body, cx, scope, &inner, pending);
         scope.truncate(depth);
@@ -289,7 +298,7 @@ fn method<'t>(
     heredocs: &[Node<'t>],
     cx: &mut Collector<'_>,
     scope: &[String],
-    context: &Context,
+    context: &Context<'_, 't>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     let Some(name) = node.child_by_field_name("name").map(|n| cx.text(n)) else {
@@ -317,6 +326,7 @@ fn method<'t>(
                 .into_iter()
                 .chain(heredocs.iter().copied())
                 .collect(),
+            context: context.headers.to_vec(),
         },
     );
 }
@@ -327,7 +337,7 @@ fn constant<'t>(
     heredocs: Vec<Node<'t>>,
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
-    context: &Context,
+    context: &Context<'_, 't>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     let Some(name) = node
@@ -348,22 +358,35 @@ fn constant<'t>(
             node,
             declaration: declaration.clone(),
             body: declaration,
+            context: context.headers.to_vec(),
         },
     );
     // `Point = Struct.new(:x, :y) do def dist ... end end` declares methods of
-    // `Point`, as do `Data.define` and `Class.new`.
-    let block_body = node
+    // `Point`, as do `Data.define` and `Class.new`. The call is their class
+    // line, without the block's body, which a header skips:
+    // `Struct.new(:x, :y)` says what `x` is, as `Class.new(Base)` names the
+    // superclass.
+    let Some(call) = node
         .child_by_field_name("right")
         .filter(|r| r.kind() == "call")
-        .and_then(|r| r.child_by_field_name("block"))
+    else {
+        return;
+    };
+    let block_body = call
+        .child_by_field_name("block")
         .and_then(|b| b.child_by_field_name("body"));
     if let Some(body) = block_body {
+        let mut headers = context.headers.to_vec();
+        headers.extend(node.child_by_field_name("left"));
+        let mut cursor = call.walk();
+        headers.extend(call.children(&mut cursor));
         scope.push(name);
         let inner = Context {
             test_file: context.test_file,
             namespace: true,
             singleton: false,
             test_class: false,
+            headers: &headers,
         };
         statements(body, cx, scope, &inner, pending);
         scope.pop();
@@ -387,7 +410,7 @@ fn call<'t>(
     heredocs: &[Node<'t>],
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
-    context: &Context,
+    context: &Context<'_, 't>,
     pending: &mut Vec<Pending<'t>>,
 ) {
     if context.test_file && test_call(node, &[], cx, scope, context, pending) {
@@ -445,6 +468,7 @@ fn call<'t>(
                         node,
                         declaration: vec![node],
                         body: vec![node],
+                        context: context.headers.to_vec(),
                     },
                 );
             }
@@ -509,7 +533,7 @@ fn test_call<'t>(
     groups: &[Node<'t>],
     cx: &mut Collector<'_>,
     scope: &mut Vec<String>,
-    context: &Context,
+    context: &Context<'_, 't>,
     pending: &mut Vec<Pending<'t>>,
 ) -> bool {
     let receiver_ok = node
@@ -580,6 +604,7 @@ fn test_call<'t>(
             node,
             declaration,
             body: block_body.into_iter().collect(),
+            context: context.headers.to_vec(),
         },
     );
     true
@@ -1744,6 +1769,87 @@ end
         assert_eq!(
             unique(&idx, "#charge::rejects a duplicate key").fqn,
             "Billing::Service::#charge::rejects a duplicate key"
+        );
+    }
+
+    /// A method means what its class says: the superclass decides what
+    /// `super` calls and what the method overrides. Changing the `class` line,
+    /// or the line of a class around it, is a signature change on each
+    /// member, while another member is not.
+    #[test]
+    fn ruby_a_member_signature_covers_its_class_line() {
+        let src = r#"
+class Billing < Base
+  attr_reader :total
+  LIMIT = 10
+  Point = Struct.new(:x) do
+    def dist; x; end
+  end
+
+  def charge(amount)
+    amount * 2
+  end
+
+  class Line < Item
+    def cost; 1; end
+  end
+end
+"#;
+        for target in [
+            "Billing::total",
+            "Billing::LIMIT",
+            "Billing::Point::dist",
+            "Billing::charge",
+            "Billing::Line",
+            "Billing::Line::cost",
+        ] {
+            let base = hashes(src, target);
+            let rebased = hashes(&src.replace("< Base", "< Other"), target);
+            assert_ne!(rebased.0, base.0, "{target}");
+            assert_eq!(rebased.1, base.1, "{target}");
+        }
+        let line = hashes(src, "Billing::Line::cost");
+        assert_ne!(
+            hashes(&src.replace("< Item", "< Thing"), "Billing::Line::cost").0,
+            line.0
+        );
+        let charge = hashes(src, "Billing::charge");
+        assert_eq!(
+            hashes(&src.replace("LIMIT = 10", "LIMIT = 20"), "Billing::charge"),
+            charge
+        );
+        // The call that a `Struct.new` block belongs to is the class line of
+        // the block's methods. The block's other methods are not.
+        let dist = hashes(src, "Billing::Point::dist");
+        let fields = hashes(
+            &src.replace("Struct.new(:x)", "Struct.new(:y)"),
+            "Billing::Point::dist",
+        );
+        assert_ne!(fields.0, dist.0);
+        assert_eq!(fields.1, dist.1);
+        assert_eq!(
+            hashes(
+                &src.replace("def dist; x; end", "def dist; x; end\n    def far; 2; end"),
+                "Billing::Point::dist"
+            ),
+            dist
+        );
+        assert_ne!(
+            hashes(&src.replace("Point =", "Spot ="), "Billing::Spot::dist").0,
+            dist.0
+        );
+        let idx = index(src);
+        let charge = unique(&idx, "Billing::charge");
+        assert_eq!((charge.start_line, charge.end_line), (9, 11));
+
+        let test = |src: &str| {
+            let idx = SymbolIndex::from_sources(&[("test/service_test.rb", src)]).unwrap();
+            let sym = unique(&idx, "ServiceTest::charges once");
+            sym.sig_hash.clone()
+        };
+        assert_ne!(
+            test(MINITEST),
+            test(&MINITEST.replace("ActiveSupport::TestCase", "ActionDispatch::IntegrationTest"))
         );
     }
 

@@ -121,6 +121,15 @@ pub enum AnchorKind {
     Doc,
 }
 
+impl AnchorKind {
+    /// True for the kinds that resolve to one symbol in the index, and whose
+    /// lock record holds that symbol's hashes: `sym`, `test`, `proto`, and
+    /// `table`.
+    pub fn names_symbol(&self) -> bool {
+        matches!(self, Self::Sym | Self::Test | Self::Proto | Self::Table)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anchor {
     pub kind: AnchorKind,
