@@ -59,7 +59,7 @@ status: active
 
 To start checking docs, follow these steps:
 
-1. In the repository root, run `ply init`. Ply writes `ply.toml` with the defaults. The file is optional.
+1. In the repository root, run `ply init`. Ply writes `ply.toml` and prints the code roots it chose. Those are the default roots, `src`, `crates`, and `packages`, that hold source files that Ply indexes. If none of them does and the repository root holds a manifest, such as `go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`, or `Gemfile`, or a source file that Ply indexes, the code root is the repository root. If the roots don't hold your code, edit `code` in `ply.toml`. The file is optional.
 2. Add a doc with an anchor, such as the preceding example, under `docs/`.
 3. Run `ply ack`. Ply records the current docs and code in `.ply/anchors.lock`. Commit the lock.
 4. In CI, run `ply check --strict`. It fails when an anchor breaks, a signature changes, an anchored file changes, a binding doc's code changes, or someone edits a binding doc's text, until you review the doc and run `ply ack` again.
@@ -98,7 +98,7 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 
 | Command | What it does |
 | :--- | :--- |
-| `ply init` | Writes `ply.toml` with the defaults, unless the file exists. |
+| `ply init` | Writes `ply.toml`, unless the file exists, with the code roots that hold source files, and prints them. |
 | `ply check` | Resolves every anchor and compares hashes with `.ply/anchors.lock`. `--strict` fails on warnings too. `--json` prints the report. |
 | `ply ack [DOC_ID...]` | Records the current docs and code in the lock, for the whole repository or for the named docs. `--dry-run` shows what it would record. |
 | `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. `--summary-out <file>` writes the full job summary, and `--fail-on` exits with code 3 when findings reach a threshold. |
@@ -136,6 +136,8 @@ default_token_budget = 6000
 exclude_kinds = ["scratch"]
 always_include_kinds = ["invariant", "contract"]
 ```
+
+When `code` in `ply.toml` names a folder that doesn't exist, `ply check` reports an `N_MISSING_CODE_ROOT` note for it. A note doesn't fail `--strict`. Without `ply.toml`, or when it doesn't set `code`, Ply reads the default roots that exist and reports nothing about the others.
 
 ### Read docs from other tools
 
