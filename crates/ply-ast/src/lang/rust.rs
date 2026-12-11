@@ -9,7 +9,7 @@ use std::path::Path;
 
 use tree_sitter::Node;
 
-use super::{Collector, Item, Language, Manifests, Normalization};
+use super::{Collector, Emitter, Item, Language, Manifests, Normalization};
 
 pub struct Rust;
 
@@ -29,6 +29,7 @@ static NORMALIZATION: Normalization = Normalization {
     function_value_kinds: &[],
     binding_kinds: &[],
     structure: None,
+    rewrite: Some(rewrite),
 };
 
 impl Language for Rust {
@@ -64,7 +65,8 @@ impl Language for Rust {
     }
 
     fn collect(&self, root: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
-        collect_items(root, cx, scope);
+        let mut context = cfg_inner_attributes(root, cx);
+        collect_items(root, cx, scope, &mut context);
     }
 }
 
@@ -96,9 +98,18 @@ fn module_segments_from_path(rel: &Path) -> Vec<String> {
     parts
 }
 
-fn collect_items(node: Node, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
+/// Collects the items under `node`. `context` holds what each item's
+/// declaration hash covers from the scopes around it: the attributes and
+/// header of an enclosing `impl` or `trait`, and the `cfg` attributes of
+/// enclosing modules, which decide whether the item is compiled at all.
+fn collect_items<'t>(
+    node: Node<'t>,
+    cx: &mut Collector<'_>,
+    scope: &mut Vec<String>,
+    context: &mut Vec<Node<'t>>,
+) {
     let mut cursor = node.walk();
-    let children: Vec<Node> = node.named_children(&mut cursor).collect();
+    let children: Vec<Node<'t>> = node.named_children(&mut cursor).collect();
 
     for (idx, child) in children.iter().enumerate() {
         let kind = match child.kind() {
@@ -124,9 +135,13 @@ fn collect_items(node: Node, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
                 continue;
             };
             if let Some(body) = child.child_by_field_name("body") {
+                let depth = context.len();
+                context.extend(outer_attributes(&children[..idx]));
+                context.push(*child);
                 scope.push(ty);
-                collect_items(body, cx, scope);
+                collect_items(body, cx, scope, context);
                 scope.pop();
+                context.truncate(depth);
             }
             continue;
         }
@@ -140,9 +155,17 @@ fn collect_items(node: Node, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
 
         if kind == "mod" {
             if let Some(body) = child.child_by_field_name("body") {
+                let depth = context.len();
+                context.extend(
+                    outer_attributes(&children[..idx])
+                        .into_iter()
+                        .filter(|a| attribute_path(cx.text(*a)) == "cfg"),
+                );
+                context.extend(cfg_inner_attributes(body, cx));
                 scope.push(name);
-                collect_items(body, cx, scope);
+                collect_items(body, cx, scope, context);
                 scope.pop();
+                context.truncate(depth);
             }
             continue;
         }
@@ -172,14 +195,19 @@ fn collect_items(node: Node, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
             node: *child,
             declaration,
             body,
+            context: context.clone(),
         });
 
         // Trait methods are anchorable as `Trait::method`.
         if kind == "trait" {
             if let Some(body) = body_node {
+                let depth = context.len();
+                context.extend(outer_attributes(&children[..idx]));
+                context.push(*child);
                 scope.push(name);
-                collect_items(body, cx, scope);
+                collect_items(body, cx, scope, context);
                 scope.pop();
+                context.truncate(depth);
             }
         }
     }
@@ -265,11 +293,158 @@ fn outer_attributes<'t>(preceding: &[Node<'t>]) -> Vec<Node<'t>> {
 /// ends in `test`, such as `#[tokio::test]`.
 fn has_test_attribute(attributes: &[Node], cx: &Collector<'_>) -> bool {
     attributes.iter().any(|n| {
-        let text = cx.text(*n);
-        let inner = text.trim_start_matches("#[").trim_end_matches(']');
-        let path = inner.split('(').next().unwrap_or(inner).trim();
-        path.rsplit("::").next().map(str::trim) == Some("test")
+        attribute_path(cx.text(*n))
+            .rsplit("::")
+            .next()
+            .map(str::trim)
+            == Some("test")
     })
+}
+
+/// The path of an attribute: `cfg` for `#[cfg(test)]` and `#![cfg(unix)]`.
+fn attribute_path(text: &str) -> &str {
+    let inner = text
+        .trim_start_matches('#')
+        .trim_start_matches('!')
+        .trim_start()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    inner.split(['(', '=']).next().unwrap_or(inner).trim()
+}
+
+/// The `#![cfg(...)]` attributes among the direct children of a file or a
+/// module body: they decide whether the module's items are compiled.
+fn cfg_inner_attributes<'t>(node: Node<'t>, cx: &Collector<'_>) -> Vec<Node<'t>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|n| n.kind() == "inner_attribute_item" && attribute_path(cx.text(*n)) == "cfg")
+        .collect()
+}
+
+/// rustfmt's rewrites that change tokens but not meaning:
+///
+/// - The braces around a closure body or a match arm that hold one
+///   expression, which rustfmt adds when it wraps the expression and removes
+///   when it fits on one line.
+/// - The comma after a match arm, which rustfmt adds or drops with the braces.
+/// - A leading `|` in a pattern, which `match_arm_leading_pipes` controls.
+/// - `x: x` in a struct expression, which `use_field_init_shorthand` writes
+///   as `x`.
+/// - The `;` after a `return`, `break`, or `continue` that ends a block.
+/// - A trailing comma in a macro's argument list.
+fn rewrite(e: &mut Emitter<'_, '_>, node: Node<'_>, field: Option<&str>) -> bool {
+    match node.kind() {
+        "block" => {
+            // A closure with a return type, `|x| -> T { x }`, needs its
+            // braces, so nothing hashes as it does without them.
+            let unbraced = node.parent().is_some_and(|parent| match parent.kind() {
+                "match_arm" => field == Some("value"),
+                "closure_expression" => field == Some("body"),
+                _ => false,
+            });
+            match lone_expression(node).filter(|_| unbraced) {
+                Some(expression) => {
+                    e.node_in_field(expression, None);
+                    true
+                }
+                None => false,
+            }
+        }
+        "," => node.parent().is_some_and(|p| p.kind() == "match_arm"),
+        // `{ return x }` is `{ return x; }`, which rustfmt writes.
+        ";" => node.parent().is_some_and(ends_block_with_jump),
+        "|" => {
+            node.parent().is_some_and(|p| p.kind() == "or_pattern") && node.prev_sibling().is_none()
+        }
+        // `Foo { x: x }` is `Foo { x }`, which `use_field_init_shorthand`
+        // writes. An attribute on the field stays: `#[cfg(a)] x: x` is
+        // `#[cfg(a)] x`.
+        "field_initializer" => {
+            let (Some(name), Some(value)) = (
+                node.child_by_field_name("field"),
+                node.child_by_field_name("value"),
+            ) else {
+                return false;
+            };
+            if e.text(name) != e.text(value) {
+                return false;
+            }
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.id() != name.id() && child.kind() != ":" {
+                    e.node_in_field(child, None);
+                }
+            }
+            true
+        }
+        // A token tree's lone comma before `)` is kept, because in a macro
+        // `(a,)` may be a tuple. In an argument list it is formatting, as in
+        // any list: rustfmt adds it when it wraps `f(x)` in a macro call.
+        "token_tree" if !holds_tuple(node) => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                e.node_in_field(child, None);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// True when `statement` is a `return`, `break`, or `continue` statement
+/// that ends its block, so its `;` is optional.
+fn ends_block_with_jump(statement: Node<'_>) -> bool {
+    let jump = statement.kind() == "expression_statement"
+        && statement.named_child(0).is_some_and(|e| {
+            matches!(
+                e.kind(),
+                "return_expression" | "break_expression" | "continue_expression"
+            )
+        });
+    let mut next = statement.next_named_sibling();
+    while let Some(n) = next.filter(|n| NORMALIZATION.comment_kinds.contains(&n.kind())) {
+        next = n.next_named_sibling();
+    }
+    jump && next.is_none()
+}
+
+/// True when a token tree may be a tuple, so that a lone comma in it is
+/// syntax. A tree that follows a callee is not: a name, `>`, `!`, `?`, or
+/// another `(...)` or `[...]`, as in `f(x,)`, `f::<T>(x,)`, `m!(x,)`,
+/// `f()?(x,)`, and `f()(x,)`. The emitter keeps a lone comma only before
+/// `)`, so a tree in `[...]` or `{...}` needs no rule, and rustfmt leaves the
+/// bodies of `macro_rules!` as they are, so a metavariable such as `$f` needs
+/// none either.
+fn holds_tuple(tree: Node<'_>) -> bool {
+    let mut prev = tree.prev_sibling();
+    while let Some(p) = prev.filter(|p| NORMALIZATION.comment_kinds.contains(&p.kind())) {
+        prev = p.prev_sibling();
+    }
+    let callee = prev.is_some_and(|p| match p.kind() {
+        "identifier" | ">" | "!" | "?" => true,
+        "token_tree" => p.child(0).is_some_and(|c| matches!(c.kind(), "(" | "[")),
+        _ => false,
+    });
+    !callee
+}
+
+/// The one node that `block` holds, unless it is a statement that ends with
+/// `;`, whose block's value is `()`. A block that holds one `let` or one
+/// item, which no code writes without the braces, is unbraced as well:
+/// nothing hashes as it does.
+fn lone_expression(block: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = block.walk();
+    let mut inner = block
+        .named_children(&mut cursor)
+        .filter(|n| !NORMALIZATION.comment_kinds.contains(&n.kind()));
+    let only = inner.next()?;
+    if inner.next().is_some() {
+        return None;
+    }
+    let mut cursor = only.walk();
+    let ends_with_semicolon = only.kind() == "expression_statement"
+        && only.children(&mut cursor).any(|c| c.kind() == ";");
+    (!ends_with_semicolon).then_some(only)
 }
 
 #[cfg(test)]

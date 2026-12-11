@@ -127,7 +127,14 @@ pub struct Normalization {
     /// semicolons: with the shape hashed, those tokens can be dropped without
     /// hiding a change that moves them, such as `(a + b) * c` to `a + b * c`.
     pub structure: Option<Structure>,
+    /// Emits the tokens of one child node, with the field it fills in its
+    /// parent, when the adapter rewrites that child. Returns `false` to let
+    /// the [`Emitter`] emit the child as usual.
+    pub rewrite: Option<Rewrite>,
 }
+
+/// See [`Normalization::rewrite`].
+pub type Rewrite = fn(&mut Emitter<'_, '_>, Node<'_>, Option<&str>) -> bool;
 
 /// The rules of [`Normalization::structure`].
 #[derive(Debug)]
@@ -141,10 +148,6 @@ pub struct Structure {
     /// Node kinds whose `,` children are separators that a formatter swaps
     /// for another separator, as in a TypeScript object type.
     pub separator_kinds: &'static [&'static str],
-    /// Emits the tokens of one child node, with the field it fills in its
-    /// parent, when the adapter rewrites that child. Returns `false` to let
-    /// the [`Emitter`] emit the child as usual.
-    pub rewrite: fn(&mut Emitter<'_, '_>, Node<'_>, Option<&str>) -> bool,
 }
 
 /// What a symbol's body hash covers: the tokens of these nodes, in order. An
@@ -163,6 +166,12 @@ pub struct Item<'t> {
     /// Function bodies inside them are skipped.
     pub declaration: Vec<Node<'t>>,
     pub body: Body<'t>,
+    /// The headers of the scopes around the symbol that change what it means,
+    /// such as the `impl` header of a Rust method or the decorators and
+    /// header of a Python class. The declaration hash covers each node in
+    /// front of `declaration`, without the node's `body` field, and the
+    /// nodes don't count toward the symbol's lines.
+    pub context: Vec<Node<'t>>,
 }
 
 /// A symbol whose declarations are not all seen yet. Languages such as
@@ -174,6 +183,8 @@ pub struct Pending<'t> {
     pub node: Node<'t>,
     pub declaration: Vec<Node<'t>>,
     pub body: Vec<Node<'t>>,
+    /// See [`Item::context`].
+    pub context: Vec<Node<'t>>,
 }
 
 /// Adds a declaration. A declaration whose name is already in the scope joins
@@ -192,6 +203,7 @@ pub fn add<'t>(pending: &mut Vec<Pending<'t>>, item: Pending<'t>) {
             }
             existing.declaration.extend(item.declaration);
             existing.body.extend(item.body);
+            existing.context.extend(item.context);
             return;
         }
     }
@@ -213,6 +225,7 @@ pub fn flush(cx: &mut Collector<'_>, pending: Vec<Pending<'_>>) {
             node: p.node,
             declaration: p.declaration,
             body: p.body,
+            context: p.context,
         });
     }
 }
@@ -261,6 +274,9 @@ impl<'a> Collector<'a> {
     pub fn emit(&mut self, item: Item<'_>) {
         let mut sig_tokens = Vec::new();
         let mut sig = Emitter::new(self.norm, self.src, true, &mut sig_tokens);
+        for node in &item.context {
+            sig.header(*node);
+        }
         for node in &item.declaration {
             sig.node(*node);
         }
@@ -355,6 +371,12 @@ pub struct Emitter<'s, 'o> {
     /// test callback or `export default () => {}`) has its own body skipped
     /// while nested function expressions in parameters or decorators are kept.
     root_id: Option<usize>,
+    /// Node ID of the scope header passed to [`Self::header`], whose `body`
+    /// field is skipped.
+    header_id: Option<usize>,
+    /// True inside [`Self::tokens`]: no shape markers, and parentheses are
+    /// tokens.
+    flat: bool,
     out: &'o mut Vec<Cow<'s, str>>,
 }
 
@@ -370,6 +392,8 @@ impl<'s, 'o> Emitter<'s, 'o> {
             src,
             skip_fn_bodies,
             root_id: None,
+            header_id: None,
+            flat: false,
             out,
         }
     }
@@ -386,17 +410,38 @@ impl<'s, 'o> Emitter<'s, 'o> {
 
     /// Appends the marker that opens a node of `kind` when the shape is hashed.
     pub fn open(&mut self, kind: &str) {
-        self.out.push(Cow::Owned(format!("{OPEN}{kind}")));
+        if !self.flat {
+            self.out.push(Cow::Owned(format!("{OPEN}{kind}")));
+        }
     }
 
     /// Appends the marker that closes a node when the shape is hashed.
     pub fn close(&mut self) {
-        self.out.push(Cow::Borrowed(CLOSE));
+        if !self.flat {
+            self.out.push(Cow::Borrowed(CLOSE));
+        }
     }
 
     /// Appends the marker for the parent field that the next node fills.
     pub fn field(&mut self, name: &str) {
-        self.out.push(Cow::Owned(format!("{FIELD}{name}")));
+        if !self.flat {
+            self.out.push(Cow::Owned(format!("{FIELD}{name}")));
+        }
+    }
+
+    /// True inside [`Self::tokens`], where a rewrite that drops a comma or
+    /// a parenthesis because a shape marker keeps the parts apart must not.
+    pub fn is_flat(&self) -> bool {
+        self.flat
+    }
+
+    /// Appends the tokens under `node` without shape markers, with its
+    /// parentheses as tokens: for code that the grammar nests more than one
+    /// way. The adapter's rewrite still applies to the nodes under it.
+    pub fn tokens(&mut self, node: Node) {
+        let prev = std::mem::replace(&mut self.flat, true);
+        self.child(node, None);
+        self.flat = prev;
     }
 
     fn is_comment(&self, node: &Node) -> bool {
@@ -410,6 +455,23 @@ impl<'s, 'o> Emitter<'s, 'o> {
         self.root_id = prev;
     }
 
+    /// Appends the tokens under `node` as [`Self::plain`] does, with `node`
+    /// as the root of a declaration: a declaration hash skips its body, as
+    /// it does for a node passed to [`Self::node`].
+    pub fn plain_root(&mut self, node: Node) {
+        let prev = self.root_id.replace(node.id());
+        self.plain(node);
+        self.root_id = prev;
+    }
+
+    /// Appends the tokens of `node` without the node in its `body` field: the
+    /// header of a scope, such as `impl<T: Clone> Trait for Type<T>`.
+    pub fn header(&mut self, node: Node) {
+        let prev = self.header_id.replace(node.id());
+        self.node(node);
+        self.header_id = prev;
+    }
+
     /// Appends the tokens of `node` as if it filled `field` in its parent.
     pub fn node_in_field(&mut self, node: Node, field: Option<&str>) {
         self.child(node, field);
@@ -418,13 +480,15 @@ impl<'s, 'o> Emitter<'s, 'o> {
     /// Appends the tokens of `node`, which fills `field` in its parent: the
     /// adapter's rewrite if it has one, or else the field marker and the node.
     fn child(&mut self, node: Node, field: Option<&str>) {
-        if let Some(structure) = self.norm.structure.as_ref() {
-            if self.is_comment(&node) {
+        if self.is_comment(&node) {
+            return;
+        }
+        if let Some(rewrite) = self.norm.rewrite {
+            if rewrite(self, node, field) {
                 return;
             }
-            if (structure.rewrite)(self, node, field) {
-                return;
-            }
+        }
+        if self.norm.structure.is_some() {
             if let Some(field) = field {
                 self.field(field);
             }
@@ -449,7 +513,8 @@ impl<'s, 'o> Emitter<'s, 'o> {
             }
             return;
         }
-        let transparent = structure.is_some_and(|s| s.transparent_kinds.contains(&node.kind()));
+        let transparent =
+            !self.flat && structure.is_some_and(|s| s.transparent_kinds.contains(&node.kind()));
         let marked = structure.is_some() && node.is_named() && !transparent;
         if marked {
             self.open(node.kind());
@@ -465,12 +530,13 @@ impl<'s, 'o> Emitter<'s, 'o> {
     pub fn children(&mut self, node: Node, transparent: bool) {
         let norm = self.norm;
         let structure = norm.structure.as_ref();
-        let skipped_body =
-            if self.skip_fn_bodies && skips_body(norm, node, self.root_id == Some(node.id())) {
-                node.child_by_field_name("body").map(|b| b.id())
-            } else {
-                None
-            };
+        let skipped_body = if self.header_id == Some(node.id())
+            || (self.skip_fn_bodies && skips_body(norm, node, self.root_id == Some(node.id())))
+        {
+            node.child_by_field_name("body").map(|b| b.id())
+        } else {
+            None
+        };
         // In a one-element tuple the comma is syntax, not formatting: `(a,)` is a
         // tuple and `(a)` is not.
         let lone_comma = norm.tuple_kinds.contains(&node.kind());

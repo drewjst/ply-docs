@@ -1129,6 +1129,194 @@ impl BillingService {
 
     /// The line-based extractor stopped reading a body after 200 lines, so a
     /// change near the end of a long function was invisible.
+    /// The (sig, body) hashes of `target` in `src`.
+    fn sig_body(src: &str, target: &str) -> (String, String) {
+        let idx = index(src);
+        let s = unique(&idx, target);
+        (s.sig_hash.clone(), s.body_hash.clone())
+    }
+
+    /// A method means what its `impl` or `trait` header says: the trait it
+    /// implements, the bounds on its type parameters, and attributes such as
+    /// `#[async_trait]`. Changing the header is a signature change on every
+    /// method in it, and the method's lines stay its own.
+    #[test]
+    fn a_method_signature_covers_its_impl_or_trait_header() {
+        let src = r#"
+pub struct Wrapper<T>(T);
+
+impl<T: Clone> Wrapper<T> {
+    pub fn get(&self) -> T {
+        self.0.clone()
+    }
+}
+
+impl<T> std::fmt::Display for Wrapper<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "w")
+    }
+}
+
+pub trait Store: Send {
+    fn put(&self);
+}
+"#;
+        let base_get = sig_body(src, "Wrapper::get");
+        let base_fmt = sig_body(src, "Wrapper::fmt");
+        let base_put = sig_body(src, "Store::put");
+
+        let bound = sig_body(
+            &src.replace("impl<T: Clone>", "impl<T: Clone + Send>"),
+            "Wrapper::get",
+        );
+        assert_ne!(
+            bound.0, base_get.0,
+            "a bound on the impl is in the signature"
+        );
+        assert_eq!(bound.1, base_get.1);
+
+        let attribute = sig_body(
+            &src.replace("impl<T: Clone>", "#[cfg(unix)]\nimpl<T: Clone>"),
+            "Wrapper::get",
+        );
+        assert_ne!(
+            attribute.0, base_get.0,
+            "the impl's attributes are in the signature"
+        );
+
+        let other_trait = sig_body(
+            &src.replace("std::fmt::Display for", "std::fmt::Debug for"),
+            "Wrapper::fmt",
+        );
+        assert_ne!(
+            other_trait.0, base_fmt.0,
+            "the implemented trait is in the signature"
+        );
+
+        let supertrait = sig_body(
+            &src.replace("Store: Send", "Store: Send + Sync"),
+            "Store::put",
+        );
+        assert_ne!(
+            supertrait.0, base_put.0,
+            "a trait's header is in its methods' signatures"
+        );
+        let trait_attribute = sig_body(
+            &src.replace("pub trait Store", "#[async_trait]\npub trait Store"),
+            "Store::put",
+        );
+        assert_ne!(
+            trait_attribute.0, base_put.0,
+            "a trait's attributes are in its methods' signatures"
+        );
+
+        // A sibling is the impl's body, not its header.
+        let sibling = src.replace(
+            "    pub fn get(",
+            "    pub fn len(&self) -> usize { 1 }\n    pub fn get(",
+        );
+        assert_eq!(sig_body(&sibling, "Wrapper::get"), base_get);
+
+        let idx = index(src);
+        let get = unique(&idx, "Wrapper::get");
+        assert_eq!(
+            (get.start_line, get.end_line),
+            (5, 7),
+            "the impl header isn't the method's lines"
+        );
+    }
+
+    /// `#[cfg(test)] mod tests` decides whether the tests in it are compiled,
+    /// so changing a module's `cfg` is a signature change on each item in it,
+    /// as an item's own `#[cfg]` already is. Other module attributes, such as
+    /// `#[allow]`, are not.
+    #[test]
+    fn disabling_a_test_module_is_a_signature_change() {
+        let src = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn charges() {\n        assert!(true);\n    }\n}\n";
+        let base = sig_body(src, "tests::charges");
+        for disabled in [
+            src.replace("#[cfg(test)]", "#[cfg(all(test, feature = \"slow\"))]"),
+            src.replace("mod tests {\n", "mod tests {\n    #![cfg(any())]\n"),
+            format!("#![cfg(unix)]\n{src}"),
+        ] {
+            let changed = sig_body(&disabled, "tests::charges");
+            assert_ne!(changed.0, base.0, "{disabled}");
+            assert_eq!(changed.1, base.1, "{disabled}");
+        }
+        let lint = src.replace("#[cfg(test)]", "#[cfg(test)]\n#[allow(dead_code)]");
+        assert_eq!(sig_body(&lint, "tests::charges"), base);
+        let inner_lint = src.replace("mod tests {\n", "mod tests {\n    #![allow(dead_code)]\n");
+        assert_eq!(sig_body(&inner_lint, "tests::charges"), base);
+    }
+
+    /// rustfmt rewrites these tokens when it wraps a line or applies an
+    /// option, and the code means the same. Each pair must hash the same, and
+    /// the near misses after them, which mean something else, must not.
+    #[test]
+    fn rustfmt_rewrites_are_formatting() {
+        let same = [
+            ("let f = |x| { x + 1 };", "let f = |x| x + 1;"),
+            (
+                "match v { A => { a() } B => b(), }",
+                "match v { A => a(), B => { b() } }",
+            ),
+            ("match v { A | B => a(), }", "match v { | A | B => a(), }"),
+            ("let s = S { a: a, b: c };", "let s = S { a, b: c };"),
+            (
+                "let s = S { #[cfg(x)] a: a };",
+                "let s = S { #[cfg(x)] a };",
+            ),
+            (
+                "let Some(x) = o else { return };",
+                "let Some(x) = o else { return; };",
+            ),
+            ("loop { if c { break } }", "loop { if c { break; } }"),
+            ("assert!(f(x));", "assert!(f(x,));"),
+            (
+                "m!(f::<T>(x), v[0](y), z!(w));",
+                "m!(f::<T>(x,), v[0](y,), z!(w,));",
+            ),
+            ("m!([a], {b});", "m!([a,], {b,});"),
+            ("m!(g()?(x));", "m!(g()?(x,));"),
+        ];
+        let wrap = |body: &str| format!("pub fn f() {{\n    {body}\n}}\n");
+        for (a, b) in same {
+            assert_eq!(
+                sig_body(&wrap(a), "f"),
+                sig_body(&wrap(b), "f"),
+                "{a} / {b}"
+            );
+        }
+        let differ = [
+            // A statement is not a value.
+            ("match v { A => { a(); } }", "match v { A => a(), }"),
+            ("let f = |x| { x; };", "let f = |x| x;"),
+            ("let f = || { a(); };", "let f = || a();;"),
+            // A block of several statements keeps them all.
+            (
+                "match v { A => { let x = 1; x } }",
+                "match v { A => { let x = 1; y } }",
+            ),
+            // `(x,)` is a tuple and `(x)` is not, also in a macro.
+            ("m!((x,));", "m!((x));"),
+            ("m!(return (x,));", "m!(return (x));"),
+            // A field named after another variable.
+            ("let s = S { a: b };", "let s = S { a };"),
+            ("let s = S { a: b };", "let s = S { b };"),
+            // The `;` after any other expression makes the block's value `()`,
+            // and a `return;` before the end of a block returns `()`.
+            ("let v = { g(); };", "let v = { g() };"),
+            ("if c { return; g() }", "if c { return g() }"),
+        ];
+        for (a, b) in differ {
+            assert_ne!(
+                sig_body(&wrap(a), "f").1,
+                sig_body(&wrap(b), "f").1,
+                "{a} / {b}"
+            );
+        }
+    }
+
     #[test]
     fn body_change_late_in_a_long_function_is_detected() {
         let make = |tail: &str| {

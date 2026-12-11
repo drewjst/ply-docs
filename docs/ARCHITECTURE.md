@@ -101,7 +101,7 @@ Ply detects granular drift without writing hashes into Markdown files. It keeps 
 
 - A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, and `superseded_by`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
 - A **`bind` record** for every `[[sym:...]]`, `[[test:...]]`, `[[proto:...]]`, and `[[table:...]]` anchor across indexed languages (Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL), with the fully qualified name of the symbol that the anchor resolved to and **two structural hashes** (comment- and formatter-stable):
-  1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields). A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
+  1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields), and of the headers of the scopes around it, such as a method's `impl` or class header. A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
   2. **`body`**: Hash of the implementation's token stream, without comments or formatting. A change is **Soft Drift** (`W_BODY_DRIFT`), reported as a warning for binding docs and as a note by default for non-binding docs (see [ADR-003](./adrs/003-drift-severity-by-authority.md)), which tells the human or agent: *"You changed the logic of `BillingService::charge`. Verify that section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
 - A **`file` record** for every `[[file:...]]` anchor in any language, storing a line-ending-normalized (`CRLF` → `LF`) content hash (`W_FILE_DRIFT` on change).
 

@@ -40,8 +40,8 @@ static NORMALIZATION: Normalization = Normalization {
         transparent_kinds: &[],
         dropped_leaf_kinds: &[],
         separator_kinds: &[],
-        rewrite,
     }),
+    rewrite: Some(rewrite),
 };
 
 impl Language for Sql {
@@ -230,6 +230,7 @@ fn push<'t>(
             node,
             declaration,
             body,
+            context: Vec::new(),
         },
     );
 }

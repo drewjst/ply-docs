@@ -43,8 +43,8 @@ static NORMALIZATION: Normalization = Normalization {
         transparent_kinds: &[],
         dropped_leaf_kinds: &[],
         separator_kinds: &[],
-        rewrite,
     }),
+    rewrite: Some(rewrite),
 };
 
 impl Language for Proto {
@@ -134,6 +134,7 @@ fn emit_leaf(node: Node<'_>, kind: &'static str, cx: &mut Collector<'_>, scope: 
         node,
         declaration: vec![node],
         body: Vec::new(),
+        context: Vec::new(),
     });
 }
 
@@ -162,6 +163,7 @@ fn message(node: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
         node,
         declaration,
         body: vec![body],
+        context: Vec::new(),
     });
 
     scope.push(name);
@@ -197,6 +199,7 @@ fn enumeration(node: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) 
         node,
         declaration: vec![node],
         body: vec![body],
+        context: Vec::new(),
     });
     scope.push(name);
     for value in named_children(body).filter(|c| c.kind() == "enum_field") {
@@ -221,6 +224,7 @@ fn service(node: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
         node,
         declaration: vec![node],
         body,
+        context: Vec::new(),
     });
     scope.push(name);
     for rpc in named_children(node).filter(|c| c.kind() == "rpc") {
