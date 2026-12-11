@@ -7,13 +7,14 @@
 //! layer, not the first.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use ply_core::lock::anchor_key;
-use ply_core::parser::parse_anchor_token;
+use ply_core::parser::{anchor_spans, parse_anchor_token, MARKDOWN_OPTIONS};
 use ply_core::render::{is_begin_marker, is_end_marker};
 use ply_core::AnchorKind;
-use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{html, CowStr, Event, Parser, Tag, TagEnd};
 
 use crate::snapshot::{RegionView, State};
 
@@ -36,24 +37,22 @@ pub struct RenderContext<'a> {
 
 /// Renders `body` to HTML that is safe to insert into the page.
 pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES;
     let mut events: Vec<Event<'_>> = Vec::new();
-    let mut in_code_block = false;
-    let mut pending_text = String::new();
     let mut in_html_block = false;
     // True when the open HTML block's text has an open paragraph.
     let mut html_paragraph = false;
     let mut regions = Regions::new(cx.regions);
+    let mut anchors = Anchors {
+        body,
+        spans: anchor_spans(body),
+        next: 0,
+        shown: false,
+    };
 
-    for event in Parser::new_ext(body, options) {
-        if let Event::Text(text) = &event {
-            pending_text.push_str(text);
+    for (event, range) in Parser::new_ext(body, MARKDOWN_OPTIONS).into_offset_iter() {
+        if anchors.take(&event, &range, &mut events, cx) {
             continue;
         }
-        flush_text(&mut events, &mut pending_text, in_code_block, cx);
         match event {
             // A generated region's markers become the frame that shows the
             // region's state. Each line of an HTML block is one event, and a
@@ -95,14 +94,6 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
                     events.push(Event::End(TagEnd::Paragraph));
                 }
             }
-            Event::Start(Tag::CodeBlock(kind)) => {
-                in_code_block = true;
-                events.push(Event::Start(Tag::CodeBlock(kind)));
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                in_code_block = false;
-                events.push(Event::End(TagEnd::CodeBlock));
-            }
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
@@ -128,7 +119,6 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
             other => events.push(other),
         }
     }
-    flush_text(&mut events, &mut pending_text, in_code_block, cx);
 
     let mut out = String::new();
     html::push_html(&mut out, events.into_iter());
@@ -188,36 +178,80 @@ impl<'a> Regions<'a> {
     }
 }
 
-/// Emits buffered text. Outside code blocks, each `[[...]]` anchor becomes a
-/// marked element; everything else stays text, which the HTML writer escapes.
-fn flush_text(
-    events: &mut Vec<Event<'_>>,
-    pending: &mut String,
-    in_code_block: bool,
-    cx: &RenderContext<'_>,
-) {
-    if pending.is_empty() {
-        return;
-    }
-    let text = std::mem::take(pending);
-    if in_code_block {
-        events.push(Event::Text(CowStr::from(text)));
-        return;
-    }
-    let mut rest = text.as_str();
-    while let Some(open) = rest.find("[[") {
-        let Some(close) = rest[open + 2..].find("]]") else {
-            break;
-        };
-        let raw = rest[open + 2..open + 2 + close].trim();
-        if open > 0 {
-            events.push(Event::Text(CowStr::from(rest[..open].to_string())));
+/// Puts each anchor in place of the events that spell it. The anchors are
+/// the spans that [`anchor_spans`] finds, the same ones `ply check` reads, so
+/// the page marks exactly the anchors that Ply checks.
+struct Anchors<'b> {
+    body: &'b str,
+    spans: Vec<Range<usize>>,
+    /// The first span that a later event can touch.
+    next: usize,
+    /// True when the anchor of `spans[next]` is already in the output.
+    shown: bool,
+}
+
+impl<'b> Anchors<'b> {
+    /// Emits what `event`, at `range` of the body, shows of the anchors it
+    /// touches, and returns `true` when that replaces the event. Text is cut
+    /// at an anchor's edges. A tag inside an anchor, such as the emphasis
+    /// that CommonMark reads in `[[sym:Foo::__init__]]`, is part of its text.
+    fn take(
+        &mut self,
+        event: &Event<'b>,
+        range: &Range<usize>,
+        out: &mut Vec<Event<'b>>,
+        cx: &RenderContext<'_>,
+    ) -> bool {
+        while self
+            .spans
+            .get(self.next)
+            .is_some_and(|s| s.end <= range.start)
+        {
+            self.next += 1;
+            self.shown = false;
         }
-        events.push(Event::InlineHtml(CowStr::from(anchor_html(raw, cx))));
-        rest = &rest[open + 2 + close + 2..];
+        let Some(span) = self.spans.get(self.next) else {
+            return false;
+        };
+        if span.start >= range.end {
+            return false;
+        }
+        let inside = span.start <= range.start && range.end <= span.end;
+        let verbatim = matches!(event, Event::Text(text) if self.body.get(range.clone()) == Some(text.as_ref()));
+        if !verbatim {
+            // A tag, a break, an escape, or an entity: whole, inside one
+            // anchor, or not part of one.
+            if inside {
+                self.show(out, cx);
+            }
+            return inside;
+        }
+        let mut at = range.start;
+        while let Some(span) = self.spans.get(self.next).filter(|s| s.start < range.end) {
+            let (start, end) = (span.start, span.end);
+            if start > at {
+                out.push(Event::Text(CowStr::Borrowed(&self.body[at..start])));
+            }
+            self.show(out, cx);
+            if end >= range.end {
+                return true;
+            }
+            at = end;
+            self.next += 1;
+            self.shown = false;
+        }
+        out.push(Event::Text(CowStr::Borrowed(&self.body[at..range.end])));
+        true
     }
-    if !rest.is_empty() {
-        events.push(Event::Text(CowStr::from(rest.to_string())));
+
+    /// Emits the anchor of `spans[next]` once.
+    fn show(&mut self, out: &mut Vec<Event<'b>>, cx: &RenderContext<'_>) {
+        if std::mem::replace(&mut self.shown, true) {
+            return;
+        }
+        let span = &self.spans[self.next];
+        let raw = self.body[span.start + 2..span.end - 2].trim();
+        out.push(Event::InlineHtml(CowStr::from(anchor_html(raw, cx))));
     }
 }
 
@@ -607,6 +641,105 @@ mod tests {
             html.matches("data-anchor=").count(),
             1,
             "code is not an anchor: {html}"
+        );
+    }
+
+    /// The page marks an anchor exactly where `ply check` reads one, so what
+    /// a reader sees as checked is what is checked. Each doc mixes anchors
+    /// with text that Markdown shows as written.
+    #[test]
+    fn the_page_marks_exactly_the_anchors_that_ply_check_reads() {
+        let docs = [
+            "[[sym:charge]] and `[[sym:code]]` and [[adr/001]].\n",
+            "Code:\n\n    [[sym:indented]]\n\nafter [[sym:a]]\n",
+            "A span `across\n[[sym:in_span]] lines` and [[sym:b]]\n",
+            "> ```\n> [[sym:quoted_fence]]\n> ```\n\n> quoted [[sym:c]]\n",
+            "<div>\n[[sym:html_block]]\n</div>\n\n<b>[[sym:inline_html]]</b> [[sym:d]]\n",
+            "[label]([[sym:destination]]) [see [[sym:e]]](https://example.com)\n",
+            "\\[[sym:escaped]] \\\\[[sym:f]] [[32, 2]] [[sym:g(a, b)]]\n",
+            "[[sym:Foo::__init__]] then *[[sym:h]]* and [[sym:i]][[sym:j]]\n",
+            "| x | y |\n|---|---|\n| [[sym:k]] | `[[sym:cell_code]]` |\n",
+            "- [ ] [[sym:l]]\n- [[sym:m]] ~~[[sym:n]]~~\n",
+        ];
+        for body in docs {
+            let doc =
+                ply_core::parser::parse_document_str(Path::new("docs/x.md"), body).expect("parses");
+            let want: Vec<String> = doc.anchors.iter().map(|a| a.raw.clone()).collect();
+            let html = render(body);
+            let marked: Vec<String> = html
+                .split("class=\"anchor ")
+                .skip(1)
+                .map(|rest| {
+                    let label = &rest[rest.find('>').expect("tag ends") + 1..];
+                    label[..label.find('<').expect("label ends")].to_string()
+                })
+                .collect();
+            assert_eq!(marked, want, "{body:?}\n{html}");
+        }
+
+        // Text around an anchor stays, and a tag inside one is part of it.
+        let clean = |label: &str| {
+            format!("<span class=\"anchor anchor-clean\" data-anchor=\"sym:{label}\">sym:{label}</span>")
+        };
+        assert_eq!(
+            render("x [[sym:Foo::__init__]] *[[sym:h]]* y[[sym:i]][[sym:j]]z\n"),
+            format!(
+                "<p>x {} <em>{}</em> y{}{}z</p>\n",
+                clean("Foo::__init__"),
+                clean("h"),
+                clean("i"),
+                clean("j")
+            )
+        );
+    }
+
+    /// pulldown-cmark ends a text event at every `[` and `]`, so on real docs
+    /// an anchor never starts or ends inside a text event. The cut still has
+    /// to be right for any event stream, so this feeds one text event that
+    /// holds text and two anchors.
+    #[test]
+    fn one_text_event_is_cut_at_each_anchor() {
+        let body = "ab [[sym:i]][[sym:j]] cd";
+        let mut anchors = Anchors {
+            body,
+            spans: anchor_spans(body),
+            next: 0,
+            shown: false,
+        };
+        let states = HashMap::new();
+        let none = HashMap::new();
+        let ids = HashSet::new();
+        let cx = RenderContext {
+            doc_path: "docs/a.md",
+            anchor_states: &states,
+            doc_ids_by_path: &none,
+            doc_ids: &ids,
+            regions: &[],
+        };
+        let mut out = Vec::new();
+        let taken = anchors.take(
+            &Event::Text(CowStr::Borrowed(body)),
+            &(0..body.len()),
+            &mut out,
+            &cx,
+        );
+        assert!(taken);
+        let shown: Vec<String> = out
+            .iter()
+            .map(|e| match e {
+                Event::Text(t) => format!("text {:?}", t.as_ref()),
+                Event::InlineHtml(h) => format!("anchor {}", h.contains("sym:i")),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "text \"ab \"",
+                "anchor true",
+                "anchor false",
+                "text \" cd\""
+            ]
         );
     }
 }

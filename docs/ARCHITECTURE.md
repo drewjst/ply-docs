@@ -93,6 +93,8 @@ Ply uses a unified wikilink grammar that stays readable as plain text:
 | `[[adr/014-retry-storm]]` | Internal Ply doc node | Graph node ID |
 | `[[ext:billing::contract/idempotent-writes]]` | Cross-repo federated contract | Resolved via `ply.toml` + `ply.lock` |
 
+Ply reads the brackets as CommonMark reads the doc: a `[[...]]` in a code span, a code block, raw HTML, or a link destination is not an anchor, and neither is `\[[...]]` or a kindless `[[...]]` with a comma in it, such as the matrix `[[32, 2]]`. `ply check` and `ply ui` read the same spans. See "Which brackets are anchors" in the v0.2 foundation spec.
+
 ### 2.4 Drift Fingerprinting and the Agreement Ledger (`.ply/anchors.lock`)
 
 Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed **Lock v3** file at `.ply/anchors.lock`. The lock is JSON Lines starting with a `{"ply_lock":3}` version header, sorted with one record per line so branches that touch different anchors merge cleanly. It holds three kinds of record:
