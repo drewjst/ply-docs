@@ -2800,6 +2800,49 @@ mod tests {
         );
     }
 
+    /// An upgrade must not fail CI over a body edit that the earlier build
+    /// passed. The report still says that the code might have changed, and
+    /// doesn't say that it did.
+    #[test]
+    fn an_uncertain_advisory_body_edit_passes_strict_and_stays_in_the_report() {
+        let root = init_fixture_repo("uncertain-note");
+        fs::remove_file(root.join("docs/invariants/charge.md")).unwrap();
+        fs::write(
+            root.join("docs/notes.md"),
+            "---\nid: spec/notes\nkind: spec\n---\n# Notes\n\nMentions [[sym:charge]].\n",
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let path = root.join(LOCK_PATH);
+        let named = fs::read_to_string(&path).unwrap();
+        let unnamed = named.replace(",\"rules\":\"rust-1\"", "");
+        assert_ne!(named, unnamed);
+        fs::write(&path, unnamed).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-m", "base"]);
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 99\n}\n",
+        )
+        .unwrap();
+        let strict = cmd_check(&root, true, false).unwrap();
+        let (kg, report) = build_diff_report(&root, "HEAD", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(strict, ExitCode::SUCCESS);
+        assert!(report.passes(ply_core::FailOn::Strict));
+        for text in [render_pr_markdown(&report, &kg), clean_summary(&report)] {
+            assert!(
+                text.contains(
+                    "can't tell whether the code under 1 anchor in advisory docs changed"
+                ),
+                "{text}"
+            );
+            assert!(!text.contains("All clear"), "{text}");
+            assert!(!text.contains("were touched"), "{text}");
+        }
+    }
+
     #[test]
     fn cmd_diff_writes_job_summary_with_links_and_enforces_fail_on() {
         let root = init_fixture_repo("diff-summary-and-gate");
