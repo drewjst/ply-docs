@@ -25,7 +25,10 @@ base=$(sh "$evaldir/lib/prepare.sh" "$task" "$clone" "$ply" 2>"$out/prepare.log"
   echo "prepare failed for $task; see $out/prepare.log" >&2
   exit 1
 }
-sh "$evaldir/lib/install-arm.sh" "$arm" "$clone" "$work" "$ply" "$task"
+sh "$evaldir/lib/install-arm.sh" "$arm" "$clone" "$work" "$ply" "$task" 2>>"$out/prepare.log" || {
+  echo "install-arm failed for $task $arm; see $out/prepare.log" >&2
+  exit 1
+}
 
 started=$(date +%s)
 # The prompt goes first, so the variadic tool options can't swallow it.
@@ -40,13 +43,19 @@ set -- -p "$(cat "$evaldir/tasks/$task/prompt.md")" \
 if [ -n "$EVAL_EFFORT" ]; then
   set -- "$@" --effort "$EVAL_EFFORT"
 fi
+# The MCP arms' server, and the one extra rule that lets the agent call it.
+mcp_rule=""
+if [ -f "$work/mcp.json" ]; then
+  set -- "$@" --mcp-config "$work/mcp.json"
+  mcp_rule="mcp__ply"
+fi
 # One argument per rule. Globbing is off, so `*` reaches claude unexpanded.
 set -f
 saved_ifs=$IFS
 IFS='
 '
 set -- "$@" --allowedTools
-for rule in $EVAL_ALLOWED_TOOLS; do set -- "$@" "$rule"; done
+for rule in $EVAL_ALLOWED_TOOLS $mcp_rule; do set -- "$@" "$rule"; done
 set -- "$@" --disallowedTools
 for rule in $EVAL_DISALLOWED_TOOLS; do set -- "$@" "$rule"; done
 IFS=$saved_ifs
@@ -59,6 +68,7 @@ finished=$(date +%s)
 git -C "$clone" add -A >/dev/null 2>&1
 git -C "$clone" diff --cached --binary "$base" >"$out/diff.patch"
 cp "$work/hook.log" "$out/hook.log"
+[ ! -f "$work/index.txt" ] || cp "$work/index.txt" "$out/index.txt"
 
 sh "$evaldir/graders/$task/grade.sh" "$clone" "$out" "$base" "$ply" >"$out/result.json" 2>>"$out/grade.log"
 

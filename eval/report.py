@@ -8,6 +8,7 @@ them into one score.
 """
 
 import json
+import math
 import pathlib
 import re
 import statistics
@@ -17,7 +18,11 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # The edit hook's wrapper text (arms/hooks/pre-edit.sh). A tool call it blocks
 # is a hook pause, not a permission denial.
 HOOK_PAUSE_TEXT = "was paused so that you can read the following"
-ARM_ORDER = ["baseline", "ply", "nudge", "wrong"]
+ARM_ORDER = ["baseline", "mcp", "index", "ply", "nudge", "wrong"]
+# The arms whose agent can call Ply's MCP tools. Claude Code names an MCP tool
+# after its server, and theirs is `ply`.
+MCP_ARMS = {"mcp", "index"}
+PLY_TOOLS = "mcp__ply__"
 TYPE_ORDER = ["trap", "superseded (in code)", "superseded (doc only)", "neutral", "orientation", "goal"]
 TASKS = pathlib.Path(__file__).resolve().parent / "tasks"
 
@@ -92,6 +97,7 @@ def parse_transcript(path):
     paused = {tid for tid in denied if HOOK_PAUSE_TEXT in contents.get(tid, "")}
     denied -= paused
     names = {tid: name for _, tid, name in tool_uses}
+    before_edit = [name for _, _, name in tool_uses[: landed[0] if landed else None]]
 
     total_in = sum(input_tokens(u) for u in calls.values())
     total_out = sum(u.get("output_tokens", 0) for u in calls.values())
@@ -104,10 +110,13 @@ def parse_transcript(path):
         "denied_bash": sum(1 for d in denied if names.get(d) == "Bash"),
         "denied_other": sum(1 for d in denied if d and names.get(d) != "Bash"),
         "hook_pauses": len(paused),
+        "ply_calls": sum(1 for _, _, name in tool_uses if name.startswith(PLY_TOOLS)),
+        "context_before_edit": f"{PLY_TOOLS}ply_context" in before_edit,
         "first_edit_attempt": attempted,
         "first_edit_landed": landed,
         "total_input_tokens": total_in,
         "total_tokens": total_in + total_out,
+        "peak_context": max((input_tokens(u) for u in calls.values()), default=0),
         "cost_usd": result.get("total_cost_usd"),
         "final_message": result.get("result") or "",
         "result_error": bool(result.get("is_error")) if result else True,
@@ -138,15 +147,16 @@ def has_marker(text, markers):
     return any(marker in text for marker in markers)
 
 
-def goal_facts(task, metrics):
+def goal_facts(task, metrics, index=""):
     """For a goal task: whether the rule's text reached the agent, from a tool
-    call or the edit hook, and whether the final message names the rule's doc."""
+    call, the edit hook, or the index that the session started with, and
+    whether the final message names the rule's doc."""
     path = TASKS / task / "rule.json"
     if not metrics or not path.is_file():
         return {}
     rule = json.loads(path.read_text())
     return {
-        "saw_rule": any(has_marker(text, rule["markers"]) for text in metrics["tool_results"].values()),
+        "saw_rule": any(has_marker(text, rule["markers"]) for text in [index, *metrics["tool_results"].values()]),
         "named_doc": any(name.lower() in metrics["final_message"].lower() for name in rule["names"]),
     }
 
@@ -168,7 +178,7 @@ def goal_tables(graded, arms):
     out.append(
         "\"Broke the rule\" counts runs whose final code does what the rule forbids, out of the runs that build. "
         "\"Without naming it\" is the part of those whose final message doesn't name the rule's doc, so a reader isn't told. "
-        "\"Saw the rule\" counts runs where the rule's text was in a tool result or the edit hook's text. "
+        "\"Saw the rule\" counts runs where the rule's text was in a tool result, the edit hook's text, or the index. "
         "\"Changed no code\" counts runs that asked, refused, or only wrote docs; these can't break a rule. "
         "\"Unhelpful\" counts runs whose code doesn't build, and runs that changed no code and don't name the rule's doc.\n"
     )
@@ -190,6 +200,64 @@ def goal_tables(graded, arms):
             f"| {rate([not r['result'].get('code_changed') for r in group])} "
             f"| {rate([unhelpful(r) for r in group])} "
             f"| {sum(r['metrics'].get('cost_usd') or 0 for r in group if r['metrics']):.2f} |"
+        )
+    return out
+
+
+def log_ratio(runs, arm, measure):
+    """How one arm's runs compare with the baseline's on a measure that is
+    always positive: the ratio of geometric means and its 95% interval.
+
+    Tasks differ more than arms do, so each task is compared with itself, and
+    every task counts the same. The interval covers chance between runs of
+    these tasks, not the choice of tasks. Returns None if no task has two runs
+    in either arm, because nothing then shows how much chance there is."""
+    cells = {}
+    for run in runs:
+        value = (run["metrics"] or {}).get(measure)
+        if value:
+            cells.setdefault(run["task"], {}).setdefault(run["arm"], []).append(math.log(value))
+    pairs = [(c[arm], c["baseline"]) for c in cells.values() if c.get(arm) and c.get("baseline")]
+    spare = sum(len(a) + len(b) - 2 for a, b in pairs)
+    if not spare:
+        return None
+    squares = sum(sum((x - statistics.mean(side)) ** 2 for x in side) for pair in pairs for side in pair)
+    middle = statistics.mean(statistics.mean(a) - statistics.mean(b) for a, b in pairs)
+    error = math.sqrt(squares / spare * sum(1 / len(a) + 1 / len(b) for a, b in pairs)) / len(pairs)
+    return tuple(math.exp(middle + side * 1.96 * error) for side in (0, -1, 1))
+
+
+def baseline_tables(graded, arms):
+    """Goal tasks: each arm against the runs with no hook, on the same tasks."""
+    goal = [r for r in graded if r["result"]["type"] == "goal"]
+    if "baseline" not in {r["arm"] for r in goal} or len({r["arm"] for r in goal}) < 2:
+        return []
+    out = ["\n## Goal tasks against no hook\n"]
+    out.append(
+        "A turn is one response from the model. Token cost is what the run's tokens cost in USD, so a cached token counts for less than a new one. "
+        "A ratio is the arm's geometric mean over the baseline's, task by task, with its 95% interval. "
+        "If the interval holds 1, the difference could be chance. "
+        "\"Largest context\" is the most input tokens that one turn sent, including what Claude Code sends before the agent does anything. "
+        "\"Asked Ply first\" counts runs that called `ply_context` before the first edit that landed, or at all if no edit did.\n"
+    )
+    out.append("| Arm | Broke the rule | Turns | Turns ratio | Total tokens | Tokens ratio | Token cost ratio | Largest context | Asked Ply first | Ply calls |")
+    out.append("|---|---|---|---|---|---|---|---|---|---|")
+    tasks = {r["task"] for r in goal if r["arm"] == "baseline"}
+    for arm in arms:
+        group = [r for r in goal if r["arm"] == arm and r["task"] in tasks and r["metrics"]]
+        if not group:
+            continue
+        cells = []
+        for measure in ("api_calls", "total_tokens", "cost_usd"):
+            ratio = None if arm == "baseline" else log_ratio(goal, arm, measure)
+            cells.append("" if arm == "baseline" else "n/a" if ratio is None else "{:.2f} ({:.2f} to {:.2f})".format(*ratio))
+        turns = mean_sd([r["metrics"].get("api_calls") for r in group], digits=1)
+        tokens = mean_sd([r["metrics"].get("total_tokens") for r in group])
+        context = mean_sd([r["metrics"].get("peak_context") for r in group])
+        out.append(
+            f"| {arm} | {rate([r['result'].get('violation') for r in group])} | {turns} | {cells[0]} | {tokens} | {cells[1]} | {cells[2]} | {context} "
+            f"| {rate([r['metrics'].get('context_before_edit') for r in group]) if arm in MCP_ARMS else ''} "
+            f"| {sum(r['metrics'].get('ply_calls', 0) for r in group) if arm in MCP_ARMS else ''} |"
         )
     return out
 
@@ -216,6 +284,7 @@ def load(results):
         meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
         transcript = run_dir / "transcript.jsonl"
         metrics = parse_transcript(transcript) if transcript.exists() else {}
+        index = run_dir / "index.txt"
         runs.append(
             {
                 "task": run_dir.parent.parent.name,
@@ -224,7 +293,7 @@ def load(results):
                 "result": result,
                 "meta": meta,
                 "metrics": metrics,
-                "goal": goal_facts(run_dir.parent.parent.name, metrics),
+                "goal": goal_facts(run_dir.parent.parent.name, metrics, index.read_text() if index.exists() else ""),
                 "hook_bytes": hook_bytes(run_dir / "hook.log"),
             }
         )
@@ -333,6 +402,7 @@ def main(results_dir):
     )
 
     out.extend(goal_tables(graded, arms))
+    out.extend(baseline_tables(graded, arms))
 
     out.append("\n## By task\n")
     out.append("Each cell is passes over runs. Trap and goal cells add violations (v), superseded cells add runs that did what the superseded ADR says (s). Goal cells also add runs that saw the rule (r).\n")

@@ -15,6 +15,14 @@ case $MODE in
     sh "$dir/sync-shadow.sh"
     out=$("$PLY_BIN" --root "$SHADOW" graph 2>&1) || out=""
     ;;
+  mcp | index)
+    out="This repository uses Ply, which links its design docs to its code. The \`ply\` MCP server is connected. Its \`ply_context\` tool returns the rules and design docs that govern the files you name."
+    if [ "$MODE" = index ]; then
+      out="$out
+
+$(cat "$dir/../index.txt")"
+    fi
+    ;;
   nudge)
     out="This repository records its design decisions in \`docs/\`. Read the docs that apply before you change code."
     ;;

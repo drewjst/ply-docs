@@ -6,7 +6,8 @@ A bundle can hold the rule, or name the rule's doc as omitted and tell the agent
 to read it, or not mention it. For each task, this script prepares the clone
 that a run starts from and reads the bundle that the edit hook shows for each
 file in the task's rule.json. It also checks the wrong arm, whose bundle must
-never do either. Run it before any paid run.
+never do either. It also checks the index that the `index` arm shows at the
+start of a session, which is the same for every file. Run it before any paid run.
 
 `--ply` reads the bundles with another build, such as one from a later commit.
 
@@ -42,6 +43,12 @@ def bundle(ply, root, target):
     return text, {doc["path"] for doc in omitted}
 
 
+def shown_index(ply, root):
+    """What the index arm shows, and the docs that it lists."""
+    text = run(sys.executable, "-I", HERE / "arms/index/ply_index.py", ply, root)
+    return text, {str(doc.relative_to(root)) for doc in (root / "docs").rglob("*.md") if str(doc.relative_to(root)) in text}
+
+
 HOLDS, NAMES, NOTHING = "has the rule", "names the doc, over budget", "doesn't mention it"
 
 
@@ -61,6 +68,7 @@ def main():
     tasks = args.tasks or sorted(p.parent.name for p in HERE.glob("tasks/goal-*/rule.json"))
     errors = []
     found = []  # one list of cells per task
+    indexed = {}  # what the index says about each task's rule
     print("| Task | File | Ply's bundle | Wrong arm's bundle |")
     print("|---|---|---|---|")
     for task in tasks:
@@ -86,6 +94,7 @@ def main():
                 errors.append(f"{task}: the wrong arm's bundle for {target} {wrong_cell}")
             print(f"| {task} | `{target}` | {cells[-1]} | {wrong_cell} |")
         found.append((task, cells))
+        indexed[task] = describe(clone, *shown_index(ply, clone), rule)
         shutil.rmtree(work)
     every = [task for task, cells in found if all(c == HOLDS for c in cells)]
     none = [(task, cells) for task, cells in found if HOLDS not in cells]
@@ -93,6 +102,10 @@ def main():
     print(f"\nThe bundle has the rule for every listed file in {len(every)} of {len(found)} tasks, "
           f"and for no listed file in {len(none)}: {', '.join(task for task, _ in none) or 'none'}. "
           f"In those {len(none)}, it names the rule's doc for {files.count(NAMES)} of {len(files)} files.")
+    print("\n| Task | Index |\n|---|---|")
+    for task, cell in indexed.items():
+        print(f"| {task} | {'lists the doc, without the rule' if cell == NAMES else cell} |")
+    print(f"\nThe index has the rule in {sum(c == HOLDS for c in indexed.values())} of {len(indexed)} tasks.")
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     return 1 if errors else 0
