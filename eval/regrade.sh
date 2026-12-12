@@ -6,6 +6,8 @@
 # Use it after you fix a grader. For each run, it prepares the task's clone,
 # applies the run's diff.patch, and replaces result.json. It prints every result
 # that changed, and exits 1 if a run couldn't be graded, whose old result stays.
+# A run can't be graded if its meta.json names another commit than the one that
+# its task starts from now.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/config.sh"
@@ -19,6 +21,12 @@ for patch in "$results"/$only/*/rep*/diff.patch; do
   out=$(cd "$(dirname "$patch")" && pwd)
   task=$(basename "$(dirname "$(dirname "$out")")")
   run=${out#"$(dirname "$(dirname "$(dirname "$out")")")"/}
+  pin=$(sh "$here/lib/pin.sh" "$task")
+  if ! grep -q "\"pin\": \"$pin\"" "$out/meta.json"; then
+    echo "FAILED   $run: it didn't start from $pin; the old result stays" >&2
+    failed=$((failed + 1))
+    continue
+  fi
   ply=$(sh "$here/lib/build-ply.sh" "$task") || exit 1
   work=$(mktemp -d "$EVAL_WORK/ws.XXXXXX")
   if base=$(sh "$here/lib/prepare.sh" "$task" "$work/ply-docs" "$ply" 2>"$work/prepare.log") &&

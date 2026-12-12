@@ -236,6 +236,19 @@ EOF
     *) bad "pipeline: unexpected working directory" ;;
   esac
 
+  # Grading the saved run again replaces a wrong result. If the run started from
+  # another commit, its patch says nothing about this one, so its result stays.
+  saved="$scratch/pipeline/saved/ori-prune/ply/rep1"
+  mkdir -p "$(dirname "$saved")"
+  cp -R "$out" "$saved"
+  echo planted >"$saved/result.json"
+  sh "$here/regrade.sh" "$scratch/pipeline/saved" >"$scratch/pipeline/regrade.txt" 2>&1 && cmp -s "$out/result.json" "$saved/result.json" &&
+    ok "pipeline: regrade replaces a wrong result" || bad "pipeline: regrade (see $scratch/pipeline/regrade.txt)"
+  echo planted >"$saved/result.json"
+  sed "s/$EVAL_PIN/$EVAL_GOAL_PIN/" "$out/meta.json" >"$saved/meta.json"
+  ! sh "$here/regrade.sh" "$scratch/pipeline/saved" >"$scratch/pipeline/regrade-pin.txt" 2>&1 && grep -qx planted "$saved/result.json" &&
+    ok "pipeline: regrade keeps the result of a run from another commit" || bad "pipeline: regrade used the wrong commit (see $scratch/pipeline/regrade-pin.txt)"
+
   # The shared build folder holds the binary that the last run's agent built.
   goal="$scratch/pipeline/goal/ply-docs"
   mkdir -p "$EVAL_CARGO_TARGET/debug"
