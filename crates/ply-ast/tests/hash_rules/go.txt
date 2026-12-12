@@ -45,3 +45,5 @@ func Map[T any, U any](in []T, f func(T) U) []U {
 func TestCharge(t *testing.T) {
 	t.Run("zero", func(t *testing.T) {})
 }
+
+var Hook = func(amount int) int { return amount }

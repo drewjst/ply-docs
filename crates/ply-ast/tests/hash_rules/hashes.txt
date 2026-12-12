@@ -77,6 +77,7 @@ go-1	billing::Pair::Charge	method	632846a86c8888eb	f5bec341719496a0
 go-1	billing::Map	fn	9afcc316f52aed91	580423bf4a48bea0
 go-1	billing::TestCharge	fn	819f1495905cc7d7	0371219b7040feae
 go-1	billing::TestCharge::zero	test	7570c600fe76db5a	01a3f32cecefb1fa
+go-1	billing::Hook	fn	b8aca3e302777ba7	d0a0d69d79a21884
 proto-1	billing::v1::Invoice	message	2dea63f3d4d2df56	42963ef8f89da4cc
 proto-1	billing::v1::Invoice::id	field	5a7fb41530813cc2	e3b0c44298fc1c14
 proto-1	billing::v1::Invoice::amounts	field	4c05097663966120	e3b0c44298fc1c14
