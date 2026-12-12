@@ -12,7 +12,7 @@ use ply_ast::{Resolution, SymbolIndex, SymbolRecord};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, resolved_evidence, FileTarget};
 use ply_core::render::{preview_doc, RegionState, ViewContext};
 use ply_core::rules::{HashRules, Standing};
-use ply_core::verify::HASH_RULES_CHANGED;
+use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
 use ply_core::{
     extract_doc_section, load_lock, unified_diff_paths, verify, Anchor, AnchorKind, Authority,
     DocKind, DocStatus, Document, Evidence, KnowledgeGraph, Lock, LockState, PlyConfig, Report,
@@ -35,6 +35,7 @@ const DRIFT_CODES: &[&str] = &[
     "W_BODY_DRIFT",
     "W_ANCHOR_RETARGETED",
     "W_FILE_DRIFT",
+    UNCLASSIFIED_DRIFT,
     HASH_RULES_CHANGED,
 ];
 

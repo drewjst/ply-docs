@@ -29,7 +29,7 @@ use crate::SymbolRecord;
 
 /// The version of the cache file's layout. A cache with another version is
 /// ignored.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 /// A cache file that no run has read or written for this long belongs to a
 /// repository that was moved or deleted, and is removed.
@@ -155,6 +155,7 @@ struct CachedSymbol {
     end_line: usize,
     sig_hash: String,
     body_hash: String,
+    text_hash: String,
 }
 
 /// What indexing one file produced, with the inputs that produced it.
@@ -194,6 +195,7 @@ impl Entry {
                     end_line: s.end_line,
                     sig_hash: s.sig_hash.clone(),
                     body_hash: s.body_hash.clone(),
+                    text_hash: s.text_hash.clone(),
                 })
                 .collect(),
         })
@@ -220,6 +222,7 @@ impl Entry {
                 end_line: s.end_line,
                 sig_hash: s.sig_hash,
                 body_hash: s.body_hash,
+                text_hash: s.text_hash,
             })
             .collect()
     }
@@ -240,6 +243,7 @@ impl Entry {
                 end_line: s.end_line,
                 sig_hash: s.sig_hash.clone(),
                 body_hash: s.body_hash.clone(),
+                text_hash: s.text_hash.clone(),
             })
             .collect()
     }

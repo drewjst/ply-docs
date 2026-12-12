@@ -90,7 +90,9 @@ By default, `ply check` reports the following:
 
 The `[drift]` table in `ply.toml` sets each severity. For the reasoning, see [ADR-003](./docs/adrs/003-drift-severity-by-authority.md).
 
-When you upgrade Ply, a language's hash rules can change. `ply check` then reports `W_HASH_RULES_CHANGED` once instead of drift. It's a warning, or a note if the drift that it stands for would only be notes. Upgrade Ply in its own pull request: if `ply check --strict` passes with the earlier version, run `ply ack` with the new one. For the reasoning, see [ADR-005](./docs/adrs/005-lock-records-name-their-hash-rules.md).
+When you upgrade Ply, a language's hash rules can change. The lock also holds a hash of each anchored symbol's source text, so `ply check` still passes code that didn't change, and adds one `N_OLDER_HASH_RULES` note. It reports each other anchor as `W_UNCLASSIFIED_DRIFT`: under other rules, it can't tell a code change from a formatting edit, or from new rules that read more or less of the source.
+
+Upgrade Ply in its own pull request: if `ply check --strict` passes with the new version, run `ply ack`. If it reports `W_HASH_RULES_CHANGED`, the lock can't show whether something changed, as in a lock that an earlier version of Ply wrote without text hashes. In that case, run `ply check --strict` with the earlier version first. For the reasoning, see [ADR-005](./docs/adrs/005-lock-records-name-their-hash-rules.md).
 
 Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't follow calls, so if an anchored function delegates its rule to a helper, a change to the helper isn't drift on that anchor. Anchor the function that holds the rule, or anchor the helper too.
 

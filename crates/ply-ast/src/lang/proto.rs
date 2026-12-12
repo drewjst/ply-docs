@@ -128,18 +128,27 @@ fn declared_name(node: Node<'_>, cx: &Collector<'_>) -> Option<String> {
 }
 
 fn emit_leaf(node: Node<'_>, kind: &'static str, cx: &mut Collector<'_>, scope: &[String]) {
-    let Some(name) = declared_name(node, cx) else {
-        return;
-    };
-    cx.emit(Item {
-        segments: named(scope, name),
+    if let Some(item) = leaf(node, kind, cx, scope) {
+        cx.emit(item);
+    }
+}
+
+/// The item of a declaration with no body, such as a field.
+fn leaf<'t>(
+    node: Node<'t>,
+    kind: &'static str,
+    cx: &Collector<'_>,
+    scope: &[String],
+) -> Option<Item<'t>> {
+    Some(Item {
+        segments: named(scope, declared_name(node, cx)?),
         kind,
         is_test: false,
         node,
         declaration: vec![node],
         body: Vec::new(),
         context: Vec::new(),
-    });
+    })
 }
 
 /// A message, its fields and `oneof`s, and the messages and enums nested in
@@ -176,8 +185,13 @@ fn message(node: Node<'_>, cx: &mut Collector<'_>, scope: &mut Vec<String>) {
             "field" | "map_field" => emit_leaf(member, "field", cx, scope),
             "oneof" => {
                 emit_leaf(member, "oneof", cx, scope);
+                let keyword = children(member).into_iter().find(|c| c.kind() == "oneof");
                 for field in named_children(member).filter(|c| c.kind() == "oneof_field") {
-                    emit_leaf(field, "field", cx, scope);
+                    match (leaf(field, "field", cx, scope), keyword) {
+                        (Some(item), Some(keyword)) => cx.emit_inside(item, keyword),
+                        (Some(item), None) => cx.emit(item),
+                        (None, _) => {}
+                    }
                 }
             }
             "message" => message(member, cx, scope),

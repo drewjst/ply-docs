@@ -10,7 +10,9 @@
 //!   code, coarse drift detection.
 //!
 //! Every record names the [`HashRules`] that wrote its hashes, so that a Ply
-//! upgrade that changes a hash isn't mistaken for a change to the code.
+//! upgrade that changes a hash isn't mistaken for a change to the code. A
+//! record of a symbol also holds `src`, a hash of the source text itself, which
+//! shows after such an upgrade whether the code changed.
 //!
 //! Together they say which text was reviewed against which code. `ply ack` is
 //! the only command that writes the lock, so the lock's git diff is the list of
@@ -35,12 +37,15 @@ use crate::model::{Anchor, AnchorKind, Document, Evidence};
 use crate::rules::{HashRules, Standing};
 
 pub const LOCK_PATH: &str = ".ply/anchors.lock";
-/// The version that `ply ack` writes. Version 3 added file records, and
-/// version 4 added the hash rules of each record.
-pub const LOCK_VERSION: u32 = 4;
+/// The version that `ply ack` writes. Version 3 added file records, version 4
+/// added the hash rules of each record, and version 5 added `src`. A build that
+/// reads only version 4 would ignore `src` and drop it from every record on its
+/// next `ply ack`, so the version makes it stop instead.
+pub const LOCK_VERSION: u32 = 5;
 /// The versions that `parse_lock` reads. A version 2 lock has no file records,
-/// and a version 2 or 3 lock doesn't name its hash rules. Every other field
-/// means the same thing in version 4, so both load without loss.
+/// a version 2 or 3 lock doesn't name its hash rules, and only version 5 has
+/// `src`. Every other field means the same thing in version 5, so all of them
+/// load without loss.
 const READABLE_VERSIONS: RangeInclusive<u32> = 2..=LOCK_VERSION;
 
 /// The acknowledged text of a binding doc.
@@ -67,6 +72,11 @@ pub struct BindRecord {
     /// older than version 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<HashRules>,
+    /// The hash of the acknowledged source text, from
+    /// [`ply_ast::SymbolRecord::text_hash`]. `sig` and `body` are what `rules`
+    /// make of that text. `None` in a lock older than version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
 }
 
 /// The acknowledged content of the file that a `[[file:...]]` anchor names.
@@ -133,6 +143,23 @@ impl Lock {
             .chain(files)
             .flatten()
             .find(|rules| HashRules::standing(Some(rules)) == Standing::Newer)
+    }
+
+    /// Puts back the `src` that `previous` holds for each bind record in which
+    /// nothing else changed. The code behind such a record changed only in its
+    /// comments or formatting, if at all, so `ply ack` accepts nothing there
+    /// and its line in the lock stays the same.
+    pub fn keep_text_hashes(&mut self, previous: &Self) {
+        for (key, record) in &mut self.binds {
+            let Some(prev) = previous.binds.get(key).filter(|prev| prev.src.is_some()) else {
+                continue;
+            };
+            if (&prev.symbol, &prev.sig, &prev.body, &prev.rules)
+                == (&record.symbol, &record.sig, &record.body, &record.rules)
+            {
+                record.src.clone_from(&prev.src);
+            }
+        }
     }
 
     /// Renders the lock as one JSON record per line.
@@ -493,6 +520,7 @@ fn insert_doc_records(repo_root: &Path, doc: &Document, syms: &SymbolIndex, lock
                     sig: sym.sig_hash.clone(),
                     body: sym.body_hash.clone(),
                     rules: HashRules::symbol(sym),
+                    src: Some(sym.text_hash.clone()),
                 },
             );
         }
@@ -661,6 +689,7 @@ mod tests {
             sig: sig.into(),
             body: body.into(),
             rules: rules("rust-1"),
+            src: Some(format!("text of {sig} {body}")),
         }
     }
 
@@ -728,7 +757,7 @@ mod tests {
         .unwrap();
         let lines: Vec<&str> = rendered.lines().collect();
         assert_eq!(lines.len(), 5);
-        assert_eq!(lines[0], r#"{"ply_lock":4}"#);
+        assert_eq!(lines[0], r#"{"ply_lock":5}"#);
         assert!(lines[1].contains(r#""doc":"inv/a""#));
         assert!(lines[2].contains(r#""doc":"inv/b""#));
         assert!(lines[3].contains(r#""bind":"inv/a""#));
@@ -758,8 +787,65 @@ mod tests {
         let v2 = "{\"ply_lock\":2}\n{\"doc\":\"inv/a\",\"text\":\"t1\"}\n{\"bind\":\"inv/a\",\"anchor\":\"sym:charge\",\"symbol\":\"billing::charge\",\"sig\":\"s\",\"body\":\"b\"}\n";
         let mut expected = lock(&[("inv/a", "t1")], &[bind("inv/a", "sym:charge", "s", "b")]);
         expected.docs.values_mut().for_each(|r| r.rules = None);
-        expected.binds.values_mut().for_each(|r| r.rules = None);
+        for record in expected.binds.values_mut() {
+            record.rules = None;
+            record.src = None;
+        }
         assert_eq!(parse_lock(v2).unwrap(), LockState::Loaded(expected));
+    }
+
+    /// After an upgrade, `src` is the only evidence that code didn't change. If
+    /// the lock dropped it, every upgrade would fail `ply check --strict`.
+    #[test]
+    fn bind_records_round_trip_with_their_text_hash() {
+        let mut without = bind("inv/b", "sym:charge", "s", "b");
+        without.src = None;
+        let with = bind("inv/a", "sym:charge", "s", "b");
+        let original = lock(&[], &[with, without]);
+        let rendered = original.render().unwrap();
+        assert!(rendered.contains(r#""rules":"rust-1","src":"text of s b"}"#));
+        assert!(rendered.contains("\"rules\":\"rust-1\"}\n"), "{rendered}");
+        assert_eq!(parse_lock(&rendered).unwrap(), LockState::Loaded(original));
+    }
+
+    /// Everyone has a version 4 lock on the day that they upgrade. It must
+    /// load, and no record in it can claim to know its text.
+    #[test]
+    fn version_4_locks_load_without_a_text_hash() {
+        let v4 = "{\"ply_lock\":4}\n{\"bind\":\"inv/a\",\"anchor\":\"sym:charge\",\"symbol\":\"billing::charge\",\"sig\":\"s\",\"body\":\"b\",\"rules\":\"rust-1\"}\n";
+        let mut expected = lock(&[], &[bind("inv/a", "sym:charge", "s", "b")]);
+        expected.binds.values_mut().for_each(|r| r.src = None);
+        assert_eq!(parse_lock(v4).unwrap(), LockState::Loaded(expected));
+    }
+
+    /// `sig` and `body` have to be what `rules` makes of the text that `src`
+    /// names. So a record keeps its `src` only when the rest of it stayed the
+    /// same, and a record without one gets the text that this ack read.
+    #[test]
+    fn a_text_hash_is_kept_only_when_nothing_else_in_the_record_changed() {
+        let acked = |change: fn(&mut BindRecord)| {
+            let mut previous = bind("inv/a", "sym:charge", "s", "b");
+            previous.src = Some("reviewed text".into());
+            change(&mut previous);
+            let mut next = bind("inv/a", "sym:charge", "s", "b");
+            next.src = Some("text on disk".into());
+            let mut next = lock(&[], &[next]);
+            next.keep_text_hashes(&lock(&[], &[previous]));
+            next.binds.into_values().next().unwrap().src.unwrap()
+        };
+        assert_eq!(acked(|_| {}), "reviewed text");
+        let changes: [fn(&mut BindRecord); 7] = [
+            |r| r.doc = "inv/b".into(),
+            |r| r.anchor = "sym:refund".into(),
+            |r| r.symbol = "payments::charge".into(),
+            |r| r.sig = "s0".into(),
+            |r| r.body = "b0".into(),
+            |r| r.rules = rules("rust-0"),
+            |r| r.src = None,
+        ];
+        for (idx, change) in changes.into_iter().enumerate() {
+            assert_eq!(acked(change), "text on disk", "change {idx}");
+        }
     }
 
     /// Git rewrites line endings on checkout when `core.autocrlf` is set, so
