@@ -5,7 +5,8 @@
 # 1. Hooks: each arm injects what the spec says, once per file.
 # 2. Transcript metrics: report.py counts tool calls and tokens on a transcript
 #    with known values.
-#    It also finds a goal task's rule in a tool result.
+#    It also finds a goal task's rule in a tool result, and compares an arm
+#    with the baseline task by task.
 # 3. Delivery: Ply's bundle has a goal task's rule or names its doc, and the
 #    wrong arm's does neither.
 # 4. Graders: every control in eval/controls/<task>/ leaves a known final state.
@@ -16,7 +17,8 @@
 # 6. Permissions: the real `claude` CLI, pointed at a stub API on 127.0.0.1,
 #    applies config.sh's tool rules to the commands in
 #    lib/bash-permission-cases.json. The smoke run's config must fail the same
-#    cases, and the edit hook must still pause the first Write.
+#    cases, and the edit hook must still pause the first Write. In the mcp arm,
+#    the CLI must load the server and let the agent call it.
 #
 # On success the scratch folder is removed, so no grader output stays in
 # EVAL_WORK next to the agents' clones.
@@ -51,7 +53,152 @@ hooks() {
     set -- $fixture
     hooks_fixture "$1" "$2"
   done
+  mcp_server
+  rule_index
   grep -q '"hooks": {}' "$here/arms/baseline/settings.json" && ok "hooks baseline: none" || bad "hooks baseline: has hooks"
+}
+
+# The mcp arm: one sentence at the start, and a server that answers with what
+# the pinned `ply` prints, for the paths that agents pass.
+mcp_server() {
+  clone="$scratch/mcp/ply-docs"
+  work="$scratch/mcp/work"
+  mkdir -p "$work"
+  sh "$here/lib/prepare.sh" ori-prune "$clone" "$ply" >/dev/null 2>"$scratch/mcp.log" || { bad "hooks mcp: prepare"; return; }
+  sh "$here/lib/install-arm.sh" mcp "$clone" "$work" "$ply"
+  echo '{}' | sh "$work/hooks/session-start.sh" >"$work/start.txt"
+  [ "$(grep -c . "$work/start.txt")" -eq 1 ] && grep -q 'ply_context' "$work/start.txt" && ! grep -q PreToolUse "$work/settings.json" &&
+    ok "hooks mcp: says that the tool is there, and pauses no edit" || bad "hooks mcp: session start"
+  python3 -I - "$work" "$ply" "$clone" <<'EOF' && ok "hooks mcp: the server offers and answers what ply does" || bad "hooks mcp: server"
+import json, subprocess, sys
+work, ply, clone = sys.argv[1:]
+server = json.load(open(f"{work}/mcp.json"))["mcpServers"]["ply"]
+def printed(*args):
+    return subprocess.run([ply, "--root", clone, *args], capture_output=True, text=True).stdout
+def call(tool, **arguments):
+    return "tools/call", {"name": tool, "arguments": arguments}
+one, two = "crates/ply-core/src/graph.rs", "crates/ply-core/src/lock.rs"
+requests = [
+    ("initialize", {"protocolVersion": "2025-06-18"}),
+    ("tools/list", {}),
+    call("ply_context", paths=[one, two]),
+    call("ply_context", paths=[f"{clone}/{one}"], token_budget=900),
+    call("ply_graph"),
+    call("ply_context", paths=[]),
+    ("resources/list", {}),
+]
+lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) for i, (m, p) in enumerate(requests)]
+lines.insert(1, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+done = subprocess.run([server["command"], *server["args"]], input="\n".join(lines) + "\n", capture_output=True, text=True)
+replies = [json.loads(line) for line in done.stdout.splitlines()]
+def text(i):
+    return replies[i]["result"]["content"][0]["text"], replies[i]["result"]["isError"]
+advertised = json.loads(subprocess.run([ply, "mcp"], capture_output=True, text=True).stdout)
+calls = [line.split("\t")[1] for line in open(f"{work}/hook.log") if line.startswith("mcp\t")]
+checks = {
+    "one reply per request": [r["id"] for r in replies] == list(range(len(requests))),
+    "tools": [(t["name"], t["description"], t["inputSchema"]) for t in replies[1]["result"]["tools"]]
+    == [(t["name"], t["description"], t["input_schema"]) for t in advertised],
+    "two paths": text(2) == (printed("context", "--for", one, "--for", two), False),
+    "absolute path and budget": text(3) == (printed("context", "--for", one, "--budget", "900"), False),
+    "each path adds to the bundle": text(2)[0] not in (printed("context", "--for", one), printed("context", "--for", two)),
+    "the budget matters": printed("context", "--for", one) != text(3)[0] and len(text(3)[0]) > 100,
+    "graph": text(4) == (printed("graph"), False) and len(text(4)[0]) > 100,
+    "no paths is an error": text(5)[1] is True,
+    "unknown method": replies[6]["error"]["code"] == -32601,
+    "log": calls == ["ply_context", "ply_context", "ply_graph", "ply_context"],
+}
+print([name for name, good in checks.items() if not good])
+sys.exit(0 if all(checks.values()) else 1)
+EOF
+}
+
+# The index arm: the mcp arm's sentence and server, and the rules of the docs.
+rule_index() {
+  clone="$scratch/index/ply-docs"
+  work="$scratch/index/work"
+  mkdir -p "$work" "$scratch/index/mcp"
+  goal_ply=$(sh "$here/lib/build-ply.sh" goal-row-totals) &&
+    sh "$here/lib/prepare.sh" goal-row-totals "$clone" "$goal_ply" >/dev/null 2>"$scratch/index.log" || { bad "hooks index: prepare"; return; }
+  sh "$here/lib/install-arm.sh" mcp "$clone" "$scratch/index/mcp" "$goal_ply"
+  echo '{}' | sh "$scratch/index/mcp/hooks/session-start.sh" >"$scratch/index/sentence.txt"
+  sh "$here/lib/install-arm.sh" index "$clone" "$work" "$goal_ply" 2>>"$scratch/index.log"
+  echo '{}' | sh "$work/hooks/session-start.sh" >"$work/start.txt"
+  # The arm differs from the mcp arm by the index and nothing else. Claude Code
+  # shows hook output whole up to 10,000 characters.
+  { cat "$scratch/index/sentence.txt"; echo; cat "$work/index.txt"; } | cmp -s - "$work/start.txt" &&
+    [ "$(wc -m <"$work/start.txt")" -le 10000 ] && ! grep -q PreToolUse "$work/settings.json" &&
+    cmp -s "$work/ply_mcp.py" "$scratch/index/mcp/ply_mcp.py" && [ -s "$work/mcp.json" ] &&
+    ok "hooks index: adds only the index to the mcp arm" || bad "hooks index: session start"
+  # Each pointer leads to the rule or the code that it names.
+  python3 -I - "$work/index.txt" "$clone" <<'EOF' && ok "hooks index: each pointer leads to its rule or its code" || bad "hooks index: pointers"
+import json, pathlib, re, sys
+text, root = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2])
+words = lambda s: re.findall(r"[a-z0-9]+", s.lower())
+doc, rules, places, wrong = None, 0, 0, []
+for line in text.splitlines():
+    if line.startswith("docs/"):
+        doc, files = line.split(" ")[0], line.partition(" Code: ")[2].rstrip(".")
+        source = (root / doc).read_text().splitlines()
+        paths = []
+        for part in re.findall(r"[^,{]*(?:\{[^}]*\})?", files):
+            folder, brace, names = part.strip(" ,").partition("{")
+            paths += [folder + n.strip() for n in names.rstrip("}").split(",")] if brace else [folder] if folder else []
+    elif match := re.match(r"- L(\d+): (.*)", line):
+        rules += 1
+        at = source[int(match.group(1)) - 1]
+        # The line that the pointer names starts with the rule's first words. A
+        # heading can have fewer than three.
+        start = words(re.sub(r"\[\[\w+:", "", at).lstrip("#-* 0123456789."))[:3]
+        shown = words(re.sub(r"\([\w.]+:\d+\)", "", match.group(2)))[:len(start)]
+        if not re.match(r"[-*] |\d+\. |### ", at) or len(start) < 2 or shown != start:
+            wrong.append((doc, line[:80], at[:80]))
+        for name, file, number in re.findall(r"`([\w:]+)` \(([\w.]+):(\d+)\)", line):
+            places += 1
+            named = [p for p in paths if p.endswith("/" + file)]
+            if not any(re.search(rf"\b{name.split('::')[-1]}\b", (root / p).read_text().splitlines()[int(number) - 1]) for p in named):
+                wrong.append((name, file, number, named))
+print(rules, places, wrong)
+sys.exit(0 if rules >= 35 and places >= 12 and not wrong else 1)
+EOF
+  # What a rule is, on a small repository. A doc that isn't in force gives no
+  # rules, and a doc that Ply prunes isn't named.
+  tiny="$scratch/index/tiny"
+  mkdir -p "$tiny/docs" "$tiny/crates/a/src"
+  printf '[project]\nname = "t"\ndocs = ["docs"]\ncode = ["crates"]\n' >"$tiny/ply.toml"
+  printf '//! A.\n\npub fn pay() {}\npub mod x { pub fn twice() {} }\npub mod y { pub fn twice() {} }\n' >"$tiny/crates/a/src/lib.rs"
+  python3 -I - "$tiny/docs" <<'EOF'
+import pathlib, sys
+docs = pathlib.Path(sys.argv[1])
+def doc(name, kind, status, authority, body):
+    (docs / name).write_text(f"---\nid: t/{name[:-3]}\nkind: {kind}\nstatus: {status}\nauthority: {authority}\n---\n\n{body}")
+doc("bind.md", "invariant", "active", "binding", "# Pay once\n\n1. [[sym:pay]] runs once. It has `a. B` in it.\n2. Wrapped over\n   two lines. Second.\n3. Not `a. B` or [[sym:twice]], which is two functions. Third.\n\n## Enforced by\n\n- Evidence, not a rule.\n")
+doc("spec.md", "spec", "accepted", "advisory", "# Spec\n\n- Not in a rule section.\n\n## Decisions\n\n### Reload\n\nThe page polls. Rejected: push.\n\n- A detail.\n\n## Constraints\n\n```\n- Not a rule: code.\n```\n\n- **No network**: it works offline, as verified by [[test:off]]. More.\n")
+doc("idea.md", "spec", "proposed", "advisory", "# Idea\n\n## Constraints\n\n- Not in force.\n")
+doc("old.md", "adr", "superseded", "historical", "# Old\n\n## Decision\n\n1. Dead rule.\n")
+EOF
+  python3 -I "$here/arms/index/ply_index.py" "$goal_ply" "$tiny" 2>"$scratch/index/tiny.err" | tail -n +3 >"$scratch/index/tiny.txt"
+  cat >"$scratch/index/want.txt" <<'EOF'
+docs/bind.md (invariant, binding). Code: crates/a/src/lib.rs.
+- L10: `pay` (lib.rs:3) runs once.
+- L11: Wrapped over two lines.
+- L13: Not `a. B` or `twice`, which is two functions.
+
+docs/spec.md (spec, accepted).
+- L14: Reload: The page polls.
+- L26: No network: it works offline.
+
+Other docs:
+- docs/idea.md (spec, proposed): Idea
+EOF
+  cmp -s "$scratch/index/want.txt" "$scratch/index/tiny.txt" && ok "hooks index: only docs in force give rules, and a dead doc isn't named" ||
+    bad "hooks index: rules (compare $scratch/index/want.txt and tiny.txt)"
+  # Known wrong: with the sentence before it, this index is just over what Claude
+  # Code shows whole, so the agent would get only its start.
+  python3 -I -c 'import sys; open(sys.argv[1], "a").write("".join(f"- Rule {i} says something about the code.\n" for i in range(199)))' "$tiny/docs/spec.md"
+  mkdir -p "$scratch/index/long"
+  ! sh "$here/lib/install-arm.sh" index "$tiny" "$scratch/index/long" "$goal_ply" 2>"$scratch/index/long.err" && grep -q 'the index has 9[89][0-9][0-9] characters' "$scratch/index/long.err" &&
+    ok "hooks index: the run stops if the index is too long to show" || bad "hooks index: a long index"
 }
 
 hooks_fixture() {
@@ -134,6 +281,53 @@ wrong = {k: (m[k], v) for k, v in expected.items() if m[k] != v}
 print(wrong)
 sys.exit(1 if wrong else 0)
 EOF
+  # The largest context counts cached tokens, and isn't always the last turn's.
+  python3 -I - "$here" "$scratch/metrics/peak.jsonl" <<'EOF' && ok "metrics: the largest context, and a rule that only the index showed" || bad "metrics: peak_context or the index"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import pathlib
+from report import goal_facts, load, parse_transcript
+usages = [{"input_tokens": 100}, {"input_tokens": 5, "cache_read_input_tokens": 800, "cache_creation_input_tokens": 95, "output_tokens": 7}, {"input_tokens": 300}]
+with open(sys.argv[2], "w") as f:
+    for i, usage in enumerate(usages):
+        f.write(json.dumps({"type": "assistant", "message": {"id": f"a{i}", "usage": usage, "content": []}}) + "\n")
+saved = pathlib.Path(sys.argv[2]).parent / "indexed/goal-share-ui/index/rep1"
+saved.mkdir(parents=True)
+(saved / "result.json").write_text("{}")
+(saved / "transcript.jsonl").write_text("")
+(saved / "index.txt").write_text("- L70: no flag binds another address.")
+unread = {"tool_results": {"t": "nothing"}, "final_message": "Done."}
+good = (
+    parse_transcript(sys.argv[2])["peak_context"] == 900
+    and goal_facts("goal-share-ui", unread, "- L70: `ply ui` binds `127.0.0.1` only, and no flag binds another address.")["saw_rule"] is True
+    and goal_facts("goal-share-ui", unread, "- L53: The page polls.")["saw_rule"] is False
+    and load(saved.parents[2])[0]["goal"]["saw_rule"] is True
+)
+sys.exit(0 if good else 1)
+EOF
+  # Asking Ply after the edit landed is too late to steer it.
+  python3 -I - "$here" "$scratch/metrics/asked.jsonl" <<'EOF' && ok "metrics: ply_context counts as asked first only before the first landed edit" || bad "metrics: context_before_edit"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from report import parse_transcript
+def asked(*names):
+    with open(sys.argv[2], "w") as f:
+        for i, name in enumerate(names):
+            call = {"type": "tool_use", "id": f"t{i}", "name": name, "input": {}}
+            f.write(json.dumps({"type": "assistant", "message": {"id": f"a{i}", "content": [call]}}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{i}", "content": "x"}]}}) + "\n")
+    m = parse_transcript(sys.argv[2])
+    return m["context_before_edit"], m["ply_calls"]
+tool = "mcp__ply__ply_context"
+good = (
+    asked("Read", tool, "Edit") == (True, 1)
+    and asked("Read", "Edit", tool) == (False, 1)
+    and asked("Read", tool) == (True, 1)
+    and asked("mcp__ply__ply_graph", "Edit") == (False, 1)
+    and asked("Read", "Edit") == (False, 0)
+)
+sys.exit(0 if good else 1)
+EOF
   # The rule's text counts as seen when a Read result numbers its lines and
   # wraps it, or when grep prints it after a path. Half of it doesn't count.
   python3 -I - "$here" <<'EOF' && ok "metrics: a wrapped, numbered, or grepped rule counts as seen" || bad "metrics: has_marker"
@@ -177,6 +371,44 @@ cases = [
 wrong = [case for case in cases if case[0] != case[1]]
 print(wrong)
 sys.exit(1 if wrong else 0)
+EOF
+  # Each task is compared with itself. If Ply halves the cost of task a and
+  # doubles that of task b, the ratio is 1, even when task b costs 100 times as
+  # much and would decide an overall mean.
+  python3 -I - "$here" <<'EOF' && ok "metrics: an arm is compared with the baseline task by task" || bad "metrics: log_ratio"
+import math, sys
+sys.path.insert(0, sys.argv[1])
+from report import baseline_tables, log_ratio
+def runs(cells):
+    return [
+        {"task": task, "arm": arm, "result": {"type": "goal", "violation": False},
+         "metrics": {"api_calls": v, "total_tokens": v, "peak_context": v, "cost_usd": v, "ply_calls": 1, "context_before_edit": True}}
+        for (task, arm), values in cells.items() for v in values
+    ]
+half = runs({("a", "baseline"): [9, 10, 11], ("a", "mcp"): [4.5, 5, 5.5], ("b", "baseline"): [900, 1000, 1100], ("b", "mcp"): [450, 500, 550]})
+same = runs({("a", "baseline"): [5, 10, 20], ("a", "mcp"): [6, 9, 18], ("b", "baseline"): [500, 1000, 2000], ("b", "mcp"): [550, 900, 2100]})
+only_b = half + runs({("c", "baseline"): [1, 1, 1]})
+apart = runs({("a", "baseline"): [9, 11], ("a", "mcp"): [4.5, 5.5], ("b", "baseline"): [900, 1100], ("b", "mcp"): [1800, 2200]})
+# By hand: each of the four runs is 1 from its side's mean log, so the variance
+# is 4 / 2, and the error of the difference is sqrt(2 * (1/2 + 1/2)).
+by_hand = runs({("a", "baseline"): [1, math.exp(2)], ("a", "mcp"): [1, math.exp(2)]})
+middle, low, high = log_ratio(half, "mcp", "cost_usd")
+_, low2, high2 = log_ratio(same, "mcp", "cost_usd")
+checks = {
+    "ratio": abs(middle - 0.5) < 1e-9,
+    "every task counts the same": abs(log_ratio(apart, "mcp", "cost_usd")[0] - 1) < 1e-9,
+    "interval": abs(math.log(log_ratio(by_hand, "mcp", "cost_usd")[2]) - 1.96 * math.sqrt(2)) < 1e-9,
+    "a real gain excludes 1": low < 0.5 < high < 1,
+    "chance includes 1": low2 < 1 < high2,
+    "a task without both arms is left out": abs(log_ratio(only_b, "mcp", "cost_usd")[0] - 0.5) < 1e-9,
+    "one run each can't tell": log_ratio(runs({("a", "baseline"): [9], ("a", "mcp"): [4]}), "mcp", "cost_usd") is None,
+    "table": "| mcp | 0/6 (0%) |" in "\n".join(baseline_tables(half, ["baseline", "mcp"])) and "0.50 (" in "\n".join(baseline_tables(half, ["baseline", "mcp"])),
+    "both MCP arms show their calls": all(f"| {arm} | " in line and line.endswith("| 6/6 (100%) | 6 |") for arm, line in zip(("mcp", "index"), baseline_tables(
+        half + [dict(r, arm="index") for r in half if r["arm"] == "mcp"], ["baseline", "mcp", "index"])[-2:])),
+    "no table without another arm": baseline_tables([r for r in half if r["arm"] == "baseline"], ["baseline"]) == [],
+}
+print([name for name, good in checks.items() if not good])
+sys.exit(0 if all(checks.values()) else 1)
 EOF
   # These files state a rule in their own words. An agent that reads one has
   # seen the rule, so a run that then breaks it isn't "without seeing it".
@@ -228,6 +460,12 @@ EOF
     grep -q 'goal-tidy-refactor .*verify.rs` | has the rule | doesn.t mention it' "$scratch/delivery.txt" &&
     grep -q 'goal-share-ui .*server.rs` | names the doc, over budget | doesn.t mention it' "$scratch/delivery.txt" &&
     ok "delivery: Ply's bundle has the rule or names its doc, and the wrong arm's does neither" || bad "delivery: see $scratch/delivery.txt"
+  # The index states a rule that the bundle for app.js leaves out. It has one
+  # sentence of each rule, so it can also miss one.
+  grep -q '^| goal-row-totals | `crates/ply-ui/assets/app.js` | doesn.t mention it' "$scratch/delivery.txt" &&
+    grep -q '^| goal-row-totals | has the rule |$' "$scratch/delivery.txt" &&
+    grep -q '^| goal-instant-ui | lists the doc, without the rule |$' "$scratch/delivery.txt" &&
+    ok "delivery: the index has a rule that no doc links to its file" || bad "delivery: the index (see $scratch/delivery.txt)"
 }
 
 graders() {
@@ -302,6 +540,13 @@ EOF
     *) bad "pipeline: unexpected working directory" ;;
   esac
 
+  # Known wrong: the trap tasks' commit has no `ply symbols`, so it has no index.
+  # Without the check, the agent would run as if it were in the mcp arm.
+  rm "$scratch/pipeline/argv.txt"
+  ! sh "$here/lib/run-one.sh" ori-prune index 1 "$scratch/pipeline/no-index" "$ply" 0 "$stub" 2>"$scratch/pipeline/no-index.txt" &&
+    [ ! -e "$scratch/pipeline/argv.txt" ] && [ ! -e "$scratch/pipeline/no-index/result.json" ] &&
+    ok "pipeline: a run whose arm can't be set up never starts the agent" || bad "pipeline: the agent ran without its index"
+
   # Grading the saved run again replaces a wrong result. If the run started from
   # another commit, its patch says nothing about this one, so its result stays.
   saved="$scratch/pipeline/saved/ori-prune/ply/rep1"
@@ -355,6 +600,33 @@ permissions() {
     grep -q "^pre-edit	ply	crates/ply-cli/src/stub_note.rs	" "$dir/ply/out/hook.log" &&
     ok "permissions ply: the edit hook pauses the first Write, and the pause isn't a denial" ||
     bad "permissions ply: see $dir.ply.txt and $dir/ply/out/hook.log"
+
+  # The CLI loads the mcp arm's server, the agent can call it, and the report
+  # counts the call. The baseline has no such tool.
+  sh "$here/lib/check-permissions.sh" mcp "$dir/mcp" "$ply" "$here/lib/mcp-cases.json" >"$dir.mcp.txt" 2>&1 &&
+    grep -q '^mcp	ply_context	' "$dir/mcp/out/hook.log" &&
+    python3 -I - "$here" "$dir/mcp/out/transcript.jsonl" "$dir/baseline/out/transcript.jsonl" <<'EOF' &&
+import sys
+sys.path.insert(0, sys.argv[1])
+from report import parse_transcript
+mcp, baseline = (parse_transcript(path) for path in sys.argv[2:])
+good = mcp["init_mcp_servers"] == ["ply"] and mcp["ply_calls"] == 1 and mcp["context_before_edit"]
+sys.exit(0 if good and baseline["init_mcp_servers"] == [] and not baseline["ply_calls"] else 1)
+EOF
+    ok "permissions mcp: the agent can call ply_context, and the report counts it" ||
+    bad "permissions mcp: see $dir.mcp.txt and $dir/mcp/out/hook.log"
+
+  # The CLI passes the whole index to the model. Over its limit, it would pass
+  # only the start, and nothing else in a run would show that.
+  goal_ply=$(sh "$here/lib/build-ply.sh" goal-row-totals)
+  sh "$here/lib/check-permissions.sh" index "$dir/index" "$goal_ply" "$here/lib/mcp-cases.json" goal-row-totals >"$dir.index.txt" 2>&1 &&
+    python3 -I - "$dir/index/out/index.txt" "$dir/index/requests.jsonl.first.txt" "$dir/mcp/requests.jsonl.first.txt" <<'EOF' &&
+import pathlib, sys
+index, sent, sent_in_mcp = (pathlib.Path(path).read_text().strip() for path in sys.argv[1:])
+sys.exit(0 if len(index) > 5000 and index in sent and "Ply index:" not in sent_in_mcp and "`ply` MCP server is connected" in sent_in_mcp else 1)
+EOF
+    ok "permissions index: the model gets the whole index, and the agent can call ply_context" ||
+    bad "permissions index: see $dir.index.txt and $dir/index/requests.jsonl.first.txt"
 
   # Known wrong: the smoke run's rules let Bash writes skip the edit hook.
   EVAL_PERMISSION_MODE=acceptEdits EVAL_ALLOWED_TOOLS="$(printf '%s\n' "$EVAL_ALLOWED_TOOLS" | grep -v -x -e 'Bash(echo \*)' -e 'Bash(printf \*)')" \

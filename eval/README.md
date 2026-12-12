@@ -3,7 +3,7 @@
 This folder runs the agent context eval that `docs/specs/eval-agent-context.md` designs. The eval measures whether a coding agent breaks fewer documented rules when Ply hands it context. It has two sets of tasks:
 
 - **Pilot tasks**: 13 tasks that tested the harness. Stage 1 ran on 2026-12-09. The other stages aren't run, because the prompts give the rules away. For more information, see "Pilot" in the spec.
-- **Goal tasks**: 11 tasks whose prompts state a goal and don't hint at the rule that the obvious solution breaks. None has run.
+- **Goal tasks**: 11 tasks whose prompts state a goal and don't hint at the rule that the obvious solution breaks. The screening, label `goal-screen-1`, runs them without Ply.
 
 The harness is a workspace tool. It isn't part of the `ply` binary, and CI doesn't run it, because each run calls a paid model.
 
@@ -17,12 +17,12 @@ eval/selftest.sh
 
 The self-test takes 10 to 20 minutes, because each grader control compiles the workspace. To check one part, pass `--only` with a section's name, such as `--only graders --task goal-share-ui`. It checks six things:
 
-- **Hooks**: each arm injects what the spec says, once per file, in both exit-code fixtures.
-- **Metrics**: `report.py` counts tool calls, tokens, permission denials, and hook pauses correctly on a transcript with known values. It finds a goal task's rule in a tool result.
+- **Hooks**: each arm injects what the spec says, once per file, in both exit-code fixtures. The `mcp` arm's server answers with what `ply` prints. In the `index` arm, each pointer leads to its rule or its code, and an index that's too long to show stops the run.
+- **Metrics**: `report.py` counts tool calls, tokens, permission denials, and hook pauses correctly on a transcript with known values. It finds a goal task's rule in a tool result, and compares an arm with the baseline task by task.
 - **Delivery**: Ply's bundle has a goal task's rule or names its doc, and the wrong arm's bundle does neither.
 - **Graders**: every control under `controls/` leaves a known final state. A `pass-*` control must pass and a `fail-*` control must fail, so every grader is shown to fail on a known-wrong result.
 - **Pipeline**: `lib/run-one.sh` runs end to end with a stub in place of `claude`.
-- **Permissions**: the real `claude` CLI applies the tool rules in `config.sh` to each case in `lib/bash-permission-cases.json`. The cases include the nine Bash commands that the smoke run's rules denied. The smoke run's rules must fail the same cases, and the edit hook must still pause the first `Write`.
+- **Permissions**: the real `claude` CLI applies the tool rules in `config.sh` to each case in `lib/bash-permission-cases.json`. The cases include the nine Bash commands that the smoke run's rules denied. The smoke run's rules must fail the same cases, and the edit hook must still pause the first `Write`. In the `mcp` arm, the agent must be able to call `ply_context`.
 
 The permissions section needs `claude` on `PATH` and makes no model call. `lib/stub_api.py` stands in for the Messages API on 127.0.0.1 and scripts each tool call. The session gets a placeholder API key, an empty config folder, and an empty `HOME`, so it holds no credential that the real API accepts and can't write to your home folder.
 
@@ -53,6 +53,16 @@ The spec proposes two steps, and the owner approves the cost of each one before 
 4. Apply the rule in "Screening" in the spec: keep each task whose rule the baseline broke in at least 2 of 3 runs, and stop if fewer than 4 tasks stay.
 
 The comparison of the arms comes after section-level context ships. For its conditions and its number of runs, see "Decision rule" in the spec. `report.py` doesn't apply that rule. To see how often the rule gives the wrong answer, run `python3 -I eval/rule_power.py`. It calls no model.
+
+To run the MCP side of the comparison in "MCP arm" in the spec, use the same label, so that the report has both sides:
+
+```bash
+EVAL_RESULTS="$HOME/ply-eval-results" eval/run.sh --goal --arm mcp --label goal-screen-1
+```
+
+For the side in "Index arm", use `--arm index`. To see what that arm shows, and which tasks' rules it has, run `python3 -I eval/delivery.py`. It calls no model.
+
+Before any paid run, set `EVAL_WORK` to a new folder, and run `scripts/check.sh` in an unmodified clone of one goal task. The default folder is in `TMPDIR`, where macOS deletes files that nothing has read for 3 days. That broke the build cache of one run on 2026-12-11, and the grader didn't notice.
 
 Each run leaves about 60 MB of build output in `EVAL_WORK`, so 224 runs need about 14 GB. Delete that folder when the runs are done.
 
@@ -120,16 +130,18 @@ Path-scoped rules such as `Edit(./**)` don't work for this. Such a rule also app
 
 ## Arms
 
-All four arms get the same `AGENTS.md`, model, tools, prompt, and commit. They differ only in their hooks:
+All arms get the same `AGENTS.md`, model, prompt, and commit. They differ only in their hooks, and the `mcp` and `index` arms also have Ply's MCP tools:
 
 | Arm | Session start | First edit of each file |
 |---|---|---|
 | `baseline` | Nothing | Nothing |
+| `mcp` | A fixed sentence that says the `ply` MCP server is connected | Nothing |
+| `index` | The same sentence, and an index of the repository's rules from `arms/index/ply_index.py`. Goal tasks only. | Nothing |
 | `ply` | `ply graph` | Paused once, with `ply context --for <file>` |
 | `nudge` | A fixed sentence that says decisions live in `docs/` | Paused once, with a fixed sentence that says to read the docs that apply |
 | `wrong` | `ply graph` of a shadow copy | Paused once, with `ply context` from a shadow copy that has no binding docs, has none of a goal task's rule docs, and presents each superseded doc as active in place of its successor |
 
-The hooks run the `ply` binary built at the pinned commit, never the agent's modified copy.
+The hooks and the MCP server run the `ply` binary built at the pinned commit, never the agent's modified copy. `ply mcp` isn't a server yet, so `arms/mcp/ply_mcp.py` stands in for it.
 
 ## Tasks and graders
 

@@ -1,0 +1,6 @@
+[
+  {"expect": "allow", "why": "Claude Code loads an MCP tool's schema on request", "tool": "ToolSearch", "input": {"query": "select:mcp__ply__ply_context"}},
+  {"expect": "allow", "why": "the arm's extra rule covers the server", "tool": "mcp__ply__ply_context", "input": {"paths": ["@CWD@/crates/ply-core/src/graph.rs"]}},
+  {"expect": "allow", "why": "no edit hook pauses the first edit in this arm", "tool": "Write", "input": {"file_path": "@CWD@/crates/ply-core/src/note.rs", "content": "// note\n"}},
+  {"expect": "deny", "why": "the Bash rules are the same as in every arm", "command": "echo '// note' >> crates/ply-cli/src/main.rs"}
+]
