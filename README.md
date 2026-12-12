@@ -31,7 +31,7 @@ Ply doesn't judge whether a doc is still true. It reports that the code a doc ci
 
 ## Install
 
-Ply builds with Rust 1.100 or later. No release binary is published, so install from source:
+Ply builds with Rust 1.90 or later, and CI builds it with that version on every pull request. No release binary is published, so install from source:
 
 ```bash
 cargo install --locked --git https://github.com/drewjst/ply-docs ply-docs

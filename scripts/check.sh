@@ -6,16 +6,30 @@ cd "$(dirname "$0")/.."
 
 step() { printf '\n==> %s\n' "$*"; }
 
-step "toolchain pin matches rust-version"
+# `rust-version` is the oldest toolchain that builds the workspace, and the
+# `msrv` job in CI builds with it. The pin is the toolchain for everything
+# else. A `rust-version` above the pin can't be built by the pin at all.
+step "rust-version is not newer than the toolchain pin"
 channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
 msrv=$(sed -n 's/^rust-version *= *"\(.*\)"$/\1/p' Cargo.toml)
-case "$channel" in
-  "$msrv" | "$msrv".*) echo "ok: channel $channel, rust-version $msrv" ;;
-  *)
-    echo "rust-toolchain.toml channel '$channel' does not match rust-version '$msrv' in Cargo.toml" >&2
+case "$channel.$msrv" in
+  *[!0-9.]* | .* | *..* | *.)
+    echo "cannot read a version from rust-toolchain.toml ('$channel') or from rust-version in Cargo.toml ('$msrv')" >&2
     exit 1
     ;;
 esac
+channel_major=${channel%%.*}
+channel_rest=${channel#*.}
+channel_minor=${channel_rest%%.*}
+msrv_major=${msrv%%.*}
+msrv_rest=${msrv#*.}
+msrv_minor=${msrv_rest%%.*}
+if [ "$msrv_major" -gt "$channel_major" ] ||
+  { [ "$msrv_major" -eq "$channel_major" ] && [ "$msrv_minor" -gt "$channel_minor" ]; }; then
+  echo "rust-version '$msrv' in Cargo.toml is newer than the rust-toolchain.toml channel '$channel'" >&2
+  exit 1
+fi
+echo "ok: channel $channel, rust-version $msrv"
 
 step "rustfmt"
 cargo fmt --all -- --check

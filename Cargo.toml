@@ -15,9 +15,14 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/drewjst/ply-docs"
-# Equals the pinned toolchain in rust-toolchain.toml. It is a pin, not a measured
-# minimum; scripts/check.sh fails if the two drift apart.
-rust-version = "1.100"
+# The oldest toolchain that builds the workspace. The `msrv` job in
+# .github/workflows/ci.yml reads this value and builds with that toolchain, so
+# the number is tested on every pull request. The floor is the highest
+# `rust-version` among the locked dependencies (tree-sitter-language 0.1.9
+# declares 1.90). Development uses the newer pin in rust-toolchain.toml, and
+# clippy's `incompatible_msrv` lint, which scripts/check.sh runs, rejects a
+# standard library item that is newer than this value.
+rust-version = "1.90"
 
 # Every crate opts in with `[lints] workspace = true`. Do not add `#[allow(...)]`
 # to get past a lint: `allow_attributes` denies it. Fix the code, or use

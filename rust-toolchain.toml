@@ -1,5 +1,6 @@
-# CI reads `channel` from this file. Keep `rust-version` in Cargo.toml in step;
-# scripts/check.sh fails if they differ.
+# The toolchain for development, CI, and release builds. CI reads `channel`
+# from this file. `rust-version` in Cargo.toml is the oldest toolchain that
+# builds the workspace, and scripts/check.sh fails if it is newer than this pin.
 [toolchain]
 channel = "1.100.0"
 components = ["rustfmt", "clippy"]

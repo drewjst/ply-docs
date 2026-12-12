@@ -360,7 +360,7 @@
 {"bind":"spec/v0.4.x-generated-views","anchor":"test:render_writes_nothing_when_a_query_fails","symbol":"ply_docs::tests::render::render::render_writes_nothing_when_a_query_fails","sig":"a031c0fc1ab7ce0d","body":"f4fb14cfbf2bfbbf"}
 {"bind":"spec/v0.4.x-generated-views","anchor":"test:schema_view_lists_members_in_name_order","symbol":"ply_core::render::tests::schema_view_lists_members_in_name_order","sig":"0c1e4a736a153e39","body":"dbde389089daab94"}
 {"bind":"spec/v0.4.x-generated-views","anchor":"test:unpaired_marker_is_an_error","symbol":"ply_core::render::tests::unpaired_marker_is_an_error","sig":"faebf073af16cc59","body":"b59e1f16c6fd5212"}
-{"bind":"adr/004-apache-2-license","anchor":"file:Cargo.toml","content":"989b5fe0d26d0022"}
+{"bind":"adr/004-apache-2-license","anchor":"file:Cargo.toml","content":"84360ed31f10b132"}
 {"bind":"adr/004-apache-2-license","anchor":"file:LICENSE","content":"beae738a7b4d1e82"}
 {"bind":"adr/004-apache-2-license","anchor":"file:LICENSING.md","content":"549a752c28776bdc"}
 {"bind":"adr/004-apache-2-license","anchor":"file:NOTICE","content":"1cf76378d9e311a2"}
