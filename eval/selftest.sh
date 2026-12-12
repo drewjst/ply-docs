@@ -185,6 +185,19 @@ EOF
 
 # The wrong arm must lose the rule, and the ply arm must be able to deliver one.
 delivery() {
+  # An omitted doc that states the rule counts, even if rule.json doesn't list it.
+  mkdir -p "$scratch/describe"
+  echo 'No flag binds another address.' >"$scratch/describe/unlisted.md"
+  echo 'Nothing about it.' >"$scratch/describe/other.md"
+  python3 -I - "$here" "$scratch/describe" <<'EOF' && ok "delivery: an omitted doc counts if it states the rule" || bad "delivery: describe"
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from delivery import HOLDS, NAMES, NOTHING, describe
+root, rule = pathlib.Path(sys.argv[2]), {"docs": ["listed.md"], "markers": ["flag binds another address"]}
+cells = [describe(root, text, omitted, rule) for text, omitted in (
+    ("x", {"unlisted.md", "other.md"}), ("x", {"other.md"}), ("x", set()), ("no flag binds another address", {"unlisted.md"}))]
+sys.exit(0 if cells == [NAMES, NOTHING, NOTHING, HOLDS] else 1)
+EOF
   python3 -I "$here/delivery.py" >"$scratch/delivery.txt" 2>&1 &&
     [ "$(grep -c '^| goal-.* | doesn.t mention it |$' "$scratch/delivery.txt")" -ge 25 ] &&
     grep -q 'goal-row-totals .*snapshot.rs` | has the rule | ' "$scratch/delivery.txt" &&
@@ -293,6 +306,16 @@ EOF
     ! git -C "$goal" grep -n -i -F -f "$scratch/pipeline/task-names.txt" >"$scratch/pipeline/left.txt" &&
     ! git -C "$goal" grep -n -i -E "graders?\b|\beval\b|whether Ply's context helps" -- '*.md' '*.html' '*.toml' '*.sh' '*.yml' >>"$scratch/pipeline/left.txt" &&
     ok "pipeline: a goal clone doesn't mention the eval" || bad "pipeline: a goal clone mentions the eval (see $scratch/pipeline/left.txt)"
+
+  # Known wrong: a later pin can mention the eval in a way that no rewording covers.
+  missed=""
+  for mention in $(cat "$scratch/pipeline/task-names.txt") graders; do
+    rm -rf "$scratch/pipeline/mention"
+    mkdir -p "$scratch/pipeline/mention"
+    echo "The fields that $mention read keep their names." >"$scratch/pipeline/mention/README.md"
+    ! python3 -I "$here/lib/strip_eval.py" "$scratch/pipeline/mention" 2>/dev/null || missed="$missed $mention"
+  done
+  [ -z "$missed" ] && ok "pipeline: strip_eval fails when a task or grader name is left" || bad "pipeline: strip_eval leaves$missed"
 }
 
 permissions() {

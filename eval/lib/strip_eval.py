@@ -29,8 +29,9 @@ REWORDED = [
     (r"\bPilot\b", "Study"),
     (r"\bpilot\b", "study"),
 ]
+TASKS = sorted(path.name for path in (pathlib.Path(__file__).resolve().parent.parent / "tasks").iterdir())
 # A harness that measured something else is fine, so "harness" alone isn't here.
-LEFT = re.compile(r"\beval\b|eval-agent|\bpilot|\bgraders?\b|\b(trap|sup|neu|ori|goal)-[a-z]+-[a-z]|helps? coding agents|study's harness", re.I)
+LEFT = re.compile(r"\beval\b|eval-agent|\bpilot|\bgraders?\b|helps? coding agents|study's harness|" + "|".join(TASKS), re.I)
 
 
 def main(clone):
