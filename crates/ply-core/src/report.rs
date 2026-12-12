@@ -1055,7 +1055,7 @@ fn unack_next_step(item: &UnacknowledgedItem) -> String {
                 .to_string()
         }
         "W_INVALID_SUPERSESSION" => {
-            "Remove `supersedes` from the inactive, ephemeral, or self-referencing doc (cannot be cleared with `ply ack`)"
+            "Remove `supersedes` from the doc that can't retire the other one (cannot be cleared with `ply ack`)"
                 .to_string()
         }
         "W_UNLOCKED_DOC" | "W_UNLOCKED_ANCHOR" => format!("Run {ack_cmd} to start tracking drift"),

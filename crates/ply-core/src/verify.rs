@@ -283,8 +283,25 @@ pub fn verify(
                                 .to_string(),
                         ),
                     );
-                } else if !doc.can_supersede() && !inactive_docs.contains(target.id.as_str()) {
-                    if doc.is_inactive()
+                } else if !inactive_docs.contains(target.id.as_str()) {
+                    if doc.can_supersede() {
+                        // Only a cycle keeps the target of a doc with standing
+                        // active.
+                        emit(
+                            &mut report,
+                            Some(Severity::Warning),
+                            "W_INVALID_SUPERSESSION",
+                            1,
+                            Some(sup.clone()),
+                            format!(
+                                "`{}` and `{sup}` supersede each other, directly or through other docs, so neither retires the other",
+                                doc.id
+                            ),
+                            Some(
+                                "remove `supersedes` from the older doc".to_string(),
+                            ),
+                        );
+                    } else if doc.is_inactive()
                         || doc.kind == DocKind::Scratch
                         || doc.authority == Authority::Ephemeral
                     {
@@ -2701,6 +2718,21 @@ mod tests {
             );
             assert!(report.passes(true), "{status}: {:?}", report.diagnostics);
         }
+
+        // Docs that supersede each other both stay checked, and each is
+        // reported, so a cycle can't take a broken anchor out of the check.
+        let a = "---\nid: inv/a\nkind: invariant\nsupersedes: [inv/b]\n---\n# A\n\n[[sym:MissingSymbol]]\n";
+        let b = "---\nid: inv/b\nkind: invariant\nsupersedes: [inv/a]\n---\n# B\n";
+        let docs: &[(&str, &str)] = &[("docs/a.md", a), ("docs/b.md", b)];
+        let report = run(docs, CODE, &acked(docs, CODE));
+        let reported: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "W_INVALID_SUPERSESSION")
+            .filter_map(|d| d.doc.as_deref())
+            .collect();
+        assert_eq!(reported, ["inv/a", "inv/b"]);
+        assert!(report.has("E_BROKEN_ANCHOR"), "{:?}", report.diagnostics);
 
         // Valid historical chain `v3 -> v2 (superseded) -> v1` emits no warning.
         let v1 = "---\nid: adr/v1\nkind: adr\n---\n# V1\n";

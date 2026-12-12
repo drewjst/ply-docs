@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
+use petgraph::graphmap::DiGraphMap;
 use ply_ast::{is_within, path_matches, Resolution, SymbolIndex};
 
 /// Directories skipped when walking documentation roots (keeps `docs/build/` or `docs/vendor/` intact
@@ -209,10 +211,11 @@ impl KnowledgeGraph {
     /// frontmatter or path rule, or retired by an authorized `supersedes:`
     /// chain rooted at a doc with [`Document::can_supersede`] standing.
     ///
-    /// Non-binding docs cannot retire binding docs, self-supersession is
-    /// ignored, and chains traverse `superseded` intermediates so `v3 -> v2 ->
-    /// v1` does not resurrect `v1` without letting orphaned archived, scratch,
-    /// ephemeral, draft, or proposed docs retire active docs.
+    /// Non-binding docs cannot retire binding docs, and docs that supersede
+    /// themselves or each other retire nothing. Chains traverse `superseded`
+    /// intermediates so `v3 -> v2 -> v1` does not resurrect `v1` without
+    /// letting orphaned archived, scratch, ephemeral, draft, or proposed docs
+    /// retire active docs.
     pub fn effective_inactive_docs(&self) -> HashSet<&str> {
         let mut inactive: HashSet<&str> = self
             .docs
@@ -220,20 +223,6 @@ impl KnowledgeGraph {
             .filter(|d| d.is_inactive())
             .map(|d| d.id.as_str())
             .collect();
-
-        // Reverse index for two-way `superseded_by` links so an active root `v3`
-        // reaches an intermediate `v2` even when only `v2` wrote `superseded_by: v3`.
-        let mut superseded_by_map: HashMap<&str, Vec<&str>> = HashMap::new();
-        for doc in self.docs.values() {
-            if let Some(successor) = doc.superseded_by.as_deref() {
-                if successor != doc.id.as_str() {
-                    superseded_by_map
-                        .entry(successor)
-                        .or_default()
-                        .push(doc.id.as_str());
-                }
-            }
-        }
 
         let may_relay = |doc: &Document| {
             doc.kind != DocKind::Scratch
@@ -247,44 +236,47 @@ impl KnowledgeGraph {
                 )
         };
 
-        let mut visited: HashSet<&str> = HashSet::new();
-        let mut queue: VecDeque<&str> = VecDeque::new();
+        // An edge leads from a doc to one that it retires. A `superseded_by`
+        // link is the same edge written on the other end, so an active root
+        // `v3` reaches `v2` even when only `v2` names the other.
+        let mut retires: DiGraphMap<&str, ()> = DiGraphMap::new();
         for doc in self.docs.values() {
-            if doc.can_supersede() && visited.insert(doc.id.as_str()) {
-                queue.push_back(doc.id.as_str());
+            let replaced = doc.supersedes.iter().map(|old| (&doc.id, old));
+            let replaced_by = doc.superseded_by.iter().map(|new| (new, &doc.id));
+            for (new, old) in replaced.chain(replaced_by) {
+                let (Some(new), Some(old)) = (self.docs.get(new), self.docs.get(old)) else {
+                    continue;
+                };
+                if may_relay(new) && (new.is_binding() || !old.is_binding()) {
+                    retires.add_edge(new.id.as_str(), old.id.as_str(), ());
+                }
             }
         }
 
-        while let Some(curr_id) = queue.pop_front() {
-            let Some(curr) = self.docs.get(curr_id) else {
-                continue;
-            };
-            for target_id in &curr.supersedes {
-                let Some(target) = self.docs.get(target_id) else {
-                    continue;
-                };
-                if target.id == curr.id {
+        // Docs on a cycle, which includes a doc that names itself, would
+        // retire each other and leave no doc in force, so an edge inside a
+        // cycle retires nothing. `verify` reports it.
+        let cycle_of: HashMap<&str, usize> = kosaraju_scc(&retires)
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, ids)| ids.into_iter().map(move |id| (id, i)))
+            .collect();
+
+        let mut queue: VecDeque<&str> = self
+            .docs
+            .values()
+            .filter(|d| d.can_supersede())
+            .map(|d| d.id.as_str())
+            .collect();
+        let mut visited: HashSet<&str> = queue.iter().copied().collect();
+        while let Some(new) = queue.pop_front() {
+            for old in retires.neighbors(new) {
+                if cycle_of.get(new) == cycle_of.get(old) {
                     continue;
                 }
-                if target.is_binding() && !curr.is_binding() {
-                    continue;
-                }
-                inactive.insert(target.id.as_str());
-                if may_relay(target) && visited.insert(target.id.as_str()) {
-                    queue.push_back(target.id.as_str());
-                }
-            }
-            if let Some(predecessors) = superseded_by_map.get(curr_id) {
-                for &pred_id in predecessors {
-                    let Some(pred) = self.docs.get(pred_id) else {
-                        continue;
-                    };
-                    if pred.is_binding() && !curr.is_binding() {
-                        continue;
-                    }
-                    if may_relay(pred) && visited.insert(pred.id.as_str()) {
-                        queue.push_back(pred.id.as_str());
-                    }
+                inactive.insert(old);
+                if visited.insert(old) {
+                    queue.push_back(old);
                 }
             }
         }
@@ -1071,6 +1063,71 @@ mod tests {
         );
         let kg = graph(&[("docs/specs/self.md", &self_sup)]);
         assert!(!kg.is_doc_inactive("spec/self"));
+    }
+
+    /// Docs that supersede each other would all leave the lock and agent
+    /// context, and no doc would replace them. Every doc on a cycle that is
+    /// active on its own stays active, and one outside it can still retire it.
+    #[test]
+    fn docs_on_a_supersession_cycle_do_not_retire_each_other() {
+        let inactive = |docs: &[(&str, &str)]| {
+            let docs: Vec<(String, String)> = docs
+                .iter()
+                .map(|(id, extra)| (format!("docs/{id}.md"), doc(id, "invariant", extra, "")))
+                .collect();
+            let docs: Vec<(&str, &str)> = docs
+                .iter()
+                .map(|(path, raw)| (path.as_str(), raw.as_str()))
+                .collect();
+            let kg = graph(&docs);
+            let mut ids: Vec<String> = kg
+                .effective_inactive_docs()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let none: [&str; 0] = [];
+
+        assert_eq!(
+            inactive(&[("a", "supersedes: [b]\n"), ("b", "supersedes: [a]\n")]),
+            none
+        );
+        assert_eq!(
+            inactive(&[
+                ("a", "supersedes: [b]\n"),
+                ("b", "supersedes: [c]\n"),
+                ("c", "supersedes: [a]\n"),
+            ]),
+            none
+        );
+        // An inactive doc can't use its own successor to retire that successor.
+        assert_eq!(
+            inactive(&[
+                ("new", "supersedes: [old]\n"),
+                ("old", "status: superseded\nsupersedes: [new]\n"),
+            ]),
+            ["old"]
+        );
+        assert_eq!(
+            inactive(&[
+                ("new", ""),
+                ("old", "superseded_by: new\nsupersedes: [new]\n"),
+            ]),
+            ["old"]
+        );
+        // A doc outside the cycle retires what it names, and a doc on the
+        // cycle retires what lies outside it.
+        assert_eq!(
+            inactive(&[
+                ("top", "supersedes: [a]\n"),
+                ("a", "supersedes: [b]\n"),
+                ("b", "supersedes: [a, old]\n"),
+                ("old", ""),
+            ]),
+            ["a", "old"]
+        );
     }
 
     /// A valid supersession chain `v3 -> v2 (superseded) -> v1` keeps `v1`
