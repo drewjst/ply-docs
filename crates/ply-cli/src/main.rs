@@ -940,6 +940,31 @@ fn changed_files(root: &Path, commit: &str) -> Result<Vec<ChangedFile>> {
     Ok(files)
 }
 
+/// Lists each path below the Ply root that `commit` holds, and each one that
+/// the working tree renamed from such a path. A submodule is listed as its
+/// folder, because git doesn't list its files.
+fn paths_with_a_base(root: &Path, commit: &str) -> Result<HashSet<String>> {
+    let tree = git_command(root)
+        .args(["ls-tree", "-r", "-z", "--name-only", "--end-of-options"])
+        .arg(commit)
+        .output()
+        .context("failed to run git")?;
+    if !tree.status.success() {
+        bail!("{}", String::from_utf8_lossy(&tree.stderr).trim());
+    }
+    let mut paths: HashSet<String> = String::from_utf8_lossy(&tree.stdout)
+        .split_terminator('\0')
+        .map(str::to_string)
+        .collect();
+    paths.extend(
+        changed_files(root, commit)?
+            .into_iter()
+            .filter(|file| file.base.is_some())
+            .filter_map(|file| file.head),
+    );
+    Ok(paths)
+}
+
 /// Lists repository-relative paths at `commit` that were deleted, renamed, or
 /// modified relative to the working tree, used to locate symbols that moved
 /// across files.
@@ -1052,7 +1077,18 @@ fn build_diff_report_with_syms(
     // passes the check that it weakened.
     let base_cfg = base_config(root, &resolved_base);
     let weakened = match &base_cfg {
-        Ok(base_cfg) => weakened_settings(root, base_cfg, &cfg),
+        Ok(base_cfg) => {
+            // An unknown base counts as holding every doc, so a git failure
+            // can't hide a rule that weakens one.
+            let at_base = paths_with_a_base(root, &resolved_base).ok();
+            weakened_settings(root, base_cfg, &cfg, &|path| {
+                at_base.as_ref().is_some_and(|known| {
+                    !path
+                        .ancestors()
+                        .any(|p| known.contains(&p.to_string_lossy().replace('\\', "/")))
+                })
+            })
+        }
         Err(err) => vec![config_not_compared(&format!("{err:#}"))],
     };
     verify_report.diagnostics.extend(weakened);
@@ -4332,6 +4368,48 @@ mod tests {
         assert!(!md.contains("advisory docs"), "{md}");
         // An ack doesn't clear the item, so the comment must not offer one.
         assert!(!md.contains("```bash"), "{md}");
+    }
+
+    /// Nothing in a doc that the branch adds was checked at the base, so its
+    /// path rule weakens nothing, and a gate that failed would leave the author
+    /// with an item that `ply ack` can't clear. A doc that the branch moves
+    /// under the rule was checked, so the rule still weakens it.
+    #[test]
+    fn a_path_rule_weakens_moved_docs_and_not_the_ones_that_the_branch_adds() {
+        let root = init_fixture_repo("rule-added-docs");
+        let note = "# Pay\n\nThe fee is flat, and [[sym:charge]] adds it to every amount.\n";
+        fs::write(root.join("docs/pay.md"), note).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-m", "pay"]);
+        git(&root, &["checkout", "-b", "feature"]);
+
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        let rule = "[[sources.rules]]\npath = \"docs/drafts/**\"\nlock = false\n";
+        fs::write(root.join("ply.toml"), format!("{config}\n{rule}")).unwrap();
+        fs::create_dir_all(root.join("docs/drafts")).unwrap();
+        fs::write(root.join("docs/drafts/new.md"), "# New\n\n[[sym:charge]]\n").unwrap();
+        let weakened = || -> Vec<String> {
+            let (_, report) = build_diff_report(&root, "main", false).unwrap();
+            report
+                .unacknowledged
+                .iter()
+                .filter(|i| i.code == "W_SOURCE_RULE_WEAKENED")
+                .map(|i| i.message.clone())
+                .collect()
+        };
+        let untracked = weakened();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-m", "drafts"]);
+        let committed = weakened();
+        git(&root, &["mv", "docs/pay.md", "docs/drafts/pay.md"]);
+        git(&root, &["commit", "-m", "move"]);
+        let moved = weakened();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(untracked.is_empty(), "{untracked:?}");
+        assert!(committed.is_empty(), "{committed:?}");
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert!(moved[0].contains("on 1 doc,"), "{moved:?}");
     }
 
     /// A setting that `main` already holds isn't this branch's doing, so it

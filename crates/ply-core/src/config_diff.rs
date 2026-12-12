@@ -68,7 +68,15 @@ pub fn config_not_compared(reason: &str) -> Diagnostic {
 /// each lower `[drift]` severity, then each doc and code root that `head` no
 /// longer reads. Both are compared by what they do, so a key that moves
 /// between its default and the same value spelled out isn't a change.
-pub fn weakened_settings(repo_root: &Path, base: &PlyConfig, head: &PlyConfig) -> Vec<Diagnostic> {
+///
+/// `added` says whether the branch adds the doc at a repository-relative path.
+/// The base checked nothing in such a doc, so no path rule weakens it.
+pub fn weakened_settings(
+    repo_root: &Path,
+    base: &PlyConfig,
+    head: &PlyConfig,
+    added: &dyn Fn(&Path) -> bool,
+) -> Vec<Diagnostic> {
     let mut out = Vec::new();
 
     // No `..`: a new `[drift]` key doesn't compile until it's compared here.
@@ -139,6 +147,7 @@ pub fn weakened_settings(repo_root: &Path, base: &PlyConfig, head: &PlyConfig) -
             &after,
             &base_rules,
             &head_rules,
+            added,
         ));
     }
 
@@ -146,13 +155,15 @@ pub fn weakened_settings(repo_root: &Path, base: &PlyConfig, head: &PlyConfig) -
 }
 
 /// Reports `[sources]` rule changes that make active docs inactive or make
-/// locked active docs unlocked under `head`'s doc roots. Fails closed when doc
+/// locked active docs unlocked under `head`'s doc roots. Skips docs that the
+/// branch adds, which were neither active nor locked at the base. Fails closed when doc
 /// folders or files cannot be read so an unreadable change cannot pass quietly.
 fn weakened_source_rules(
     repo_root: &Path,
     head_doc_roots: &[String],
     base_rules: &crate::sources::DocRules,
     head_rules: &crate::sources::DocRules,
+    added: &dyn Fn(&Path) -> bool,
 ) -> Vec<Diagnostic> {
     let Ok(files) = doc_files(repo_root, head_doc_roots) else {
         return vec![warning(
@@ -170,7 +181,7 @@ fn weakened_source_rules(
         let rel_path = abs_path.strip_prefix(repo_root).unwrap_or(&abs_path);
         let before_rule = base_rules.matching(rel_path);
         let after_rule = head_rules.matching(rel_path);
-        if before_rule == after_rule {
+        if before_rule == after_rule || added(rel_path) {
             continue;
         }
         let parsed = fs::read_to_string(&abs_path).ok().and_then(|raw| {
@@ -331,7 +342,7 @@ mod tests {
     }
 
     fn messages(root: &Path, base: &str, head: &str) -> Vec<String> {
-        weakened_settings(root, &cfg(base), &cfg(head))
+        weakened_settings(root, &cfg(base), &cfg(head), &|_| false)
             .into_iter()
             .map(|d| d.message)
             .collect()
@@ -520,7 +531,7 @@ mod tests {
         .unwrap();
 
         let unlock_all = "[[sources.rules]]\npath = \"docs/**\"\nlock = false\n";
-        let found = weakened_settings(&root, &cfg(""), &cfg(unlock_all));
+        let found = weakened_settings(&root, &cfg(""), &cfg(unlock_all), &|_| false);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].code, SOURCE_RULE_WEAKENED);
         assert!(
@@ -530,11 +541,18 @@ mod tests {
         );
         assert!(found[0].message.contains("2 docs"), "{}", found[0].message);
 
+        // A doc that the branch adds was never locked, and the rule still
+        // weakens the one that the base has.
+        let added = |path: &Path| path.ends_with("pay.md");
+        let found = weakened_settings(&root, &cfg(""), &cfg(unlock_all), &added);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("1 doc,"), "{}", found[0].message);
+
         // Removing the unlock rule strengthens checking, so no warning.
-        assert!(weakened_settings(&root, &cfg(unlock_all), &cfg("")).is_empty());
+        assert!(weakened_settings(&root, &cfg(unlock_all), &cfg(""), &|_| false).is_empty());
 
         let archive_specs = "[[sources.rules]]\npath = \"docs/specs/**\"\nstatus = \"archived\"\n";
-        let found = weakened_settings(&root, &cfg(""), &cfg(archive_specs));
+        let found = weakened_settings(&root, &cfg(""), &cfg(archive_specs), &|_| false);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].code, SOURCE_RULE_WEAKENED);
         // `explicit.md` sets `status: active` in frontmatter, so only `pay.md` becomes inactive.
@@ -544,15 +562,15 @@ mod tests {
         // nothing became weaker.
         let hit_binding =
             "[[sources.rules]]\npath = \"docs/invariants/**\"\nstatus = \"archived\"\nlock = false\n";
-        assert!(weakened_settings(&root, &cfg(""), &cfg(hit_binding)).is_empty());
+        assert!(weakened_settings(&root, &cfg(""), &cfg(hit_binding), &|_| false).is_empty());
 
         // A rule that matches no docs leaves nothing unchecked.
         let no_match = "[[sources.rules]]\npath = \"notes/**\"\nlock = false\n";
-        assert!(weakened_settings(&root, &cfg(""), &cfg(no_match)).is_empty());
+        assert!(weakened_settings(&root, &cfg(""), &cfg(no_match), &|_| false).is_empty());
 
         // Changing kind without unlocking or retiring does not weaken checking.
         let kind_only = "[[sources.rules]]\npath = \"docs/specs/**\"\nkind = \"runbook\"\n";
-        assert!(weakened_settings(&root, &cfg(""), &cfg(kind_only)).is_empty());
+        assert!(weakened_settings(&root, &cfg(""), &cfg(kind_only), &|_| false).is_empty());
 
         fs::remove_dir_all(&root).unwrap();
     }
