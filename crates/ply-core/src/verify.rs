@@ -219,6 +219,7 @@ pub fn verify(
         let path = doc.path.to_string_lossy().to_string();
         let mut seen: HashSet<String> = HashSet::new();
         let mut code_drifted = false;
+        let mut code_might_have_drifted = false;
         let emit = |report: &mut Report,
                     severity: Option<Severity>,
                     code: &'static str,
@@ -446,7 +447,7 @@ pub fn verify(
                                             }
                                         }
                                         Some(_) => {
-                                            code_drifted = true;
+                                            code_might_have_drifted = true;
                                             let help = match HashRules::standing(rules) {
                                                 Standing::Newer => NEWER_RULES_HELP.to_string(),
                                                 Standing::Older | Standing::Current => format!(
@@ -769,13 +770,18 @@ pub fn verify(
                         "binding doc `{}` and the code it anchors both changed since they were acknowledged",
                         doc.id
                     )
+                } else if code_might_have_drifted {
+                    format!(
+                        "binding doc `{}` was edited since it was acknowledged, and the code it anchors might have changed too",
+                        doc.id
+                    )
                 } else {
                     format!(
                         "binding doc `{}` was edited since it was acknowledged",
                         doc.id
                     )
                 };
-                let help = if code_drifted {
+                let help = if code_drifted || code_might_have_drifted {
                     "confirm that the doc was not rewritten to match the code; a binding doc changes only with human approval"
                 } else {
                     "a binding doc changes only with human approval; after approval, run `ply ack`"
@@ -1766,6 +1772,38 @@ mod tests {
             .find(|d| d.code == "W_INTENT_CHANGED")
             .unwrap();
         assert!(diag.message.contains("both changed"));
+    }
+
+    /// Under other rules, the same two edits still call for the same care, and
+    /// a formatting edit looks like a code change. The message must ask for
+    /// the review and must not accuse the author of changing the code.
+    #[test]
+    fn a_doc_edit_beside_unclassified_drift_is_called_out_as_uncertain() {
+        let weakened = INVARIANT.replace("must persist", "may persist");
+        let docs: &[(&str, &str)] = &[("docs/invariants/idempotent.md", &weakened)];
+        let lock = rehashed_by(&acked(DOCS, CODE), 0);
+        let intent = |code: &str| {
+            let report = run(docs, code, &lock);
+            let found = report
+                .diagnostics
+                .into_iter()
+                .find(|d| d.code == "W_INTENT_CHANGED")
+                .unwrap();
+            (found.message, found.help.unwrap())
+        };
+        let (formatted, changed) = ("{  amount  }", "{ 0 }");
+        for body in [formatted, changed] {
+            let code = CODE.replace("{ amount }", body);
+            assert_ne!(code, CODE);
+            let (message, help) = intent(&code);
+            assert!(message.contains("might have changed too"), "{message}");
+            assert!(!message.contains("both changed"), "{message}");
+            assert!(help.contains("not rewritten to match the code"), "{help}");
+        }
+        // The text shows that this code didn't change.
+        let (message, help) = intent(CODE);
+        assert!(!message.contains("might have changed"), "{message}");
+        assert!(!help.contains("not rewritten"), "{help}");
     }
 
     #[test]

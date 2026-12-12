@@ -261,22 +261,22 @@ pub fn build_pr_report(
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Note && d.code.ends_with("_DRIFT"))
+        .filter(|d| d.code != UNCLASSIFIED_DRIFT)
         .partition(|d| on_binding(d));
 
-    let (mut binding_uncertain, mut advisory_uncertain): (Vec<&Diagnostic>, Vec<&Diagnostic>) =
+    // One warning lists every record without a text hash, so the notes among
+    // them aren't counted again. `W_UNCLASSIFIED_DRIFT` is listed by anchor.
+    let hash_rules_item = unacknowledged.iter().any(|i| i.code == HASH_RULES_CHANGED);
+    let (binding_uncertain, advisory_uncertain): (Vec<&Diagnostic>, Vec<&Diagnostic>) =
         verify_report
             .diagnostics
             .iter()
-            .filter(|d| d.code == HASH_RULES_CHANGED)
+            .filter(|d| match d.code {
+                HASH_RULES_CHANGED => !hash_rules_item,
+                UNCLASSIFIED_DRIFT => d.severity == Severity::Note,
+                _ => false,
+            })
             .partition(|d| on_binding(d));
-    if binding_uncertain
-        .iter()
-        .chain(&advisory_uncertain)
-        .any(|d| d.severity != Severity::Note)
-    {
-        binding_uncertain.clear();
-        advisory_uncertain.clear();
-    }
 
     let counts = PrReportCounts {
         unacknowledged: unacknowledged.len(),
@@ -3311,6 +3311,56 @@ mod tests {
         };
         assert!(passes(Severity::Note));
         assert!(!passes(Severity::Warning));
+    }
+
+    /// Where drift is a note, the report gives only a count. A note that can
+    /// be a formatting edit must not be counted as a code change, and it must
+    /// not disappear because another anchor has a warning of its own.
+    #[test]
+    fn unclassified_notes_are_counted_as_uncertain_and_not_as_changed_code() {
+        let kg = KnowledgeGraph::from_documents(vec![]).unwrap();
+        let item = |code, severity, doc: &str, anchor: &str| crate::Diagnostic {
+            severity,
+            code,
+            message: "m".into(),
+            path: "docs/a.md".into(),
+            line: 3,
+            help: Some("h".into()),
+            doc: Some(doc.into()),
+            anchor: Some(anchor.into()),
+        };
+        let counts = |diagnostics: Vec<crate::Diagnostic>| {
+            let verify_report = Report {
+                diagnostics,
+                binding_docs: [("inv/a".to_string(), crate::Evidence::Anchored)]
+                    .into_iter()
+                    .collect(),
+                ..Report::default()
+            };
+            let (diff, none) = (LockDiff::default(), BTreeSet::new());
+            let report = build_pr_report("main", &kg, &verify_report, diff, &none, Vec::new());
+            let line = noted_drift_line(&report).unwrap_or_default();
+            (report.counts, line)
+        };
+        let notes = || {
+            vec![
+                item(UNCLASSIFIED_DRIFT, Severity::Note, "inv/a", "sym:a"),
+                item(UNCLASSIFIED_DRIFT, Severity::Note, "spec/a", "sym:b"),
+            ]
+        };
+        let (alone, line) = counts(notes());
+        assert_eq!((alone.binding_notes, alone.advisory_drift), (0, 0));
+        assert_eq!((alone.binding_uncertain, alone.advisory_uncertain), (1, 1));
+        assert!(line.contains("can't tell whether the code under 1 anchor"));
+        assert!(!line.contains("docs changed;"), "{line}");
+
+        for code in [UNCLASSIFIED_DRIFT, HASH_RULES_CHANGED] {
+            let warning = item(code, Severity::Warning, "inv/a", "sym:c");
+            let (beside, _) = counts(notes().into_iter().chain([warning]).collect());
+            assert_eq!(beside.unacknowledged, 1, "{code}");
+            let uncertain = (beside.binding_uncertain, beside.advisory_uncertain);
+            assert_eq!(uncertain, (1, 1), "{code}");
+        }
     }
 
     /// A pull request that upgrades Ply and runs `ply ack` must not read as
