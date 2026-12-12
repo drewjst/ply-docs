@@ -138,8 +138,8 @@ pub struct PrReport {
 }
 
 impl PrReport {
-    /// True when the change neither left unacknowledged drift nor altered the
-    /// lock ledger or set of binding docs.
+    /// True when the change neither left unacknowledged drift, nor accepted
+    /// anything in the lock ledger, nor altered the set of binding docs.
     pub fn is_clean(&self) -> bool {
         self.unacknowledged.is_empty()
             && self.acknowledged.is_empty()
@@ -324,8 +324,23 @@ fn notes_on_binding(report: &PrReport) -> bool {
     report.counts.binding_notes > 0 || report.counts.binding_uncertain > 0
 }
 
-/// What changed, or might have, under anchors where drift is a note, or
-/// `None` when nothing did. Binding docs come first and are named as such.
+/// Says that records moved to other hash rules with nothing accepted in them,
+/// or `None` when none did. The lock file shows each such record as changed, so
+/// a reviewer needs to know why the report doesn't list them.
+pub fn carried_over_line(diff: &LockDiff) -> Option<String> {
+    let n = diff.carried_over;
+    (n > 0).then(|| {
+        format!(
+            "The source text behind {} is unchanged, although {} hash rules changed.",
+            plural(n, "lock record", "lock records"),
+            if n == 1 { "its" } else { "their" },
+        )
+    })
+}
+
+/// What changed, or might have, under anchors where drift is a note, and how
+/// many lock records only moved to other hash rules, or `None` when there is
+/// nothing to say. Binding docs come first and are named as such.
 pub fn noted_drift_line(report: &PrReport) -> Option<String> {
     let counts = &report.counts;
     let mut parts = Vec::new();
@@ -357,6 +372,7 @@ pub fn noted_drift_line(report: &PrReport) -> Option<String> {
             ));
         }
     }
+    parts.extend(carried_over_line(&report.acknowledged));
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
@@ -847,11 +863,19 @@ fn format_owners(kg: &KnowledgeGraph, doc_id: &str) -> String {
         .join(", ")
 }
 
-fn reack_change_phrase(r: &crate::lock::Reack, in_table: bool) -> String {
+/// How an acknowledged anchor changed, as a phrase for a list or a table cell.
+pub fn reack_change_phrase(r: &crate::lock::Reack, in_table: bool) -> String {
     let prev = r
         .retargeted_from
         .as_deref()
         .map(if in_table { md_table_code } else { md_code });
+    if r.text_changed {
+        let moved = prev.map(|prev| format!(", moved from {prev}"));
+        return format!(
+            "source text differs, under other hash rules{}",
+            moved.unwrap_or_default()
+        );
+    }
     match (r.signature_changed, r.body_changed, &prev) {
         (true, true, Some(prev)) => format!("signature and body changed, moved from {prev}"),
         (true, true, None) => "signature and body changed".to_string(),
@@ -1036,6 +1060,8 @@ struct ReportAnalysis<'a> {
     binding_anchors_removed_count: usize,
     binding_drift_docs: BTreeSet<&'a str>,
     ref_drift_docs: BTreeSet<&'a str>,
+    /// Advisory docs outside `ref_drift_docs` whose code might have changed.
+    ref_uncertain_docs: BTreeSet<&'a str>,
     ref_links_added_count: usize,
     ref_links_added_docs: BTreeSet<&'a str>,
     ref_links_removed_count: usize,
@@ -1091,7 +1117,12 @@ impl<'a> ReportAnalysis<'a> {
         }
 
         let mut acked_code_drift_docs: BTreeSet<&'a str> = BTreeSet::new();
-        for r in &report.acknowledged.reacked {
+        for r in report
+            .acknowledged
+            .reacked
+            .iter()
+            .filter(|r| !r.text_changed)
+        {
             acked_code_drift_docs.insert(r.doc.as_str());
         }
         for (doc, _) in &report.acknowledged.files_reacked {
@@ -1185,9 +1216,12 @@ impl<'a> ReportAnalysis<'a> {
 
         let mut binding_drift_docs: BTreeSet<&'a str> = BTreeSet::new();
         let mut ref_drift_docs: BTreeSet<&'a str> = BTreeSet::new();
+        let mut ref_uncertain_docs: BTreeSet<&'a str> = BTreeSet::new();
         for r in &report.acknowledged.reacked {
             if binding_docs.contains(r.doc.as_str()) {
                 binding_drift_docs.insert(r.doc.as_str());
+            } else if r.text_changed {
+                ref_uncertain_docs.insert(r.doc.as_str());
             } else {
                 ref_drift_docs.insert(r.doc.as_str());
             }
@@ -1199,6 +1233,7 @@ impl<'a> ReportAnalysis<'a> {
                 ref_drift_docs.insert(doc.as_str());
             }
         }
+        ref_uncertain_docs.retain(|doc| !ref_drift_docs.contains(doc));
 
         let mut ref_links_added_count = 0usize;
         let mut ref_links_added_docs: BTreeSet<&'a str> = BTreeSet::new();
@@ -1227,6 +1262,7 @@ impl<'a> ReportAnalysis<'a> {
             binding_anchors_removed_count,
             binding_drift_docs,
             ref_drift_docs,
+            ref_uncertain_docs,
             ref_links_added_count,
             ref_links_added_docs,
             ref_links_removed_count,
@@ -1324,7 +1360,7 @@ fn render_clean_markdown(report: &PrReport, opts: &RenderOptions<'_>) -> String 
             "Ply: **Binding rules might be affected** — compared against {base}. {line}{summary_link}"
         );
     }
-    if report.counts.advisory_uncertain > 0 {
+    if report.counts.advisory_uncertain > 0 || report.acknowledged.carried_over > 0 {
         let line = noted_drift_line(report).unwrap_or_default();
         return format!(
             "Ply: **No binding rules affected** — compared against {base}. {line}{summary_link}"
@@ -1573,6 +1609,16 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 plural(a.ref_drift_docs.len(), "reference doc", "reference docs")
             ));
         }
+        if !a.ref_uncertain_docs.is_empty() {
+            extra.push(format!(
+                "{} might have code changes",
+                plural(
+                    a.ref_uncertain_docs.len(),
+                    "reference doc",
+                    "reference docs"
+                )
+            ));
+        }
         if a.ref_links_added_count > 0 {
             extra.push(format!(
                 "{} added across {}",
@@ -1792,7 +1838,8 @@ fn render_high_scrutiny_section(
             .collect();
         let is_added = a.added_bindings.contains(doc_id) && !is_removed;
 
-        let has_code_change = !reacked_items.is_empty() || !file_items.is_empty();
+        let has_code_change =
+            reacked_items.iter().any(|r| !r.text_changed) || !file_items.is_empty();
         let risk = if is_removed {
             "Rule downgraded / removed"
         } else if is_edited && has_code_change {
@@ -2230,8 +2277,10 @@ fn render_reference_docs_section(
     opts: &RenderOptions<'_>,
 ) {
     let mut by_doc: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    let mut certain = true;
     for r in &report.acknowledged.reacked {
         if !a.binding_docs.contains(r.doc.as_str()) {
+            certain &= !r.text_changed;
             by_doc.entry(r.doc.as_str()).or_default().push((
                 format_anchor_cell(&r.anchor, opts, true, true),
                 reack_change_phrase(r, true),
@@ -2265,7 +2314,11 @@ fn render_reference_docs_section(
         out,
         "<summary>Reference docs affected ({} · {}, all acknowledged by the author)</summary>\n",
         plural(doc_count, "doc", "docs"),
-        plural(change_count, "code change", "code changes")
+        if certain {
+            plural(change_count, "code change", "code changes")
+        } else {
+            plural(change_count, "change", "changes")
+        }
     );
     let _ = writeln!(out, "| Document | Changed code | Change |");
     let _ = writeln!(out, "| :--- | :--- | :--- |");
@@ -2959,6 +3012,7 @@ mod tests {
                 anchor: evil.to_string(),
                 signature_changed: true,
                 body_changed: false,
+                text_changed: false,
                 retargeted_from: Some(evil.to_string()),
             }],
             ..LockDiff::default()
@@ -3164,6 +3218,7 @@ mod tests {
                 anchor: "sym:charge".into(),
                 signature_changed: false,
                 body_changed: true,
+                text_changed: false,
                 retargeted_from: None,
             }],
             ..LockDiff::default()
@@ -3392,6 +3447,122 @@ mod tests {
         assert!(!md.contains("acknowledged by the author"), "{md}");
     }
 
+    /// The lock file's diff shows every record that an upgrade rewrote. The
+    /// report has to explain them in one line, and must not count them as
+    /// something that the author acknowledged.
+    #[test]
+    fn carried_over_records_are_one_line_and_no_acknowledgment() {
+        let kg = KnowledgeGraph::from_documents(vec![]).unwrap();
+        let report = |carried_over: usize, reacked: Vec<crate::lock::Reack>| {
+            let diff = LockDiff {
+                carried_over,
+                reacked,
+                ..LockDiff::default()
+            };
+            let (checked, none) = (Report::default(), BTreeSet::new());
+            build_pr_report("main", &kg, &checked, diff, &none, Vec::new())
+        };
+        for (n, line) in [
+            (1, "behind 1 lock record is unchanged, although its hash"),
+            (404, "behind 404 lock records is unchanged, although their"),
+        ] {
+            let upgrade = report(n, vec![]);
+            assert!(upgrade.is_clean());
+            assert_eq!(upgrade.counts, PrReportCounts::default());
+            for text in [render_pr_markdown(&upgrade, &kg), clean_summary(&upgrade)] {
+                assert!(text.contains(line), "{text}");
+                assert_eq!(text.lines().count(), 1, "{text}");
+            }
+            let with_drift = report(n, vec![text_reack("spec/a")]);
+            assert_eq!(with_drift.counts.acknowledgments, 1);
+            let md = render_pr_markdown(&with_drift, &kg);
+            assert_eq!(md.matches(line).count(), 1, "{md}");
+        }
+        let md = render_pr_markdown(&report(0, vec![]), &kg);
+        assert!(!md.contains("hash rules"), "{md}");
+    }
+
+    fn text_reack(doc: &str) -> crate::lock::Reack {
+        crate::lock::Reack {
+            doc: doc.into(),
+            anchor: "sym:charge".into(),
+            signature_changed: false,
+            body_changed: false,
+            text_changed: true,
+            retargeted_from: None,
+        }
+    }
+
+    /// The text can differ because of formatting, or because new rules read
+    /// more of the source. The report must list such an anchor and must not
+    /// tell the reviewer that its code changed.
+    #[test]
+    fn text_that_differs_under_other_rules_is_not_called_a_code_change() {
+        let docs = ["spec/a", "inv/b"].map(|id| {
+            let front = match id {
+                "inv/b" => "kind: invariant\nauthority: binding",
+                _ => "kind: spec",
+            };
+            let text = format!("---\nid: {id}\n{front}\n---\n\n# T\n\n[[sym:charge]] adds.\n");
+            parse_document_str(Path::new(&format!("docs/{id}.md")), &text).unwrap()
+        });
+        let kg = KnowledgeGraph::from_documents(docs.to_vec()).unwrap();
+        let diff = LockDiff {
+            intent_changed: vec!["inv/b".into()],
+            reacked: vec![text_reack("inv/b"), text_reack("spec/a")],
+            ..LockDiff::default()
+        };
+        let checked = Report {
+            binding_docs: [("inv/b".to_string(), crate::Evidence::Anchored)]
+                .into_iter()
+                .collect(),
+            ..Report::default()
+        };
+        let bases = BTreeSet::from(["inv/b".to_string()]);
+        let report = build_pr_report("main", &kg, &checked, diff, &bases, Vec::new());
+        assert_eq!(report.counts.drift_acknowledged, 2);
+        let md = render_pr_markdown(&report, &kg);
+        assert_eq!(
+            md.matches("ource text differs, under other").count(),
+            2,
+            "{md}"
+        );
+        assert!(md.contains("**Rule edited**"), "{md}");
+        assert!(md.contains("(1 doc · 1 change, all"), "{md}");
+
+        let advisory = LockDiff {
+            reacked: vec![text_reack("spec/a")],
+            ..LockDiff::default()
+        };
+        let report = build_pr_report("main", &kg, &checked, advisory, &bases, Vec::new());
+        let advisory = render_pr_markdown(&report, &kg);
+        assert!(
+            advisory.contains("1 reference doc might have code changes."),
+            "{advisory}"
+        );
+        // Code that certainly changed decides for a doc that has both.
+        let mut certain = text_reack("spec/a");
+        (certain.text_changed, certain.body_changed) = (false, true);
+        let both = LockDiff {
+            reacked: vec![text_reack("spec/a"), certain],
+            ..LockDiff::default()
+        };
+        let report = build_pr_report("main", &kg, &checked, both, &bases, Vec::new());
+        let both = render_pr_markdown(&report, &kg);
+        assert!(both.contains("1 reference doc had code changes."), "{both}");
+        assert!(!both.contains("might have code changes"), "{both}");
+        for md in [md, advisory] {
+            for claim in [
+                "had code changes",
+                "1 code change",
+                "code edited",
+                "alongside code",
+            ] {
+                assert!(!md.contains(claim), "{claim}: {md}");
+            }
+        }
+    }
+
     #[test]
     fn extract_doc_section_returns_only_enclosing_section() {
         let doc = parse_document_str(
@@ -3535,6 +3706,7 @@ mod tests {
                 anchor: "sym:charge".into(),
                 signature_changed: false,
                 body_changed: true,
+                text_changed: false,
                 retargeted_from: Some("old::charge".into()),
             }],
             ..LockDiff::default()
@@ -3615,6 +3787,7 @@ mod tests {
                 anchor: "sym:charge".into(),
                 signature_changed: false,
                 body_changed: true,
+                text_changed: false,
                 retargeted_from: None,
             }],
             files_reacked: vec![("spec/a".into(), "file:schema.sql".into())],
@@ -3689,6 +3862,7 @@ mod tests {
                     anchor: "sym:parse_document".into(),
                     signature_changed: false,
                     body_changed: true,
+                    text_changed: false,
                     retargeted_from: None,
                 },
                 Reack {
@@ -3696,6 +3870,7 @@ mod tests {
                     anchor: "sym:verify".into(),
                     signature_changed: false,
                     body_changed: true,
+                    text_changed: false,
                     retargeted_from: None,
                 },
             ],
@@ -3864,6 +4039,7 @@ mod tests {
                 anchor: "sym:compile_context".into(),
                 signature_changed: false,
                 body_changed: true,
+                text_changed: false,
                 retargeted_from: None,
             }],
             anchors_removed: vec![("inv/boundaries".into(), "test:keeps_binding".into())],
