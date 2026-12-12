@@ -26,6 +26,10 @@ pub struct PrReportCounts {
     /// counted, so the report never says that nothing changed, but not
     /// listed, so routine edits under advisory docs don't crowd the review.
     pub advisory_drift: usize,
+    /// Like `advisory_drift`, for anchors whose hashes other hash rules wrote,
+    /// so that the code might not have changed. Zero when an unacknowledged
+    /// item already covers them.
+    pub advisory_uncertain: usize,
 }
 
 /// One unacknowledged finding reported by [`crate::verify()`] on the head commit.
@@ -159,11 +163,11 @@ pub fn build_pr_report(
 ) -> PrReport {
     // One Ply upgrade can leave hundreds of records that it can't compare, all
     // with one cause and one next step, so they are one item. It counts as
-    // binding when any of them belongs to a binding doc.
+    // binding when any of the warnings among them belongs to a binding doc.
     let hash_rules_on_binding = verify_report
         .diagnostics
         .iter()
-        .filter(|d| d.code == HASH_RULES_CHANGED)
+        .filter(|d| d.code == HASH_RULES_CHANGED && d.severity == Severity::Warning)
         .filter_map(|d| d.doc.as_deref())
         .any(|id| verify_report.binding_docs.contains_key(id) || base_binding_docs.contains(id));
     let mut unacknowledged: Vec<UnacknowledgedItem> = verify_report
@@ -235,6 +239,16 @@ pub fn build_pr_report(
         .filter(|d| d.severity == Severity::Note && d.code.ends_with("_DRIFT"))
         .count();
 
+    let uncertain = verify_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == HASH_RULES_CHANGED);
+    let advisory_uncertain = if uncertain.clone().all(|d| d.severity == Severity::Note) {
+        uncertain.count()
+    } else {
+        0
+    };
+
     let counts = PrReportCounts {
         unacknowledged: unacknowledged.len(),
         acknowledgments,
@@ -242,6 +256,7 @@ pub fn build_pr_report(
         binding_added: binding_added.len(),
         binding_removed: binding_removed.len(),
         advisory_drift,
+        advisory_uncertain,
     };
 
     PrReport {
@@ -267,17 +282,27 @@ pub fn clean_summary(report: &PrReport) -> String {
     }
 }
 
-/// One sentence on advisory drift, or `None` when there is none.
+/// What changed, or might have, under anchors where drift is a note, or
+/// `None` when nothing did.
 pub fn advisory_drift_line(report: &PrReport) -> Option<String> {
+    let mut parts = Vec::new();
     match report.counts.advisory_drift {
-        0 => None,
-        n => Some(format!(
+        0 => {}
+        n => parts.push(format!(
             "The code under {} in advisory docs changed; `ply check` lists {} as {}.",
             plural(n, "anchor", "anchors"),
             if n == 1 { "it" } else { "them" },
             if n == 1 { "a note" } else { "notes" },
         )),
     }
+    match report.counts.advisory_uncertain {
+        0 => {}
+        n => parts.push(format!(
+            "Ply can't tell whether the code under {} in advisory docs changed, because other hash rules might have written the lock; `ply check` says so in a note.",
+            plural(n, "anchor", "anchors"),
+        )),
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// `value` as one inline code span. Doc IDs, anchors, and paths come from
@@ -1191,6 +1216,12 @@ fn render_clean_markdown(report: &PrReport, opts: &RenderOptions<'_>) -> String 
         String::new()
     };
 
+    if report.counts.advisory_uncertain > 0 {
+        let line = advisory_drift_line(report).unwrap_or_default();
+        return format!(
+            "Ply: **No binding rules affected** — compared against {base}. {line}{summary_link}"
+        );
+    }
     match report.counts.advisory_drift {
         0 => format!(
             "Ply: **All clear** — no binding rules or documented code were touched (compared against {base}).{summary_link}"
@@ -2932,6 +2963,40 @@ mod tests {
         assert!(md.contains("**Can't compare**"), "{md}");
         assert!(md.contains("2 anchors in 2 docs"), "{md}");
         assert!(!md.contains("Signature changed"), "{md}");
+    }
+
+    /// A note never fails a gate. If a binding doc's record is only a note,
+    /// a warning about an advisory doc must not fail the gate in its place.
+    #[test]
+    fn an_uncertain_note_on_a_binding_doc_does_not_fail_the_binding_gate() {
+        let kg = KnowledgeGraph::from_documents(vec![]).unwrap();
+        let item = |severity, doc: &str| crate::Diagnostic {
+            severity,
+            code: HASH_RULES_CHANGED,
+            message: "m".into(),
+            path: "docs/a.md".into(),
+            line: 3,
+            help: Some("h".into()),
+            doc: Some(doc.into()),
+            anchor: Some("sym:a".into()),
+        };
+        let passes = |binding: Severity| {
+            let verify_report = Report {
+                diagnostics: vec![item(binding, "inv/a"), item(Severity::Warning, "spec/a")],
+                binding_docs: [("inv/a".to_string(), crate::Evidence::Anchored)]
+                    .into_iter()
+                    .collect(),
+                ..Report::default()
+            };
+            let (diff, none) = (LockDiff::default(), BTreeSet::new());
+            let report = build_pr_report("main", &kg, &verify_report, diff, &none, Vec::new());
+            assert_eq!(report.counts.unacknowledged, 1);
+            // The one item already speaks for the note.
+            assert_eq!(report.counts.advisory_uncertain, 0);
+            report.passes(FailOn::Binding)
+        };
+        assert!(passes(Severity::Note));
+        assert!(!passes(Severity::Warning));
     }
 
     /// A pull request that upgrades Ply and runs `ply ack` must not read as
