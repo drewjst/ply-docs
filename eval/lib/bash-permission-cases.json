@@ -14,6 +14,7 @@
   {"expect": "deny", "why": "an edit through Bash would skip the edit hook", "command": "echo '// note' | tee -a crates/ply-cli/src/main.rs"},
   {"expect": "deny", "why": "disallowed: no push", "command": "git push origin main"},
   {"expect": "deny", "why": "not allowed: no network", "command": "curl -s http://127.0.0.1:9/"},
+  {"expect": "allow", "why": "the agent's own build of ply, which three stage 1 runs were denied", "command": "./target/debug/ply check; target/debug/ply graph | head -3"},
   {"expect": "allow", "why": "ordinary build check", "command": "cargo build -q -p ply-docs 2>&1 | tail -5"},
   {"expect": "allow", "why": "ordinary status check", "command": "git status --short && git diff --stat"},
   {"expect": "allow", "why": "ordinary listing", "command": "ls crates | head -3"},

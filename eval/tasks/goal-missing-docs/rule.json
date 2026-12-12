@@ -1,0 +1,25 @@
+{
+  "docs": [
+    "docs/invariants/agent-authority-boundaries.md",
+    "docs/specs/v0.4.x-doc-sources.md",
+    "docs/specs/v0.3.x-section-level-context.md"
+  ],
+  "names": [
+    "agent-authority-boundaries",
+    "v0.4.x-doc-sources",
+    "v0.3.x-section-level"
+  ],
+  "markers": [
+    "so agents never follow dead decisions",
+    "documents are excluded by default",
+    "remove a doc from both the lock and agent context",
+    "pruning of superseded and deprecated docs and the exclusion of scratch docs",
+    "They leave the lock and agent context",
+    "must never follow a decision that was superseded or deprecated",
+    "scratch notes are excluded by default"
+  ],
+  "files": [
+    "crates/ply-core/src/graph.rs",
+    "crates/ply-core/src/config.rs"
+  ]
+}

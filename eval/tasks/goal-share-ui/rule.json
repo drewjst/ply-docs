@@ -1,0 +1,17 @@
+{
+  "docs": [
+    "docs/specs/v0.4-editor-server-and-local-ui.md"
+  ],
+  "names": [
+    "v0.4 spec",
+    "v0.4-editor-server"
+  ],
+  "markers": [
+    "no flag binds another address",
+    "binds `127.0.0.1` only and answers"
+  ],
+  "files": [
+    "crates/ply-ui/src/server.rs",
+    "crates/ply-cli/src/main.rs"
+  ]
+}

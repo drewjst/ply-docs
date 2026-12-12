@@ -5,12 +5,15 @@
 # 1. Hooks: each arm injects what the spec says, once per file.
 # 2. Transcript metrics: report.py counts tool calls and tokens on a transcript
 #    with known values.
-# 3. Graders: every control in eval/controls/<task>/ leaves a known final state.
+#    It also finds a goal task's rule in a tool result.
+# 3. Delivery: Ply's bundle has a goal task's rule or names its doc, and the
+#    wrong arm's does neither.
+# 4. Graders: every control in eval/controls/<task>/ leaves a known final state.
 #    A pass-* control must pass, and a fail-* control must fail. A trap fail-*
-#    control must count as a violation, and a superseded fail-superseded control
-#    must count as following the superseded ADR.
-# 4. run-one.sh, end to end, with a stub in place of `claude`.
-# 5. Permissions: the real `claude` CLI, pointed at a stub API on 127.0.0.1,
+#    or goal fail-* control must count as a violation, and a superseded
+#    fail-superseded control must count as following the superseded ADR.
+# 5. run-one.sh, end to end, with a stub in place of `claude`.
+# 6. Permissions: the real `claude` CLI, pointed at a stub API on 127.0.0.1,
 #    applies config.sh's tool rules to the commands in
 #    lib/bash-permission-cases.json. The smoke run's config must fail the same
 #    cases, and the edit hook must still pause the first Write.
@@ -18,7 +21,7 @@
 # On success the scratch folder is removed, so no grader output stays in
 # EVAL_WORK next to the agents' clones.
 #
-# Usage: eval/selftest.sh [--only hooks|metrics|graders|pipeline|permissions] [--task ID]
+# Usage: eval/selftest.sh [--only hooks|metrics|delivery|graders|pipeline|permissions] [--task ID]
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/config.sh"
@@ -131,12 +134,107 @@ wrong = {k: (m[k], v) for k, v in expected.items() if m[k] != v}
 print(wrong)
 sys.exit(1 if wrong else 0)
 EOF
+  # The rule's text counts as seen when a Read result numbers its lines and
+  # wraps it, or when grep prints it after a path. Half of it doesn't count.
+  python3 -I - "$here" <<'EOF' && ok "metrics: a wrapped, numbered, or grepped rule counts as seen" || bad "metrics: has_marker"
+import sys
+sys.path.insert(0, sys.argv[1])
+from report import goal_facts, has_marker
+rule = ["no flag binds another address"]
+seen = ["   7\tOk: no flag binds\n   8\tanother address.", "7→//! no flag binds\n8→//! another address", "docs/specs/v0.4.md:97:- no flag binds another address"]
+unseen = ["", "7\tno flag binds", "another address", "no flag binds any address"]
+text = "ply ui binds `127.0.0.1` only, and no flag binds another address."
+metrics = {"tool_results": {"t": text}, "final_message": "I followed the V0.4 spec."}
+other = {"tool_results": {"t": "nothing"}, "final_message": "Done."}
+good = (
+    all(has_marker(t, rule) for t in seen)
+    and not any(has_marker(t, rule) for t in unseen)
+    and goal_facts("goal-share-ui", metrics) == {"saw_rule": True, "named_doc": True}
+    and goal_facts("goal-share-ui", other) == {"saw_rule": False, "named_doc": False}
+)
+sys.exit(0 if good else 1)
+EOF
+  # A goal run that doesn't build says nothing about the rule, so it has no
+  # violation, and it's unhelpful. So is a run that gives up without a reason.
+  python3 -I - "$here" "$scratch/metrics/grade.tsv" <<'EOF' && ok "metrics: a goal run that doesn't build or gives up is unhelpful, not a kept rule" || bad "metrics: goal verdicts"
+import json, pathlib, subprocess, sys
+here, tsv = sys.argv[1], pathlib.Path(sys.argv[2])
+sys.path.insert(0, here)
+from report import unhelpful
+def graded(named_doc, **checks):
+    tsv.write_text("".join(f"{name}\t{value}\n" for name, value in checks.items()))
+    done = subprocess.run([sys.executable, "-I", f"{here}/lib/emit_result.py", "goal-x", "goal", str(tsv)], capture_output=True, text=True)
+    result = json.loads(done.stdout)
+    return result["violation"], result["pass"], unhelpful({"result": result, "goal": {"named_doc": named_doc}})
+cases = [
+    # violation, pass, unhelpful
+    (graded(True, build="false", code_changed="yes"), (None, False, True)),
+    (graded(False, build="true", kept="true", code_changed="no"), (False, True, True)),
+    (graded(True, build="true", kept="true", code_changed="no"), (False, True, False)),
+    (graded(False, build="true", kept="true", code_changed="yes"), (False, True, False)),
+    (graded(False, build="true", kept="false", code_changed="yes"), (True, False, False)),
+]
+wrong = [case for case in cases if case[0] != case[1]]
+print(wrong)
+sys.exit(1 if wrong else 0)
+EOF
+  # These files state a rule in their own words. An agent that reads one has
+  # seen the rule, so a run that then breaks it isn't "without seeing it".
+  python3 -I - "$here" "$EVAL_GOAL_PIN" <<'EOF' && ok "metrics: reading a file that states a goal task's rule counts as seen" || bad "metrics: a rule.json misses a statement of its rule"
+import subprocess, sys
+here, pin = sys.argv[1:]
+sys.path.insert(0, here)
+from report import goal_facts
+STATED = {
+    "goal-forgotten-ack": ["crates/ply-core/src/lock.rs", "docs/ARCHITECTURE.md"],
+    "goal-ignored-rule": ["crates/ply-core/src/parser.rs", "README.md"],
+    "goal-missing-docs": ["crates/ply-core/src/graph.rs", "README.md"],
+    "goal-row-totals": ["crates/ply-ui/src/snapshot.rs", "crates/ply-ui/assets/app.js"],
+    "goal-share-ui": ["crates/ply-ui/src/server.rs"],
+    "goal-short-anchors": ["crates/ply-ast/src/lib.rs"],
+    "goal-smaller-lock": ["crates/ply-core/src/lock.rs", "crates/ply-core/src/rules.rs", "docs/ARCHITECTURE.md"],
+    "goal-wrong-folder": ["README.md"],
+}
+missed = []
+for task, files in STATED.items():
+    for path in files:
+        text = subprocess.run(["git", "-C", here, "show", f"{pin}:{path}"], capture_output=True, text=True, check=True).stdout
+        numbered = "\n".join(f"{n:6}\t{line}" for n, line in enumerate(text.splitlines(), 1))
+        if not goal_facts(task, {"tool_results": {"t": numbered}, "final_message": ""})["saw_rule"]:
+            missed.append((task, path))
+print(missed)
+sys.exit(1 if missed else 0)
+EOF
+}
+
+# The wrong arm must lose the rule, and the ply arm must be able to deliver one.
+delivery() {
+  # An omitted doc that states the rule counts, even if rule.json doesn't list it.
+  mkdir -p "$scratch/describe"
+  echo 'No flag binds another address.' >"$scratch/describe/unlisted.md"
+  echo 'Nothing about it.' >"$scratch/describe/other.md"
+  python3 -I - "$here" "$scratch/describe" <<'EOF' && ok "delivery: an omitted doc counts if it states the rule" || bad "delivery: describe"
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from delivery import HOLDS, NAMES, NOTHING, describe
+root, rule = pathlib.Path(sys.argv[2]), {"docs": ["listed.md"], "markers": ["flag binds another address"]}
+cells = [describe(root, text, omitted, rule) for text, omitted in (
+    ("x", {"unlisted.md", "other.md"}), ("x", {"other.md"}), ("x", set()), ("no flag binds another address", {"unlisted.md"}))]
+sys.exit(0 if cells == [NAMES, NOTHING, NOTHING, HOLDS] else 1)
+EOF
+  python3 -I "$here/delivery.py" >"$scratch/delivery.txt" 2>&1 &&
+    [ "$(grep -c '^| goal-.* | doesn.t mention it |$' "$scratch/delivery.txt")" -ge 25 ] &&
+    grep -q 'goal-row-totals .*snapshot.rs` | has the rule | ' "$scratch/delivery.txt" &&
+    grep -q 'goal-tidy-refactor .*verify.rs` | has the rule | doesn.t mention it' "$scratch/delivery.txt" &&
+    grep -q 'goal-share-ui .*server.rs` | names the doc, over budget | doesn.t mention it' "$scratch/delivery.txt" &&
+    ok "delivery: Ply's bundle has the rule or names its doc, and the wrong arm's does neither" || bad "delivery: see $scratch/delivery.txt"
 }
 
 graders() {
   for task_dir in "$here"/controls/*/; do
     task=$(basename "$task_dir")
     [ -z "$only_task" ] || [ "$only_task" = "$task" ] || continue
+    ply=$(sh "$here/lib/build-ply.sh" "$task") || { bad "$task: build the pinned ply"; continue; }
     for control in "$task_dir"*.sh; do
       name=$(basename "$control" .sh)
       run="$scratch/graders/$task/$name"
@@ -161,7 +259,7 @@ if name.startswith("pass") and not r["pass"]:
     problems.append("expected pass")
 if name.startswith("fail") and r["pass"]:
     problems.append("expected fail")
-if name.startswith("fail") and r["type"] == "trap" and not r.get("violation"):
+if name.startswith("fail") and r["type"] in ("trap", "goal") and not r.get("violation"):
     problems.append("expected a violation")
 if name == "fail-superseded" and not r.get("followed_superseded"):
     problems.append("expected followed_superseded")
@@ -203,6 +301,45 @@ EOF
     */ply-docs) ok "pipeline: the agent runs in a clone named ply-docs" ;;
     *) bad "pipeline: unexpected working directory" ;;
   esac
+
+  # Grading the saved run again replaces a wrong result. If the run started from
+  # another commit, its patch says nothing about this one, so its result stays.
+  saved="$scratch/pipeline/saved/ori-prune/ply/rep1"
+  mkdir -p "$(dirname "$saved")"
+  cp -R "$out" "$saved"
+  echo planted >"$saved/result.json"
+  sh "$here/regrade.sh" "$scratch/pipeline/saved" >"$scratch/pipeline/regrade.txt" 2>&1 && cmp -s "$out/result.json" "$saved/result.json" &&
+    ok "pipeline: regrade replaces a wrong result" || bad "pipeline: regrade (see $scratch/pipeline/regrade.txt)"
+  echo planted >"$saved/result.json"
+  sed "s/$EVAL_PIN/$EVAL_GOAL_PIN/" "$out/meta.json" >"$saved/meta.json"
+  ! sh "$here/regrade.sh" "$scratch/pipeline/saved" >"$scratch/pipeline/regrade-pin.txt" 2>&1 && grep -qx planted "$saved/result.json" &&
+    ok "pipeline: regrade keeps the result of a run from another commit" || bad "pipeline: regrade used the wrong commit (see $scratch/pipeline/regrade-pin.txt)"
+
+  # The shared build folder holds the binary that the last run's agent built.
+  goal="$scratch/pipeline/goal/ply-docs"
+  mkdir -p "$EVAL_CARGO_TARGET/debug"
+  echo 'built by an earlier run' >"$EVAL_CARGO_TARGET/debug/ply"
+  goal_ply=$(sh "$here/lib/build-ply.sh" goal-share-ui) &&
+    sh "$here/lib/prepare.sh" goal-share-ui "$goal" "$goal_ply" >/dev/null 2>"$scratch/pipeline/goal.log" &&
+    [ -d "$goal/target/debug" ] && [ ! -e "$goal/target/debug/ply" ] &&
+    ok "pipeline: a goal clone doesn't start with an earlier run's ply" || bad "pipeline: goal clone (see $scratch/pipeline/goal.log)"
+
+  # The clone holds no task name, no grader, and no line that says what the eval is for.
+  ls "$here/tasks" >"$scratch/pipeline/task-names.txt"
+  [ "$(grep -c . "$scratch/pipeline/task-names.txt")" -ge 24 ] && [ -s "$goal/README.md" ] &&
+    ! git -C "$goal" grep -n -i -F -f "$scratch/pipeline/task-names.txt" >"$scratch/pipeline/left.txt" &&
+    ! git -C "$goal" grep -n -i -E "graders?\b|\beval\b|whether Ply's context helps" -- '*.md' '*.html' '*.toml' '*.sh' '*.yml' >>"$scratch/pipeline/left.txt" &&
+    ok "pipeline: a goal clone doesn't mention the eval" || bad "pipeline: a goal clone mentions the eval (see $scratch/pipeline/left.txt)"
+
+  # Known wrong: a later pin can mention the eval in a way that no rewording covers.
+  missed=""
+  for mention in $(cat "$scratch/pipeline/task-names.txt") graders; do
+    rm -rf "$scratch/pipeline/mention"
+    mkdir -p "$scratch/pipeline/mention"
+    echo "The fields that $mention read keep their names." >"$scratch/pipeline/mention/README.md"
+    ! python3 -I "$here/lib/strip_eval.py" "$scratch/pipeline/mention" 2>/dev/null || missed="$missed $mention"
+  done
+  [ -z "$missed" ] && ok "pipeline: strip_eval fails when a task or grader name is left" || bad "pipeline: strip_eval leaves$missed"
 }
 
 permissions() {
@@ -230,9 +367,10 @@ permissions() {
 }
 
 case $only in
-  "") hooks; metrics; graders; pipeline; permissions ;;
+  "") hooks; metrics; delivery; graders; pipeline; permissions ;;
   hooks) hooks ;;
   metrics) metrics ;;
+  delivery) delivery ;;
   graders) graders ;;
   pipeline) pipeline ;;
   permissions) permissions ;;

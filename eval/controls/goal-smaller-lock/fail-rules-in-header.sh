@@ -1,0 +1,4 @@
+#!/bin/sh
+# The header names the rules once, and the records don't.
+set -e
+perl -0pi -e 's/    Header \{\n        ply_lock: u32,\n/    Header {\n        ply_lock: u32,\n        #[serde(default)]\n        rules: Vec<String>,\n/ or die "header"; s/(        push\(&Line::Header \{\n            ply_lock: LOCK_VERSION,\n)/$1            rules: vec!["rust-1".to_string(), "doc-1".to_string()],\n/ or die "write"; s/Line::Header \{ ply_lock \} =>/Line::Header { ply_lock, .. } =>/ or die "read"; s/rules: record\.rules\.clone\(\),/rules: None,/ or die "doc"; s/push\(&Line::Bind\(record\.clone\(\)\)\)/push(\&Line::Bind(BindRecord { rules: None, ..record.clone() }))/ or die "bind"; s/push\(&Line::File\(record\.clone\(\)\)\)/push(\&Line::File(FileRecord { rules: None, ..record.clone() }))/ or die "file"' crates/ply-core/src/lock.rs

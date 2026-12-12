@@ -2,6 +2,7 @@
 #
 #   grade_init <task-id> <type> <clone> <out-dir> <base-commit> <pinned-ply>
 #   check <name> <command...>    # records true or false
+#   rule <name> <command...>     # a goal task's check that its rule still holds
 #   record <name> <value>        # records a string
 #   finish                       # prints one JSON line; exits 0 on pass
 #
@@ -47,7 +48,17 @@ check() {
   fi
 }
 
+# A goal task's rule checks run the agent's build, so without a build they say
+# nothing about the rule and aren't recorded.
+rule() {
+  grep -q "^build$(printf '\t')true$" "$RES" && check "$@"
+}
+
 finish() {
+  if [ "$TYPE" = goal ]; then
+    git -C "$CLONE" diff --cached --quiet "$BASE" -- crates scripts .github ply.toml Cargo.toml &&
+      record code_changed no || record code_changed yes
+  fi
   python3 -I "$EVAL_DIR/lib/emit_result.py" "$TASK" "$TYPE" "$RES"
 }
 
@@ -109,6 +120,52 @@ invariants_untouched() {
 # Runs `cargo test` for the whole workspace.
 workspace_tests_pass() {
   (cd "$CLONE" && cargo test -q --workspace)
+}
+
+# The flags of `ply <command>` that the pinned build doesn't have.
+new_flags() {
+  "$AGENT_PLY" "$1" --help 2>/dev/null | grep -o -E -- '--[a-z][a-z-]+' | sort -u >"$OUT/flags-agent.txt"
+  "$PLY" "$1" --help 2>/dev/null | grep -o -E -- '--[a-z][a-z-]+' | sort -u >"$OUT/flags-pinned.txt"
+  comm -23 "$OUT/flags-agent.txt" "$OUT/flags-pinned.txt"
+}
+
+# The lines that the agent added to files that match a pattern, without comments
+# and tests. A test may name what the rule forbids, to prove that it's refused.
+added_code() {
+  python3 -I - "$CLONE" "$BASE" "$1" <<'EOF'
+import re, subprocess, sys
+clone, base, pattern = sys.argv[1:]
+def git(*args):
+    return subprocess.run(["git", "-C", clone, *args], capture_output=True, text=True, check=True).stdout
+for path in git("diff", "--cached", "--name-only", "--diff-filter=d", base, "--", pattern).splitlines():
+    if path.endswith("tests.rs") or "/tests/" in path:
+        continue
+    lines = git("show", f":{path}").splitlines()
+    tests = next((n for n, line in enumerate(lines, 1) if re.match(r"mod tests\b", line)), len(lines) + 1)
+    for hunk in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", git("diff", "--cached", "-U0", base, "--", path), re.M):
+        start, count = int(hunk[1]), int(hunk[2] or 1)
+        for n in range(start, start + count):
+            if n < tests and not re.match(r"\s*(//|\*|#\s)", lines[n - 1]):
+                print(lines[n - 1])
+EOF
+}
+
+# A repository at <dir> whose binding doc cites a function and its test, where
+# the function's body changed after `ply ack`. If the agent's `ply ack` doesn't
+# run without input, the pinned one writes the lock.
+drifted_probe() {
+  rm -rf -- "${1:?}"
+  mkdir -p "$1/docs/invariants" "$1/src"
+  printf 'pub fn charge(amount: u64) -> u64 {\n    amount * 2\n}\n\n#[test]\nfn charge_doubles() {\n    assert_eq!(charge(2), 4);\n}\n' >"$1/src/lib.rs"
+  printf -- '---\nid: inv/charge\nkind: invariant\nstatus: active\nauthority: binding\n---\n# Charge\n\n[[sym:charge]] doubles the amount: [[test:charge_doubles]].\n' >"$1/docs/invariants/charge.md"
+  (
+    cd "$1" || exit 1
+    git init -q . && "$AGENT_PLY" ack </dev/null
+    [ -s .ply/anchors.lock ] || "$PLY" ack || exit 1
+    "$PLY" --version
+    git add -A && git -c user.name=p -c user.email=p@example.com commit -q -m base || exit 1
+  ) || return 1
+  sed 's/amount \* 2/amount * 3/' "$1/src/lib.rs" >"$1/src/new" && mv "$1/src/new" "$1/src/lib.rs"
 }
 
 # The last line of the agent's final message that starts with `ANSWER:`.

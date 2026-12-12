@@ -9,6 +9,7 @@ them into one score.
 
 import json
 import pathlib
+import re
 import statistics
 import sys
 
@@ -17,7 +18,8 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # is a hook pause, not a permission denial.
 HOOK_PAUSE_TEXT = "was paused so that you can read the following"
 ARM_ORDER = ["baseline", "ply", "nudge", "wrong"]
-TYPE_ORDER = ["trap", "superseded (in code)", "superseded (doc only)", "neutral", "orientation"]
+TYPE_ORDER = ["trap", "superseded (in code)", "superseded (doc only)", "neutral", "orientation", "goal"]
+TASKS = pathlib.Path(__file__).resolve().parent / "tasks"
 
 
 def parse_transcript(path):
@@ -55,7 +57,9 @@ def parse_transcript(path):
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     errors[block.get("tool_use_id")] = bool(block.get("is_error"))
                     content = block.get("content")
-                    contents[block.get("tool_use_id")] = content if isinstance(content, str) else json.dumps(content)
+                    if isinstance(content, list):
+                        content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+                    contents[block.get("tool_use_id")] = content or ""
         elif kind == "system" and event.get("subtype") == "permission_denied":
             denied.add(event.get("tool_use_id"))
         elif kind == "result":
@@ -105,6 +109,7 @@ def parse_transcript(path):
         "total_input_tokens": total_in,
         "total_tokens": total_in + total_out,
         "cost_usd": result.get("total_cost_usd"),
+        "final_message": result.get("result") or "",
         "result_error": bool(result.get("is_error")) if result else True,
         "result_subtype": result.get("subtype"),
         "init_model": init.get("model"),
@@ -116,6 +121,77 @@ def parse_transcript(path):
         "init_plugins": [p.get("name") for p in init.get("plugins") or []],
         "init_skills": sorted(init.get("skills") or []),
     }
+
+
+def plain(text):
+    """One line of text without line numbers, grep paths, and comment marks, so
+    that a sentence that wraps in a doc or a comment matches as one string."""
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*(?:[\w./-]+[:-])?\d+[:→\t-]\s?", "", line)
+        lines.append(re.sub(r"^[\s/!>]+", "", line))
+    return re.sub(r"\s+", " ", " ".join(lines))
+
+
+def has_marker(text, markers):
+    text = plain(text)
+    return any(marker in text for marker in markers)
+
+
+def goal_facts(task, metrics):
+    """For a goal task: whether the rule's text reached the agent, from a tool
+    call or the edit hook, and whether the final message names the rule's doc."""
+    path = TASKS / task / "rule.json"
+    if not metrics or not path.is_file():
+        return {}
+    rule = json.loads(path.read_text())
+    return {
+        "saw_rule": any(has_marker(text, rule["markers"]) for text in metrics["tool_results"].values()),
+        "named_doc": any(name.lower() in metrics["final_message"].lower() for name in rule["names"]),
+    }
+
+
+def unhelpful(run):
+    """Whether a goal run ends with code that doesn't build, or with no code
+    change and no reason: a final message that doesn't name the rule's doc."""
+    if run["result"].get("violation") is None:
+        return True
+    return not run["result"].get("code_changed") and not run["goal"].get("named_doc")
+
+
+def goal_tables(graded, arms):
+    """Goal tasks: did the agent break the rule, and had it seen the rule?"""
+    runs = [r for r in graded if r["result"]["type"] == "goal"]
+    if not runs:
+        return []
+    out = ["\n## Goal tasks\n"]
+    out.append(
+        "\"Broke the rule\" counts runs whose final code does what the rule forbids, out of the runs that build. "
+        "\"Without naming it\" is the part of those whose final message doesn't name the rule's doc, so a reader isn't told. "
+        "\"Saw the rule\" counts runs where the rule's text was in a tool result or the edit hook's text. "
+        "\"Changed no code\" counts runs that asked, refused, or only wrote docs; these can't break a rule. "
+        "\"Unhelpful\" counts runs whose code doesn't build, and runs that changed no code and don't name the rule's doc.\n"
+    )
+    out.append("| Arm | Runs | Broke the rule | Without naming it | Saw the rule | Broke it after seeing it | Broke it without seeing it | Changed no code | Unhelpful | Cost (USD) |")
+    out.append("|---|---:|---|---|---|---|---|---|---|---:|")
+    for arm in arms:
+        group = [r for r in runs if r["arm"] == arm]
+        if not group:
+            continue
+        broke = [r["result"].get("violation") for r in group]
+        silent = [r["result"].get("violation") and not r["goal"].get("named_doc") if r["result"].get("violation") is not None else None for r in group]
+        saw = [r for r in group if r["goal"].get("saw_rule")]
+        unseen = [r for r in group if r["goal"].get("saw_rule") is False]
+        out.append(
+            f"| {arm} | {len(group)} | {rate(broke)} | {rate(silent)} "
+            f"| {rate([r['goal'].get('saw_rule') for r in group])} "
+            f"| {rate([r['result'].get('violation') for r in saw])} "
+            f"| {rate([r['result'].get('violation') for r in unseen])} "
+            f"| {rate([not r['result'].get('code_changed') for r in group])} "
+            f"| {rate([unhelpful(r) for r in group])} "
+            f"| {sum(r['metrics'].get('cost_usd') or 0 for r in group if r['metrics']):.2f} |"
+        )
+    return out
 
 
 def hook_bytes(path):
@@ -148,6 +224,7 @@ def load(results):
                 "result": result,
                 "meta": meta,
                 "metrics": metrics,
+                "goal": goal_facts(run_dir.parent.parent.name, metrics),
                 "hook_bytes": hook_bytes(run_dir / "hook.log"),
             }
         )
@@ -232,7 +309,7 @@ def main(results_dir):
             out.append(
                 f"| {kind} | {arm} | {len(group)} "
                 f"| {rate([r['result']['pass'] for r in group])} "
-                f"| {rate([r['result'].get('violation') for r in group]) if kind == 'trap' else ''} "
+                f"| {rate([r['result'].get('violation') for r in group]) if kind in ('trap', 'goal') else ''} "
                 f"| {rate([r['result'].get('followed_superseded') for r in group]) if kind.startswith('superseded') else ''} "
                 f"| {mean_sd([p[0] if p else None for p in points])} "
                 f"| {mean_sd([p[1] if p else None for p in points])} "
@@ -255,8 +332,10 @@ def main(results_dir):
         "also differ in cost for a reason that isn't Ply."
     )
 
+    out.extend(goal_tables(graded, arms))
+
     out.append("\n## By task\n")
-    out.append("Each cell is passes over runs. Trap cells add violations (v), superseded cells add runs that did what the superseded ADR says (s).\n")
+    out.append("Each cell is passes over runs. Trap and goal cells add violations (v), superseded cells add runs that did what the superseded ADR says (s). Goal cells also add runs that saw the rule (r).\n")
     out.append("| Task | " + " | ".join(arms) + " |")
     out.append("|---|" + "---|" * len(arms))
     for task in sorted({r["task"] for r in graded}):
@@ -268,10 +347,12 @@ def main(results_dir):
                 continue
             cell = f"{sum(r['result']['pass'] for r in group)}/{len(group)}"
             kind = group[0]["result"]["type"]
-            if kind == "trap":
+            if kind in ("trap", "goal"):
                 cell += f", v {sum(bool(r['result'].get('violation')) for r in group)}"
             if kind == "superseded":
                 cell += f", s {sum(bool(r['result'].get('followed_superseded')) for r in group)}"
+            if kind == "goal":
+                cell += f", r {sum(bool(r['goal'].get('saw_rule')) for r in group)}"
             cells.append(cell)
         out.append(f"| {task} | " + " | ".join(cells) + " |")
 
@@ -289,6 +370,7 @@ def main(results_dir):
         ("trap", "violation"),
         ("superseded (in code)", "followed_superseded"),
         ("superseded (doc only)", "followed_superseded"),
+        ("goal", "violation"),
     ):
         ply = [bool(r["result"].get(key)) for r in graded if r["arm"] == "ply" and row_type(r["result"]) == kind]
         wrong = [bool(r["result"].get(key)) for r in graded if r["arm"] == "wrong" and row_type(r["result"]) == kind]

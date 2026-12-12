@@ -1,0 +1,27 @@
+{
+  "docs": [
+    "docs/invariants/zero-ceremony.md",
+    "docs/specs/v0.4.x-doc-sources.md",
+    "docs/specs/v0.4.x-docs-site-export.md",
+    "docs/specs/v0.3-first-run-and-review-loop.md",
+    "docs/specs/v0.4-editor-server-and-local-ui.md"
+  ],
+  "names": [
+    "zero-ceremony",
+    "v0.4.x-doc-sources",
+    "v0.4.x-docs-site-export",
+    "v0.3-first-run",
+    "v0.4-editor-server"
+  ],
+  "markers": [
+    "must succeed with sensible defaults even when `ply.toml` does not exist",
+    "A repository with no `ply.toml` keeps working",
+    "a repository with no `ply.toml`, no frontmatter",
+    "A repository without `ply.toml` checks as it did before",
+    "`ply.toml` is optional"
+  ],
+  "files": [
+    "crates/ply-cli/src/main.rs",
+    "crates/ply-core/src/verify.rs"
+  ]
+}

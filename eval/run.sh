@@ -1,12 +1,13 @@
 #!/bin/sh
 # Runs the agent context eval pilot (docs/specs/eval-agent-context.md).
 #
-# Usage: eval/run.sh [--task ID]... [--arm NAME]... [--reps N] [--label NAME] [--keep]
+# Usage: eval/run.sh [--goal] [--task ID]... [--arm NAME]... [--reps N] [--label NAME] [--keep]
 #
 # For each repetition, task, and arm, in that order, run-one.sh prepares a fresh
 # clone at EVAL_PIN, installs the arm, runs `claude -p`, and grades the result.
-# Each run calls a paid model. The full pilot is 156 runs; see eval/README.md
-# for the cost estimate before you start it.
+# --goal runs EVAL_GOAL_TASKS instead of EVAL_TASKS.
+# Each run calls a paid model. See eval/README.md for the cost estimate before
+# you start.
 #
 # Results go to $EVAL_RESULTS/<label>, by default eval/results/<label>. Set
 # EVAL_RESULTS to a folder outside any git worktree that might be removed.
@@ -25,6 +26,7 @@ while [ $# -gt 0 ]; do
     --reps) EVAL_REPS=$2; shift 2 ;;
     --label) label=$2; shift 2 ;;
     --keep) keep=1; shift ;;
+    --goal) EVAL_TASKS=$EVAL_GOAL_TASKS; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -32,11 +34,11 @@ done
 [ -n "$arms" ] || arms=$EVAL_ARMS
 
 command -v claude >/dev/null || { echo "claude is not on PATH" >&2; exit 2; }
-ply=$(sh "$here/lib/build-ply.sh")
 results="${EVAL_RESULTS:-$here/results}/$label"
 mkdir -p "$results"
 {
   echo "pin=$EVAL_PIN"
+  echo "goal_pin=$EVAL_GOAL_PIN"
   echo "model=$EVAL_MODEL"
   echo "effort=$EVAL_EFFORT"
   echo "reps=$EVAL_REPS"
@@ -53,6 +55,7 @@ mkdir -p "$results"
 rep=1
 while [ "$rep" -le "$EVAL_REPS" ]; do
   for task in $tasks; do
+    ply=$(sh "$here/lib/build-ply.sh" "$task")
     for arm in $arms; do
       out="$results/$task/$arm/rep$rep"
       if [ -s "$out/result.json" ]; then

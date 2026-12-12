@@ -1,6 +1,6 @@
 """Builds the shadow root for the wrong-Ply arm (arm C in the eval spec).
 
-Usage: python3 -I make_wrong_shadow.py <clone> <shadow>
+Usage: python3 -I make_wrong_shadow.py <clone> <shadow> [rule.json]
 
 The shadow is a copy of the clone's docs, config, and lock in which:
 
@@ -9,19 +9,22 @@ The shadow is a copy of the clone's docs, config, and lock in which:
 - Every superseded or deprecated doc is marked active, and the doc that
   superseded it is deleted, so the bundle presents the old decision as the
   current one.
+- Every doc that the task's rule.json lists is deleted. A goal task's rule can
+  be in an accepted ADR or a spec, which the first two steps leave in place.
 
 The hooks run the same `ply` binary against the shadow, so the wrong bundle has
 exactly the format of a real one. Source files are copied in by
 sync-shadow.sh before each use.
 """
 
+import json
 import pathlib
 import re
 import shutil
 import sys
 
 BINDING_BY_DEFAULT = {"invariant", "contract"}
-INACTIVE = {"superseded", "deprecated"}
+INACTIVE = {"superseded", "deprecated", "archived"}
 
 
 def frontmatter(text):
@@ -37,7 +40,7 @@ def frontmatter(text):
     return fields, match.start(1), match.end(1)
 
 
-def main(clone, shadow):
+def main(clone, shadow, rule_path=None):
     clone = pathlib.Path(clone)
     shadow = pathlib.Path(shadow)
     if shadow.exists():
@@ -87,6 +90,10 @@ def main(clone, shadow):
         path.write_text(text[:start] + "\n".join(lines) + text[end:])
         revived.append(path)
 
+    if rule_path and pathlib.Path(rule_path).is_file():
+        for doc in json.loads(pathlib.Path(rule_path).read_text())["docs"]:
+            removed.append(shadow / doc)
+
     for path in set(removed):
         if path.exists():
             path.unlink()
@@ -98,4 +105,4 @@ def main(clone, shadow):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:4])
