@@ -29,7 +29,7 @@ Each state has one meaning:
 | [[spec/v0.1-drift-engine]] | implemented | | | | |
 | [[spec/v0.2-verified-foundation]] | implemented | | | | |
 | [[spec/v0.2.x-languages]] | active | | | | |
-| [[spec/v0.2.x-lock-engine-versions]] | accepted | 1 | 2 | 3 | |
+| [[spec/v0.2.x-lock-engine-versions]] | accepted | 1, 2 | | 3 | |
 | [[spec/v0.3-first-run-and-review-loop]] | accepted | 0, 2, 3, 4 | 5 | | 1 |
 | [[spec/v0.3.x-section-level-context]] | proposed | | 1, 2, 3 | | |
 | [[spec/v0.4-editor-server-and-local-ui]] | accepted | 1, 2, 4, 5, 6 | | 3, 7 | |
@@ -59,12 +59,12 @@ Work runs in two focused stages before any demand-gated expansion in **Later**. 
 
 ### Stage 1: Release-ready free core (`v0.1.0`)
 
-Make the single-repository CLI and PR review loop reliable across languages before tagging the first public release. Deliverable 1, the first-week CLI fixes and the hash rules on lock records, shipped on 2026-12-11, and so did the two check-bypass fixes of deliverable 2, which "Hardening" describes. The deliverables keep their numbers:
+Make the single-repository CLI and PR review loop reliable across languages before tagging the first public release. Deliverable 1, the first-week CLI fixes and the hash rules on lock records, shipped on 2026-12-11, and so did the two check-bypass fixes of deliverable 2, which "Hardening" describes, and the lock text hashes of deliverable 3 ([v0.2.x](./specs/v0.2.x-lock-engine-versions.md) Steps 1 and 2). The deliverables keep their numbers:
 
 | Order | Deliverable | Done when | Gate |
 | :--- | :--- | :--- | :--- |
 | 2 | Proposed spec review and the `openspec` preset root | [Doc sources](./specs/v0.4.x-doc-sources.md) and [generated views](./specs/v0.4.x-generated-views.md) are accepted or amended, and the `openspec` preset appends a root only when `project.docs` is defaulted. | Owner review of the two proposed specs. |
-| 3 | Lock text hashes, open-core scope ADR, and binding wire-seam contract | `ply diff`, the pull request report, and `ply ui` use the text hash on each bind record, which `ply check` already uses, to tell changed code from code that a Ply upgrade hashed again ([v0.2.x](./specs/v0.2.x-lock-engine-versions.md) Step 2); a public ADR defines the boundary between single-repository local tools and external multi-repository services; `build_manifest` filters out inactive docs; and a binding `kind: contract` doc under `docs/invariants/` anchors the stable wire schemas (`anchors.lock`, `ply-manifest.json`, `Report`, and `CompiledContext`) so `ply check --strict` guards the boundary. | None; the owner accepted the lock spec, which builds on [ADR-005](./adrs/005-lock-records-name-their-hash-rules.md), on 2026-12-11. |
+| 3 | Open-core scope ADR and binding wire-seam contract | A public ADR defines the boundary between single-repository local tools and external multi-repository services; `build_manifest` filters out inactive docs; and a binding `kind: contract` doc under `docs/invariants/` anchors the stable wire schemas (`anchors.lock`, `ply-manifest.json`, `Report`, and `CompiledContext`) so `ply check --strict` guards the boundary. | None. |
 | 4 | First release (`v0.1.0` binaries and installer) | `.github/workflows/release.yml` passes a `workflow_dispatch` dry run, the first release tag publishes checksummed prebuilt binaries, a shell or Homebrew install path works for non-Rust repositories, and `action.yml` downloads the release binary. | Deliverables 2 and 3 plus owner decisions on workspace version and package and binary naming. |
 
 ### Stage 2: Agent context repair and 30-day external validation
@@ -87,7 +87,7 @@ The following close-out work has no technical gate and can land alongside Stage 
 Everything in Stage 3 is demand-gated and stays frozen until external `v0.1.0` repositories ask for it:
 
 - **Agent-written decision records (v0.3.x)**: optional anchor-suggestion helpers from a diff so an agent can draft short decision records. Relies on Git pull requests and `CODEOWNERS` on `.ply/anchors.lock` ([ADR-002](./adrs/002-lock-as-ledger-and-evidence-tiers.md)) rather than adding a duplicate in-lock proposal state machine. Gated on a spec and an 8-of-10 sampled anchor-accuracy measurement.
-- **`ply rehash` ([v0.2.x](./specs/v0.2.x-lock-engine-versions.md) Step 3)**: moves lock records to the build's hash rules and acknowledges nothing, so a change that was pending at an upgrade is reported as signature drift or body drift. Waits on the text hashes in Deliverable 3.
+- **`ply rehash` ([v0.2.x](./specs/v0.2.x-lock-engine-versions.md) Step 3)**: moves lock records to the build's hash rules and acknowledges nothing, so a change that was pending at an upgrade is reported as signature drift or body drift. The text hashes that it needs are in the lock, and the spec puts the command after the first release.
 - **VS Code and Cursor extension (v0.4.x)**: a thin editor extension that starts `ply lsp`, so engineers in VS Code and Cursor see hover cards and drift diagnostics without manual LSP setup.
 - **Editor check ([v0.4](./specs/v0.4-editor-server-and-local-ui.md) Step 3)**: a headless Neovim script that checks hover cards and drift diagnostics against `ply lsp`, and a tested Helix entry in the README.
 - **MCP over HTTP ([v0.4](./specs/v0.4-editor-server-and-local-ui.md) Step 7)**: waits on the stdio server.
