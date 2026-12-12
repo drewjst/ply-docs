@@ -6,11 +6,13 @@
 //! the base and reports each one that checks less. `ply ack` writes only the
 //! lock, so it never clears one of these: a person decides.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use ply_ast::{count_source_files, path_matches};
 
 use crate::config::{DriftConfig, PlyConfig};
+use crate::graph::doc_files;
 use crate::verify::{configured, Diagnostic, Severity};
 
 /// A `[drift]` setting reports less than it does at the base.
@@ -97,29 +99,27 @@ pub fn weakened_settings(repo_root: &Path, base: &PlyConfig, head: &PlyConfig) -
         }
     }
 
+    // An error leaves the count unknown, which never equals a known one, so the
+    // root is reported.
+    let docs = |roots: &[String]| {
+        let files = doc_files(repo_root, roots).ok()?;
+        Some(files.into_iter().collect::<BTreeSet<_>>().len())
+    };
     let (before, after) = (base.doc_roots(repo_root), head.doc_roots(repo_root));
-    for root in dropped_roots(&before, &after) {
-        // A folder that is gone leaves no doc unread. `verify` reports the
-        // binding docs and the lock records that went with it.
-        if repo_root.join(&root).exists() {
-            out.push(warning(
-                ROOT_REMOVED,
-                format!("doc root `{root}` is no longer read, so `ply check` skips docs in it"),
-                HELP,
-            ));
-        }
+    for root in dropped_roots(&before, &after, docs) {
+        out.push(warning(
+            ROOT_REMOVED,
+            format!("doc root `{root}` is no longer read, so `ply check` skips docs in it"),
+            HELP,
+        ));
     }
-    for root in dropped_roots(&base.project.code, &head.project.code) {
-        // The default code roots are a guess. One that holds no source file
-        // was never checked, so a first `ply.toml` that leaves it out isn't
-        // weaker.
-        if count_source_files(repo_root, std::slice::from_ref(&root)) > 0 {
-            out.push(warning(
-                ROOT_REMOVED,
-                format!("code root `{root}` is no longer read, so `ply check` doesn't index all of the code in it"),
-                HELP,
-            ));
-        }
+    let code = |roots: &[String]| Some(count_source_files(repo_root, roots));
+    for root in dropped_roots(&base.project.code, &head.project.code, code) {
+        out.push(warning(
+            ROOT_REMOVED,
+            format!("code root `{root}` is no longer read, so `ply check` doesn't index all of the code in it"),
+            HELP,
+        ));
     }
     out
 }
@@ -143,13 +143,30 @@ fn level_name(severity: Option<Severity>) -> &'static str {
     }
 }
 
-/// The roots of `before` that no root of `after` contains, each once.
-fn dropped_roots(before: &[String], after: &[String]) -> Vec<String> {
-    let after: Vec<String> = after.iter().map(|r| plain_root(r)).collect();
+/// The roots of `before` that `after` no longer reads, each once. `count` is
+/// how many files Ply reads under a list of roots.
+///
+/// A root that holds no file was never checked: the default roots are a guess,
+/// so a first `ply.toml` that leaves one out isn't weaker. A root that another
+/// root contains can still go unread, because Ply skips folders such as
+/// `vendor`, nested checkouts, and linked folders unless a root names them.
+fn dropped_roots(
+    before: &[String],
+    after: &[String],
+    count: impl Fn(&[String]) -> Option<usize>,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for root in before.iter().map(|r| plain_root(r)) {
-        let read = after.iter().any(|a| path_matches(Path::new(&root), a));
-        if !read && !out.contains(&root) {
+        let contained = after
+            .iter()
+            .any(|a| path_matches(Path::new(&root), &plain_root(a)));
+        let unread = if contained {
+            let with_root = [after, std::slice::from_ref(&root)].concat();
+            count(&with_root) != count(after)
+        } else {
+            count(std::slice::from_ref(&root)) != Some(0)
+        };
+        if unread && !out.contains(&root) {
             out.push(root);
         }
     }
@@ -272,6 +289,52 @@ mod tests {
         // don't exist, and `packages`, which holds no source file.
         let first = project("\"docs\"", "\"src\"");
         assert!(messages(&root, "", &first).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Ply skips some folders unless a root names them, and a root that it
+    /// can't walk reads nothing. A remaining root whose path contains the
+    /// dropped one therefore doesn't show that the files are still read.
+    #[test]
+    fn a_root_that_only_looks_contained_is_reported_when_its_files_go_unread() {
+        let root = repo(
+            "skipped",
+            &[
+                "docs/a.md",
+                "docs/target/rule.md",
+                "docs/sub/b.md",
+                "src/lib.rs",
+                "src/sub/c.rs",
+                "src/vendor/dep.rs",
+                "src/nested/.git",
+                "src/nested/d.rs",
+                "tools/run.py",
+                "assets/logo.txt",
+            ],
+        );
+        let docs = |roots: &str| format!("[project]\ndocs = [{roots}]\ncode = [\"src\"]\n");
+        let code = |roots: &str| format!("[project]\ndocs = [\"docs\"]\ncode = [{roots}]\n");
+        for (base, head, dropped) in [
+            (code("'src', 'src/vendor'"), code("'src'"), "src/vendor"),
+            (code("'src', 'src/nested'"), code("'src'"), "src/nested"),
+            (docs("'docs', 'docs/target'"), docs("'docs'"), "docs/target"),
+            // Neither is a folder inside the repository, so neither reads it.
+            (code("'src', 'tools'"), code("'src', '/'"), "tools"),
+            (code("'src', 'tools'"), code(r"'src', '\\'"), "tools"),
+        ] {
+            let found = messages(&root, &base, &head);
+            assert_eq!(found.len(), 1, "{head}: {found:?}");
+            assert!(found[0].contains(&format!("`{dropped}`")), "{found:?}");
+        }
+        for (base, head) in [
+            (code("'src', 'src/sub'"), code("'src'")),
+            (docs("'docs', 'docs/sub'"), docs("'docs'")),
+            // It holds no doc, so dropping it leaves nothing unread.
+            (docs("'docs', 'assets'"), docs("'docs'")),
+        ] {
+            let found = messages(&root, &base, &head);
+            assert!(found.is_empty(), "{head}: {found:?}");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }

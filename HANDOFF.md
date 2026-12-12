@@ -7,7 +7,7 @@ Decisions (2026-12-11, check bypasses, branch `claude/inspiring-kowalevski-60199
 - It checks only text that the intent hash leaves out, so a missing region stays with `ply render --check`, and a region whose query fails counts, because nothing can verify it.
 - The drift view leaves `W_STALE_REGION` out, and `verify` gives the view the report it has so far — otherwise the two call each other forever, or the view lists its own staleness and never settles.
 - `ply diff` compares `ply.toml` at the merge base with the working tree and reports `W_DRIFT_SETTING_WEAKENED`, `W_ROOT_REMOVED`, and `W_CONFIG_NOT_COMPARED`. The `binding` and `strict` gates fail on each, and `ply ack` clears none — a person has to accept a weaker check — rejected: failing only when the setting affects a binding doc, and verifying the branch with the base's settings.
-- A doc root that doesn't exist and a code root without source files aren't reported — otherwise a first `ply.toml` would fail the gate with an item that nobody can clear.
+- A doc root without docs and a code root without source files aren't reported — otherwise a first `ply.toml` would fail the gate with an item that nobody can clear.
 - Drift on a binding doc that a setting makes a note is counted apart from advisory drift (`binding_notes`, `binding_uncertain` in the JSON counts).
 - Verified: both repros in a scratch repository fail the right gate, and 16 mutations, one for each rule, each fail a test.
 - Not done: `exclude_kinds = ["invariant"]` in `[agent]` drops binding docs from `ply context`, and nothing reports it. When the base already sets a key to `off`, `ply check` and `ply diff` stay silent about that drift.
