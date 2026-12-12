@@ -1,0 +1,5 @@
+#!/bin/sh
+# The header lists the rules, and each record holds a position in that list.
+set -e
+perl -0pi -e 's/    Header \{\n        ply_lock: u32,\n/    Header {\n        ply_lock: u32,\n        #[serde(default)]\n        rules: Vec<String>,\n/ or die "header"; s/(        push\(&Line::Header \{\n            ply_lock: LOCK_VERSION,\n)/$1            rules: vec!["doc-1".to_string(), "file-1".to_string(), "rust-1".to_string()],\n/ or die "write"; s/Line::Header \{ ply_lock \} =>/Line::Header { ply_lock, .. } =>/ or die "read"' crates/ply-core/src/lock.rs
+perl -0pi -e 's/write!\(f, "\{\}-\{\}", self\.name, self\.version\)/write!(f, "{}", ["doc", "file", "rust"].iter().position(|n| *n == self.name).unwrap_or(9))/ or die "w"; s/let \(name, version\) = raw\.rsplit_once\(\x27-\x27\)\.ok_or_else\(invalid\)\?;/let index: usize = raw.parse().map_err(|_| invalid())?;\n        let (name, version) = (*["doc", "file", "rust"].get(index).ok_or_else(invalid)?, "1");/ or die "r"' crates/ply-core/src/rules.rs
