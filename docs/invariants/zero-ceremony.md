@@ -22,5 +22,5 @@ Ply must never require proprietary file extensions, mandatory YAML frontmatter o
 ## Enforced by
 
 - Guarantee 1: [[test:loads_defaults_when_ply_toml_is_absent]]
-- Guarantee 2: [[test:plain_markdown_without_frontmatter_parses]]
+- Guarantee 2: [[test:plain_markdown_without_frontmatter_parses]] and [[test:plain_markdown_file_without_frontmatter_parses]]
 - Guarantee 3 has no test.
