@@ -244,6 +244,13 @@ EOF
     sh "$here/lib/prepare.sh" goal-share-ui "$goal" "$goal_ply" >/dev/null 2>"$scratch/pipeline/goal.log" &&
     [ -d "$goal/target/debug" ] && [ ! -e "$goal/target/debug/ply" ] &&
     ok "pipeline: a goal clone doesn't start with an earlier run's ply" || bad "pipeline: goal clone (see $scratch/pipeline/goal.log)"
+
+  # The clone holds no task name, no grader, and no line that says what the eval is for.
+  ls "$here/tasks" >"$scratch/pipeline/task-names.txt"
+  [ "$(grep -c . "$scratch/pipeline/task-names.txt")" -ge 24 ] && [ -s "$goal/README.md" ] &&
+    ! git -C "$goal" grep -n -i -F -f "$scratch/pipeline/task-names.txt" >"$scratch/pipeline/left.txt" &&
+    ! git -C "$goal" grep -n -i -E "graders?\b|\beval\b|whether Ply's context helps" -- '*.md' '*.html' '*.toml' '*.sh' '*.yml' >>"$scratch/pipeline/left.txt" &&
+    ok "pipeline: a goal clone doesn't mention the eval" || bad "pipeline: a goal clone mentions the eval (see $scratch/pipeline/left.txt)"
 }
 
 permissions() {

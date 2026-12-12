@@ -15,6 +15,9 @@ import sys
 
 DELETED = ["eval", "HANDOFF.md", "docs/specs/eval-agent-context.md"]
 REWORDED = [
+    (r"(?m)^├── eval/.*\n", ""),
+    (r", which the `trap-[\w-]+` and `trap-[\w-]+` graders read", ""),
+    (r"\bpilot's harness\b", "study's scripts"),
     (r"\[\[spec/eval-agent-context\]\]", "the agent context study"),
     (r"\[eval spec\]\([^)]*\)", "agent context study"),
     (r"`?pilot-1`?", "the study"),
@@ -26,7 +29,8 @@ REWORDED = [
     (r"\bPilot\b", "Study"),
     (r"\bpilot\b", "study"),
 ]
-LEFT = re.compile(r"\beval\b|eval-agent|\bpilot", re.I)
+# A harness that measured something else is fine, so "harness" alone isn't here.
+LEFT = re.compile(r"\beval\b|eval-agent|\bpilot|\bgraders?\b|\b(trap|sup|neu|ori|goal)-[a-z]+-[a-z]|helps? coding agents|study's harness", re.I)
 
 
 def main(clone):
