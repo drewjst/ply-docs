@@ -34,7 +34,7 @@ fn fixture_dir() -> &'static Path {
 }
 
 /// One line for each symbol of each fixture: the rules, the name, the kind,
-/// and both hashes.
+/// and the hashes of the signature, the body, and the source text.
 fn current_hashes() -> Result<String> {
     let mut out = String::new();
     for (name, path) in PATHS {
@@ -52,12 +52,13 @@ fn current_hashes() -> Result<String> {
         for symbol in index.symbols() {
             let _ = writeln!(
                 out,
-                "{name}-{}\t{}\t{}\t{}\t{}",
+                "{name}-{}\t{}\t{}\t{}\t{}\t{}",
                 language.hash_rules(),
                 symbol.fqn,
                 symbol.kind,
                 symbol.sig_hash,
-                symbol.body_hash
+                symbol.body_hash,
+                symbol.text_hash
             );
         }
     }
@@ -66,7 +67,9 @@ fn current_hashes() -> Result<String> {
 
 /// If a change to an adapter or a grammar gives unchanged code another hash
 /// under the same rules version, every repository that upgrades Ply gets
-/// `E_SIGNATURE_DRIFT` on code that nobody touched.
+/// `E_SIGNATURE_DRIFT` on code that nobody touched. If it gives that code
+/// another text hash, the next change to the rules reports the code as
+/// `W_UNCLASSIFIED_DRIFT`, because a text hash is compared only then.
 #[test]
 fn hash_rules_version_rises_when_a_hash_changes() {
     let path = fixture_dir().join("hashes.txt");
