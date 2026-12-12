@@ -16,7 +16,8 @@ use crate::lock::{
 use crate::model::{Anchor, AnchorKind, Evidence};
 use crate::rules::{HashRules, Standing};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Declared, and so ordered, from the most severe to the least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Error,
@@ -42,7 +43,8 @@ pub struct Diagnostic {
 }
 
 /// The code of a lock record that differs from this build's hashes and that
-/// other hash rules wrote, so that the difference proves nothing.
+/// other hash rules wrote, so that the difference proves nothing. It's a
+/// warning at most, and never more severe than the drift that it might be.
 pub const HASH_RULES_CHANGED: &str = "W_HASH_RULES_CHANGED";
 
 const OLDER_RULES_HELP: &str = "run `ply check` with the Ply build that wrote the lock; if it reports no drift, run `ply ack` with this build";
@@ -109,6 +111,7 @@ impl Report {
             .or_else(|| all().next())?
             .help
             .clone();
+        let severity = all().map(|d| d.severity).min()?;
         let anchors = all().filter(|d| d.anchor.is_some()).count();
         let texts = all().count() - anchors;
         let docs: BTreeSet<&str> = all().filter_map(|d| d.doc.as_deref()).collect();
@@ -127,7 +130,7 @@ impl Report {
             ),
         };
         Some(Diagnostic {
-            severity: Severity::Warning,
+            severity,
             code: HASH_RULES_CHANGED,
             message: format!(
                 "Ply can't tell whether {what} changed: the hashes differ, but the lock doesn't show that the same hash rules wrote both"
@@ -406,23 +409,26 @@ pub fn verify(
                                 if (sig_changed || body_changed)
                                     && HashRules::standing(prev.rules.as_ref()) != Standing::Current
                                 {
-                                    if (sig_changed && sig_drift.is_some())
-                                        || (body_changed && body_setting.is_some())
-                                    {
-                                        emit(
-                                            &mut report,
-                                            Some(Severity::Warning),
-                                            HASH_RULES_CHANGED,
-                                            anchor.line,
-                                            Some(key.clone()),
-                                            format!(
-                                                "Ply can't tell whether `{}` changed: {}",
-                                                anchor.target,
-                                                HashRules::mismatch(prev.rules.as_ref())
-                                            ),
-                                            Some(rules_help(prev.rules.as_ref())),
-                                        );
-                                    }
+                                    // Either hash could hold a real change,
+                                    // so the stricter setting decides.
+                                    let possible = sig_drift
+                                        .filter(|_| sig_changed)
+                                        .into_iter()
+                                        .chain(body_setting.filter(|_| body_changed))
+                                        .min();
+                                    emit(
+                                        &mut report,
+                                        possible.map(|s| s.max(Severity::Warning)),
+                                        HASH_RULES_CHANGED,
+                                        anchor.line,
+                                        Some(key.clone()),
+                                        format!(
+                                            "Ply can't tell whether `{}` changed: {}",
+                                            anchor.target,
+                                            HashRules::mismatch(prev.rules.as_ref())
+                                        ),
+                                        Some(rules_help(prev.rules.as_ref())),
+                                    );
                                     if let Some(note) = retargeted {
                                         emit(
                                             &mut report,
@@ -586,7 +592,7 @@ pub fn verify(
                                     {
                                         emit(
                                             &mut report,
-                                            file_drift.map(|_| Severity::Warning),
+                                            file_drift.map(|s| s.max(Severity::Warning)),
                                             HASH_RULES_CHANGED,
                                             anchor.line,
                                             Some(key.clone()),
@@ -1164,6 +1170,98 @@ mod tests {
         assert!(check(&body, &PlyConfig::default()).has(HASH_RULES_CHANGED));
         let signature = CODE.replace("amount: u64", "amount: u32");
         assert!(check(&signature, &cfg).has(HASH_RULES_CHANGED));
+    }
+
+    /// A doubt about drift can't matter more than the drift itself. If it did,
+    /// an upgrade would fail `ply check --strict` over a body edit behind an
+    /// advisory doc, which ADR-003 makes a note.
+    #[test]
+    fn uncertain_drift_is_never_more_severe_than_the_drift_it_stands_for() {
+        let root = std::env::temp_dir().join(format!("ply-hash-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.yml");
+        let doc = |kind: &str, anchor: &str| {
+            format!("---\nid: {kind}/x\nkind: {kind}\n---\n# X\n\n[[{anchor}]]\n")
+        };
+        let signature = CODE.replace("amount: u64", "amount: u32");
+        let body = CODE.replace("{ amount }", "{ amount + 1 }");
+        let (sym, yml) = ("sym:Billing::charge", "file:a.yml");
+        type Set = fn(&mut PlyConfig, String);
+        let cases: [(&str, &str, &str, Set); 4] = [
+            ("spec", sym, &signature, |c, v| c.drift.signature_drift = v),
+            ("invariant", sym, &body, |c, v| c.drift.body_drift = v),
+            ("spec", sym, &body, |c, v| c.drift.advisory_body_drift = v),
+            ("spec", yml, CODE, |c, v| c.drift.file_drift = v),
+        ];
+        let levels = [
+            ("error", Some(Severity::Error), Some(Severity::Warning)),
+            ("warn", Some(Severity::Warning), Some(Severity::Warning)),
+            ("note", Some(Severity::Note), Some(Severity::Note)),
+            ("off", None, None),
+        ];
+        let mut found = Vec::new();
+        for (kind, anchor, code, set) in cases {
+            for (level, proven, uncertain) in levels {
+                let raw = doc(kind, anchor);
+                let kg = graph(&[("docs/x.md", &raw)]);
+                std::fs::write(&file, "a: 1\n").unwrap();
+                let lock = LockState::Loaded(build_lock(&root, &kg, &index(CODE)));
+                std::fs::write(&file, "a: 2\n").unwrap();
+                let mut cfg = PlyConfig::default();
+                set(&mut cfg, level.to_string());
+                let severity = |lock: &LockState| {
+                    let report = verify(&root, &kg, &index(code), lock, &cfg);
+                    assert!(report.diagnostics.len() < 2, "{:?}", report.diagnostics);
+                    report.diagnostics.first().map(|d| d.severity)
+                };
+                let got = (severity(&lock), severity(&written_by(&lock, None)));
+                found.push((anchor, level, got, (proven, uncertain)));
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(found.len(), 16);
+        for (anchor, level, got, expected) in found {
+            assert_eq!(got, expected, "{anchor} at {level}");
+        }
+    }
+
+    /// When both hashes differ, either could hold the real change, so the
+    /// stricter of the two settings decides.
+    #[test]
+    fn uncertain_drift_takes_the_stricter_setting_when_both_hashes_differ() {
+        let both = CODE
+            .replace("amount: u64", "amount: u32")
+            .replace("{ amount }", "{ amount + 1 }");
+        let lock = written_by(&acked(DOCS, CODE), None);
+        for (signature, body) in [("note", "warn"), ("warn", "note")] {
+            let mut cfg = PlyConfig::default();
+            cfg.drift.signature_drift = signature.into();
+            cfg.drift.body_drift = body.into();
+            let root = Path::new("/nonexistent");
+            let report = verify(root, &graph(DOCS), &index(&both), &lock, &cfg);
+            let found: Vec<_> = report.diagnostics.iter().map(|d| d.severity).collect();
+            assert_eq!(found, [Severity::Warning], "{signature} {body}");
+        }
+    }
+
+    /// The one item that stands for every record must fail `--strict` when any
+    /// record does, and must not when none does.
+    #[test]
+    fn the_hash_rules_summary_is_as_severe_as_its_worst_record() {
+        let spec = "---\nid: spec/b\nkind: spec\n---\n# B\n\n[[sym:Billing::charge]]\n";
+        let changed = CODE.replace("{ amount }", "{ amount + 1 }");
+        let check = |docs: &[(&str, &str)]| {
+            let report = run(docs, &changed, &written_by(&acked(docs, CODE), None));
+            let shown: Vec<_> = report.collapsed().iter().map(|d| d.severity).collect();
+            (shown, report.passes(true))
+        };
+        let advisory = ("docs/b.md", spec);
+        assert_eq!(check(&[advisory]), (vec![Severity::Note], true));
+        assert_eq!(
+            check(&[advisory, DOCS[0]]),
+            (vec![Severity::Warning], false)
+        );
     }
 
     /// Hundreds of anchors can share this one cause. A list of them would hide
