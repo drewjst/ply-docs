@@ -1433,11 +1433,12 @@ fn cmd_context(
     }
 
     println!(
-        "# Ply Context Bundle ({} / {} tokens · naive repo docs: {} tokens · pruned: {})\n",
+        "# Ply Context Bundle ({} / {} tokens · naive repo docs: {} tokens · pruned: {} · excluded: {})\n",
         compiled.tokens_used,
         compiled.token_budget,
         compiled.naive_repo_doc_tokens,
-        compiled.pruned_inactive_docs
+        compiled.pruned_inactive_docs,
+        compiled.excluded_docs
     );
     if compiled.over_budget {
         println!(
@@ -1461,7 +1462,7 @@ fn cmd_context(
     }
 
     if !compiled.omitted.is_empty() {
-        println!("---\n## Omitted: relevant docs that did not fit the budget\n");
+        println!("---\n## Omitted: docs left out of this bundle\n");
         for doc in &compiled.omitted {
             println!(
                 "- [{}] {} (`{}`, ~{} tokens, {:?}): {}",
