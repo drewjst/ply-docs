@@ -1674,9 +1674,10 @@ fn has_nested_git(canon_root: &Path, rel: &Path) -> bool {
 /// the path on the command line, such as `--for `, and is empty for a
 /// positional argument; errors quote it with the path.
 ///
-/// Containment is checked lexically before touching the filesystem so an
-/// out-of-repo path never probes host file existence and never discloses the
-/// host path of the repository root. Relative paths resolve against `cwd` first
+/// Containment is checked lexically first. An absolute path that fails that
+/// check is inside only when a link leads it into the repository. The error for
+/// any other path is the same whether or not the path exists, and it never
+/// discloses the host path of the repository root. Relative paths resolve against `cwd` first
 /// when `cwd` is inside `root`, then against `root`. In-repo symlinks emit both
 /// their lexical and canonical repo-relative paths (deduplicated) so anchors on
 /// the link path and symbols in the target file both match.
@@ -1732,6 +1733,21 @@ fn target_paths_from(
                 .or_else(|_| norm.strip_prefix(&lexical_root))
                 .ok()
                 .map(Path::to_path_buf)
+                // A link outside the repository can lead into it, as `/tmp`
+                // does on macOS. The shortest ancestor that resolves inside
+                // the repository replaces the link.
+                .or_else(|| {
+                    let (dir, inside) = norm
+                        .ancestors()
+                        .filter_map(|dir| {
+                            let canon = dir.canonicalize().ok()?;
+                            let inside = canon.strip_prefix(&canon_root).ok()?;
+                            Some((dir, inside.to_path_buf()))
+                        })
+                        .last()?;
+                    let rest = norm.strip_prefix(dir).ok()?;
+                    Some(normalize_lexical(&inside.join(rest)))
+                })
             else {
                 return Err(outside_err(arg));
             };
@@ -3088,6 +3104,48 @@ mod tests {
         assert!(nested.unwrap_err().to_string().contains(".git"));
 
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// An editor or a hook passes the spelling of a path that it has, and that
+    /// spelling can reach the repository through a link, as `/tmp` does on
+    /// macOS. The file is inside the repository, so it must not be refused.
+    #[cfg(unix)]
+    #[test]
+    fn target_paths_accepts_an_absolute_path_that_a_link_leads_into_the_repo() {
+        let base = env::temp_dir().join(format!("ply-cli-target-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/real.rs"), "").unwrap();
+        std::os::unix::fs::symlink("real.rs", repo.join("src/link.rs")).unwrap();
+        std::os::unix::fs::symlink(&repo, base.join("to-root")).unwrap();
+        std::os::unix::fs::symlink(repo.join("src"), base.join("to-src")).unwrap();
+        fs::write(base.join("secret.rs"), "").unwrap();
+        // Root discovery hands over the canonical spelling.
+        let root = repo.canonicalize().unwrap();
+        let resolve = |path: &str| {
+            let arg = base.join(path).to_string_lossy().to_string();
+            target_paths_from(&root, None, "--for ", &[arg]).map_err(|e| e.to_string())
+        };
+
+        let through_root = resolve("to-root/src/real.rs");
+        let link_kept = resolve("to-root/src/link.rs");
+        let through_dir = resolve("to-src/real.rs");
+        let dir_itself = resolve("to-src");
+        let missing = resolve("to-root/src/gone.rs");
+        let outside = resolve("secret.rs");
+        let outside_missing = resolve("nothing.rs");
+        let climbs_out = resolve("to-root/../secret.rs");
+        fs::remove_dir_all(&base).unwrap();
+
+        assert_eq!(through_root.unwrap(), ["src/real.rs"]);
+        assert_eq!(link_kept.unwrap(), ["src/link.rs", "src/real.rs"]);
+        assert_eq!(through_dir.unwrap(), ["src/real.rs"]);
+        assert_eq!(dir_itself.unwrap(), ["src"]);
+        assert!(missing.unwrap_err().contains("does not exist"));
+        for refused in [outside, outside_missing, climbs_out] {
+            assert!(refused.unwrap_err().contains("outside the repository"));
+        }
     }
 
     /// Invalid git ref syntax is rejected before invoking git, and a shallow
