@@ -16,16 +16,17 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::config_diff::{config_not_compared, weakened_settings};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
-use ply_core::report::{clean_summary, noted_drift_line};
+use ply_core::report::{clean_summary, noted_drift_line, tracked_files_clause};
+use ply_core::tracked::{tracked_files, EarlierLock};
 use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
 mod render_cmd;
 
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
     parse_document_str, parse_lock, render_job_summary_markdown, render_pr_markdown_with,
-    unified_diff, unified_diff_paths, verify, write_lock_atomic, AnchorKind, Diagnostic,
-    DriftEvidence, DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState,
-    PlyConfig, PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
+    unified_diff, unified_diff_paths, verify, write_lock_atomic, AnchorKind, ChangedFiles,
+    Diagnostic, DriftEvidence, DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff,
+    LockState, PlyConfig, PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
 };
 
 /// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
@@ -810,43 +811,114 @@ fn base_config(root: &Path, commit: &str) -> Result<PlyConfig> {
     }
 }
 
+/// One file that differs between a commit and the working tree. A renamed file
+/// is one file with two paths. Each path is relative to the Ply root, and
+/// `None` when that side has no such file or has it outside the Ply root.
+#[derive(Debug, PartialEq, Eq)]
+struct ChangedFile {
+    base: Option<String>,
+    head: Option<String>,
+}
+
+/// Every file of the git repository that differs between `commit` and the
+/// working tree, including files outside the Ply root. Git leaves out files
+/// that it doesn't track.
+fn changed_files(root: &Path, commit: &str) -> Result<Vec<ChangedFile>> {
+    let git = |args: &[&str]| -> Result<String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .context("failed to run git")?;
+        if !out.status.success() {
+            bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let prefix = git(&["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.trim_end_matches('\n');
+    let listed = git(&[
+        "-c",
+        "diff.relative=false",
+        "diff",
+        "-M",
+        "-z",
+        "--name-status",
+        commit,
+        "--",
+    ])?;
+
+    let in_root = |path: &str| path.strip_prefix(prefix).map(str::to_string);
+    let mut fields = listed.split_terminator('\0');
+    let mut files = Vec::new();
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        files.push(match status.chars().next() {
+            Some('A') => ChangedFile {
+                base: None,
+                head: in_root(path),
+            },
+            Some('D') => ChangedFile {
+                base: in_root(path),
+                head: None,
+            },
+            Some('R') => ChangedFile {
+                base: in_root(path),
+                head: fields.next().and_then(in_root),
+            },
+            _ => ChangedFile {
+                base: in_root(path),
+                head: in_root(path),
+            },
+        });
+    }
+    Ok(files)
+}
+
 /// Lists repository-relative paths at `commit` that were deleted, renamed, or
 /// modified relative to the working tree, used to locate symbols that moved
 /// across files.
 fn changed_base_paths(root: &Path, commit: &str) -> Vec<String> {
-    let Ok(out) = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "-M",
-            "--name-status",
-            "--relative",
-            commit,
-            "--",
-        ])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    let mut paths = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let mut fields = line.split('\t');
-        let Some(status) = fields.next() else {
-            continue;
+    changed_files(root, commit)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|file| file.base)
+        .collect()
+}
+
+/// Counts the files that differ between `base` and the working tree, and the
+/// ones among them that hold something the lock records on either side. `old`
+/// and `old_cfg` are the lock and the settings at `base`.
+fn count_changed_files(
+    root: &Path,
+    base: &str,
+    old: &Lock,
+    old_cfg: &PlyConfig,
+    kg: &KnowledgeGraph,
+    syms: &SymbolIndex,
+) -> Result<ChangedFiles> {
+    let changed = changed_files(root, base)?;
+    let at_head = tracked_files(root, kg, syms);
+    let at_base = EarlierLock::new(root, old_cfg, old);
+    let mut tracked = 0;
+    for file in &changed {
+        let on_head = file.head.as_ref().is_some_and(|p| at_head.contains(p));
+        let on_base = || match &file.base {
+            None => Ok(false),
+            Some(path) => at_base.tracks(path, || match git_show_file(root, base, path)? {
+                BaseFile::Text(text) => Ok(Some(text)),
+                BaseFile::Binary => Ok(None),
+                BaseFile::Missing => bail!("git can't read `{path}` at the base"),
+            }),
         };
-        if let Some(old_path) = fields.next() {
-            if status.starts_with('D') || status.starts_with('R') || status.starts_with('M') {
-                paths.push(old_path.to_string());
-            }
+        if on_head || on_base()? {
+            tracked += 1;
         }
     }
-    paths
+    Ok(ChangedFiles {
+        total: changed.len(),
+        tracked,
+    })
 }
 
 /// Extracts 1-based inclusive line range `start..=end` from `src`.
@@ -913,8 +985,9 @@ fn build_diff_report_with_syms(
     }
     // `verify` reads the branch's own `ply.toml`, so a branch that weakens it
     // passes the check that it weakened.
-    let weakened = match base_config(root, &resolved_base) {
-        Ok(base_cfg) => weakened_settings(root, &base_cfg, &cfg),
+    let base_cfg = base_config(root, &resolved_base);
+    let weakened = match &base_cfg {
+        Ok(base_cfg) => weakened_settings(root, base_cfg, &cfg),
         Err(err) => vec![config_not_compared(&format!("{err:#}"))],
     };
     verify_report.diagnostics.extend(weakened);
@@ -948,6 +1021,18 @@ fn build_diff_report_with_syms(
         &kg,
         &docs_with_altered_text(&pr_report, &verify_report),
     )?;
+    // The count says how much the report covers. It isn't a finding, so a
+    // failure to count leaves the findings and the gate as they are, and the
+    // report says that the count is missing.
+    let old_cfg = base_cfg.as_ref().unwrap_or(&cfg);
+    pr_report.changed_files =
+        match count_changed_files(root, &resolved_base, &old, old_cfg, &kg, &syms) {
+            Ok(count) => Some(count),
+            Err(err) => {
+                eprintln!("note: can't count the changed files that Ply tracks: {err:#}");
+                None
+            }
+        };
     Ok((kg, syms, pr_report))
 }
 
@@ -1385,6 +1470,7 @@ fn cmd_diff(root: &Path, base: &str, opts: DiffOptions) -> Result<ExitCode> {
                 if let Some(line) = noted_drift_line(&report) {
                     println!("{line}");
                 }
+                println!("{}.", tracked_files_clause(&report));
                 if !report.unacknowledged.is_empty() {
                     println!("unacknowledged:");
                     for item in &report.unacknowledged {
@@ -2069,6 +2155,353 @@ mod tests {
             md.contains("no binding rules or documented code were touched"),
             "{md}"
         );
+    }
+
+    /// A repository whose `main` holds, next to the binding doc on `charge`,
+    /// an advisory doc that anchors a function in a crate of its own, a script,
+    /// and a directory, and files that no doc anchors. `feature` is checked out.
+    fn tracking_fixture(name: &str) -> PathBuf {
+        let root = init_fixture_repo(name);
+        for (rel, text) in [
+            (
+                "ply.toml",
+                "[project]\nname = \"fixture\"\ndocs = [\"docs\"]\ncode = [\".\"]\n",
+            ),
+            (
+                "docs/notes.md",
+                "# Notes\n\n[[sym:fee]], [[file:eval/lib.sh]], and [[file:folder]].\n",
+            ),
+            (
+                "crates/fees/Cargo.toml",
+                "[package]\nname = \"fee-rules\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "crates/fees/src/lib.rs",
+                "pub fn fee() -> u64 {\n    1\n}\n",
+            ),
+            ("eval/lib.sh", "echo anchored by its path\n"),
+            ("eval/other.sh", "echo anchored by nothing\n"),
+            ("folder/inside.sh", "echo in an anchored directory\n"),
+            ("vendor/pay.rs", "pub fn charge() {}\n"),
+        ] {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "more docs and code"]);
+        git(&root, &["checkout", "-b", "feature"]);
+        root
+    }
+
+    /// Commits `change` alone on top of `main`, and gives the report on it
+    /// with the number of tracked files and of changed files.
+    fn report_on(root: &Path, change: &dyn Fn(&Path)) -> (String, PrReport, (usize, usize)) {
+        git(root, &["reset", "-q", "--hard", "main"]);
+        change(root);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "change"]);
+        let (kg, report) = build_diff_report(root, "main", false).unwrap();
+        let count = report.changed_files.unwrap();
+        let count = (count.tracked, count.total);
+        (render_pr_markdown(&report, &kg), report, count)
+    }
+
+    fn append(root: &Path, rel: &str, text: &str) {
+        let old = fs::read_to_string(root.join(rel)).unwrap_or_default();
+        fs::write(root.join(rel), old + text).unwrap();
+    }
+
+    /// One row of a table of changes: what it does, the change, and the
+    /// expected number of tracked files and of changed files.
+    type CountCase<'a> = (&'a str, &'a dyn Fn(&Path), (usize, usize));
+
+    fn assert_counts(root: &Path, cases: &[CountCase]) {
+        for (what, change, expected) in cases {
+            let (md, _, count) = report_on(root, *change);
+            assert_eq!(count, *expected, "{what}:\n{md}");
+            // Each report says so, whether or not it found anything.
+            let (tracked, total) = expected;
+            let clause =
+                format!("Ply tracks code or rules in {tracked} of the {total} changed file");
+            assert!(md.contains(&clause), "{what}:\n{md}");
+        }
+    }
+
+    /// On a pull request with 106 changed files, the report said "All clear"
+    /// while Ply compared none of them. A reviewer has to be able to tell that
+    /// from a change that was compared and left every doc true. It stays a
+    /// statement: the strictest gate passes.
+    #[test]
+    fn a_change_that_ply_does_not_track_is_not_called_all_clear() {
+        let root = tracking_fixture("tracks-none");
+        let (md, report, count) = report_on(&root, &|root| {
+            append(root, "docs/notes.md", "\nAn advisory doc's text.\n");
+            append(root, "eval/other.sh", "echo edited\n");
+            append(root, "eval/new.sh", "echo added\n");
+        });
+        let gate = diff_gate(&root, FailOn::Strict);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(count, (0, 3));
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(
+            md,
+            "Ply: **No tracked files changed** — Ply tracks code or rules in 0 of the 3 changed files, so this report says nothing about them (compared against `main`)."
+        );
+        let text = clean_summary(&report);
+        assert!(text.contains("in 0 of the 3 changed files"), "{text}");
+        assert!(!text.contains("were touched"), "{text}");
+        assert_eq!(gate, ExitCode::SUCCESS);
+    }
+
+    /// "All clear" stays for a change that Ply can speak for: at least one
+    /// changed file holds something that a doc anchors, and that part is
+    /// unchanged. Files that only `main` changed aren't part of the change.
+    #[test]
+    fn a_clean_report_counts_the_changed_files_that_ply_tracks() {
+        let root = tracking_fixture("tracks-some");
+        let beside_charge = |root: &Path| append(root, "src/lib.rs", "pub fn other() {}\n");
+        let (all, report, all_count) = report_on(&root, &beside_charge);
+        let text = clean_summary(&report);
+        let (some, _, some_count) = report_on(&root, &|root| {
+            beside_charge(root);
+            append(root, "eval/other.sh", "echo edited\n");
+            append(root, "README.md", "# Fixture\n");
+        });
+
+        // The base has no record of a file that the branch adds and anchors.
+        let (_, _, added_count) = report_on(&root, &|root| {
+            append(root, "src/added.rs", "pub fn added() {}\n");
+            append(root, "docs/notes.md", "\n[[sym:added]]\n");
+        });
+        report_on(&root, &|root| {
+            beside_charge(root);
+            append(root, "eval/other.sh", "echo edited\n");
+            append(root, "README.md", "# Fixture\n");
+        });
+
+        git(&root, &["checkout", "-q", "main"]);
+        append(&root, "src/later.rs", "pub fn later() {}\n");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "only on main"]);
+        git(&root, &["checkout", "-q", "feature"]);
+        let (_, after_main_moved) = build_diff_report(&root, "main", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(all_count, (1, 1));
+        assert_eq!(
+            all,
+            "Ply: **All clear** — no binding rules or documented code were touched. Ply tracks code or rules in 1 of the 1 changed file (compared against `main`)."
+        );
+        assert!(text.contains("were touched"), "{text}");
+        assert!(text.contains("in 1 of the 1 changed file."), "{text}");
+        assert_eq!(some_count, (1, 3));
+        assert_eq!(added_count, (1, 2));
+        assert!(some.starts_with("Ply: **All clear**"), "{some}");
+        let count = after_main_moved.changed_files.unwrap();
+        assert_eq!((count.tracked, count.total), (1, 3));
+    }
+
+    /// The branch has no file to look at, so the count comes from the lock at
+    /// the base. A change that deletes what a doc cites gets a finding, and a
+    /// count of 0 next to it would contradict the finding.
+    #[test]
+    fn a_deleted_file_counts_by_what_the_base_recorded_in_it() {
+        fn delete(rel: &'static str) -> impl Fn(&Path) {
+            move |root| fs::remove_file(root.join(rel)).unwrap()
+        }
+        let root = tracking_fixture("tracks-deleted");
+        assert_counts(
+            &root,
+            &[
+                ("the anchored function", &delete("src/lib.rs"), (1, 1)),
+                (
+                    "the crate of the anchored function, with its manifest",
+                    &|root| fs::remove_dir_all(root.join("crates/fees")).unwrap(),
+                    (1, 2),
+                ),
+                (
+                    "the function and its anchor, acknowledged",
+                    &|root| {
+                        fs::remove_file(root.join("crates/fees/src/lib.rs")).unwrap();
+                        fs::write(root.join("docs/notes.md"), "# Notes\n").unwrap();
+                        assert_eq!(cmd_ack(root, &[], false).unwrap(), ExitCode::SUCCESS);
+                    },
+                    // The function's file, the advisory doc, and the lock.
+                    (1, 3),
+                ),
+                ("the anchored script", &delete("eval/lib.sh"), (1, 1)),
+                (
+                    "the binding doc",
+                    &delete("docs/invariants/charge.md"),
+                    (1, 1),
+                ),
+                ("an advisory doc", &delete("docs/notes.md"), (0, 1)),
+                ("an unanchored script", &delete("eval/other.sh"), (0, 1)),
+                (
+                    "a file that the index skips, with a function of the same name",
+                    &delete("vendor/pay.rs"),
+                    (0, 1),
+                ),
+                (
+                    "only the function, from a file that stays",
+                    &|root| fs::write(root.join("src/lib.rs"), "pub fn other() {}\n").unwrap(),
+                    (1, 1),
+                ),
+            ],
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// GitHub counts a renamed file once, and so does the report. Either path
+    /// makes the file tracked: an anchor that names the old path breaks, which
+    /// is a finding about this file.
+    #[test]
+    fn a_renamed_file_counts_once() {
+        fn rename(from: &'static str, to: &'static str) -> impl Fn(&Path) {
+            move |root| fs::rename(root.join(from), root.join(to)).unwrap()
+        }
+        let root = tracking_fixture("tracks-renamed");
+        assert_counts(
+            &root,
+            &[
+                (
+                    "the anchored function's file",
+                    &rename("src/lib.rs", "src/main.rs"),
+                    (1, 1),
+                ),
+                (
+                    "the binding doc",
+                    &rename("docs/invariants/charge.md", "docs/invariants/fees.md"),
+                    (1, 1),
+                ),
+                (
+                    "a script that a doc anchors by its old path",
+                    &rename("eval/lib.sh", "eval/common.sh"),
+                    (1, 1),
+                ),
+                (
+                    "an unanchored script",
+                    &rename("eval/other.sh", "eval/another.sh"),
+                    (0, 1),
+                ),
+            ],
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// An anchor on a directory checks that the directory exists and compares
+    /// nothing inside it, which `ply check` says in `N_DIRECTORY_NOT_HASHED`.
+    /// Counting the files inside as tracked would turn an edit that Ply never
+    /// looked at into an all clear.
+    #[test]
+    fn a_file_in_an_anchored_directory_is_not_counted_as_tracked() {
+        let root = tracking_fixture("tracks-directory");
+        let (inside, inside_report, inside_count) =
+            report_on(&root, &|root| append(root, "folder/inside.sh", "exit 1\n"));
+        let (_, by_path_report, by_path_count) =
+            report_on(&root, &|root| append(root, "eval/lib.sh", "exit 1\n"));
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(inside_report.is_clean(), "{inside_report:?}");
+        assert_eq!(inside_count, (0, 1));
+        assert!(
+            inside.starts_with("Ply: **No tracked files changed**"),
+            "{inside}"
+        );
+        // The same edit under an anchor that names the file is a finding.
+        assert_eq!(by_path_report.unacknowledged.len(), 1);
+        assert_eq!(by_path_count, (1, 1));
+    }
+
+    /// Zero ceremony: a repository that never ran `ply init` gets a report too,
+    /// and the report doesn't claim that anything was compared.
+    #[test]
+    fn a_repository_without_ply_toml_or_anchors_gets_the_count() {
+        let root = init_fixture_repo("tracks-no-config");
+        git(&root, &["rm", "-rq", "ply.toml", ".ply", "docs/invariants"]);
+        append(&root, "README.md", "# Fixture\n");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "plain repository"]);
+        git(&root, &["checkout", "-qb", "feature"]);
+        let (md, _, count) = report_on(&root, &|root| {
+            append(root, "src/lib.rs", "pub fn other() {}\n");
+            append(root, "README.md", "More.\n");
+        });
+        let gate = diff_gate(&root, FailOn::Strict);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(count, (0, 2));
+        assert!(md.starts_with("Ply: **No tracked files changed**"), "{md}");
+        assert_eq!(gate, ExitCode::SUCCESS);
+    }
+
+    /// In a monorepo, Ply reads one folder, and the reviewer reads the whole
+    /// pull request. Counting only the folder's files would hide the rest. A
+    /// path outside it must not be taken for a tracked path inside it, whatever
+    /// `diff.relative` says.
+    #[test]
+    fn files_outside_the_ply_root_count_as_changed_and_not_as_tracked() {
+        let top = init_fixture_repo("tracks-monorepo");
+        let ply_root = top.join("apps/billing");
+        fs::create_dir_all(&ply_root).unwrap();
+        for name in ["ply.toml", ".ply", "docs", "src", "Cargo.toml"] {
+            fs::rename(top.join(name), ply_root.join(name)).unwrap();
+        }
+        append(&top, "src.rs", "pub fn top() {}\n");
+        fs::create_dir_all(top.join("src")).unwrap();
+        append(&top, "src/lib.rs", "pub fn top() {}\n");
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", "monorepo"]);
+        git(&top, &["config", "diff.relative", "true"]);
+        git(&top, &["checkout", "-qb", "feature"]);
+
+        append(&top, "src/lib.rs", "pub fn other() {}\n");
+        append(&top, "src.rs", "pub fn other() {}\n");
+        git(&top, &["commit", "-qam", "outside the Ply root"]);
+        let (_, outside) = build_diff_report(&ply_root, "main", false).unwrap();
+        append(&ply_root, "src/lib.rs", "pub fn other() {}\n");
+        git(&top, &["commit", "-qam", "inside the Ply root"]);
+        let (_, both) = build_diff_report(&ply_root, "main", false).unwrap();
+        fs::remove_dir_all(&top).unwrap();
+
+        let count = |report: PrReport| report.changed_files.map(|c| (c.tracked, c.total));
+        assert_eq!(count(outside), Some((0, 2)));
+        assert_eq!(count(both), Some((1, 3)));
+    }
+
+    /// A partial clone can lack the file that the count needs. A number that
+    /// leaves the file out would be wrong, and an error would fail a job that
+    /// has nothing to do with the count, so the report says that it has none.
+    #[test]
+    fn a_count_that_git_cannot_finish_is_left_out_and_fails_nothing() {
+        let root = tracking_fixture("tracks-missing-blob");
+        let drop_function =
+            |root: &Path| fs::write(root.join("src/lib.rs"), "pub fn other() {}\n").unwrap();
+        let (_, counted, _) = report_on(&root, &drop_function);
+
+        let blob = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "main:src/lib.rs"])
+            .output()
+            .unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap();
+        let (dir, file) = blob.trim().split_at(2);
+        fs::remove_file(root.join(".git/objects").join(dir).join(file)).unwrap();
+        let (kg, uncounted) = build_diff_report(&root, "main", false).unwrap();
+        let md = render_pr_markdown(&uncounted, &kg);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(uncounted.changed_files, None);
+        assert_eq!(uncounted.unacknowledged, counted.unacknowledged);
+        assert!(
+            md.contains("Ply couldn't count the changed files that it tracks"),
+            "{md}"
+        );
+        assert!(!md.contains(" of the "), "{md}");
     }
 
     #[test]
