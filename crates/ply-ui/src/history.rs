@@ -2,9 +2,10 @@
 //!
 //! The lock records hashes, not text. To show what changed since someone
 //! acknowledged an anchor, Ply walks back through the commits that changed
-//! the anchored file and stops at the first version whose hashes equal the
-//! lock record. A match is exact by construction: the text that Ply shows is
-//! text that hashes to what the lock holds. When no version within the search
+//! the anchored file and stops at the first version that the lock record
+//! describes: its source text has the recorded hash, or its signature and body
+//! do. A match is exact by construction: the text that Ply shows is text that
+//! hashes to what the lock holds. When no version within the search
 //! depth matches, Ply says so instead of guessing.
 
 use std::path::Path;
@@ -44,6 +45,10 @@ pub struct AckedVersion {
 ///
 /// A symbol is matched first by the fully qualified name in the lock record,
 /// then by resolving `anchor` in that version of the file.
+///
+/// The hash of the source text finds the version whichever rules wrote the
+/// record. It isn't enough alone: after `ply ack`, someone can format the code
+/// before the commit, and then git never holds the text that was acknowledged.
 pub fn find_acknowledged_symbol(
     root: &Path,
     rel: &str,
@@ -62,7 +67,8 @@ pub fn find_acknowledged_symbol(
                 _ => return None,
             },
         };
-        if symbol.sig_hash != record.sig || symbol.body_hash != record.body {
+        let same_text = record.src.as_ref() == Some(&symbol.text_hash);
+        if !same_text && (&symbol.sig_hash, &symbol.body_hash) != (&record.sig, &record.body) {
             return None;
         }
         Some((

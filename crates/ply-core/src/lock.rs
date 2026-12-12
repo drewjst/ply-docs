@@ -567,11 +567,17 @@ pub struct LockDiff {
     pub binding_removed: Vec<String>,
     /// Anchors whose symbol hashes changed and were acknowledged.
     pub reacked: Vec<Reack>,
+    /// How many records of a symbol changed only because other hash rules wrote
+    /// them again: the source text behind them is the one that was already
+    /// acknowledged, so nobody accepted anything in them. A record counts even
+    /// if its hashes are equal, because the name of its rules changed.
+    pub carried_over: usize,
     /// File anchors, as `(doc ID, anchor)`, whose content changed and was acknowledged.
     pub files_reacked: Vec<(String, String)>,
     /// Records whose hashes changed together with the hash rules that wrote
-    /// them. Two such hashes can't be compared, so a change to the code or the
-    /// doc might be among them.
+    /// them, where the two don't both hold a hash of the source text. Such
+    /// records can't be compared, so a change to the code or the doc might be
+    /// among them.
     pub rehashed: Vec<Rehash>,
     pub anchors_added: Vec<(String, String)>,
     pub anchors_removed: Vec<(String, String)>,
@@ -583,11 +589,17 @@ pub struct Reack {
     pub anchor: String,
     pub signature_changed: bool,
     pub body_changed: bool,
+    /// Set instead of the preceding two when other hash rules wrote the earlier
+    /// record and the source text differs. That can be a code change,
+    /// formatting, or rules that read other text, as for
+    /// [`crate::verify::UNCLASSIFIED_DRIFT`].
+    pub text_changed: bool,
     /// Set when the anchor resolves to a different symbol than before.
     pub retargeted_from: Option<String>,
 }
 
-/// A record that other hash rules wrote again. See [`LockDiff::rehashed`].
+/// A record that other hash rules wrote again, so that Ply can't say whether the
+/// text behind it changed. See [`LockDiff::rehashed`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Rehash {
     pub doc: String,
@@ -596,8 +608,13 @@ pub struct Rehash {
 }
 
 impl LockDiff {
+    /// Whether the diff holds nothing that someone accepted. Records that were
+    /// only carried over to other hash rules don't count.
     pub fn is_empty(&self) -> bool {
-        self == &Self::default()
+        self == &Self {
+            carried_over: self.carried_over,
+            ..Self::default()
+        }
     }
 }
 
@@ -627,27 +644,48 @@ pub fn diff_locks(old: &Lock, new: &Lock) -> LockDiff {
     }
 
     for (key, record) in &new.binds {
-        match old.binds.get(key) {
-            None => diff.anchors_added.push(key.clone()),
-            Some(prev)
-                if (&prev.symbol, &prev.sig, &prev.body)
-                    == (&record.symbol, &record.sig, &record.body) => {}
-            // A new symbol name is news under any rules.
-            Some(prev)
-                if prev.symbol != record.symbol
-                    || HashRules::comparable(prev.rules.as_ref(), record.rules.as_ref()) =>
-            {
-                diff.reacked.push(Reack {
-                    doc: record.doc.clone(),
-                    anchor: record.anchor.clone(),
-                    signature_changed: prev.sig != record.sig,
-                    body_changed: prev.body != record.body,
-                    retargeted_from: (prev.symbol != record.symbol).then(|| prev.symbol.clone()),
-                });
+        let Some(prev) = old.binds.get(key) else {
+            diff.anchors_added.push(key.clone());
+            continue;
+        };
+        // A new symbol name is news under any rules.
+        let retargeted_from = (prev.symbol != record.symbol).then(|| prev.symbol.clone());
+        let mut reack = Reack {
+            doc: record.doc.clone(),
+            anchor: record.anchor.clone(),
+            signature_changed: prev.sig != record.sig,
+            body_changed: prev.body != record.body,
+            text_changed: false,
+            retargeted_from,
+        };
+        let hashes_differ = reack.signature_changed || reack.body_changed;
+        if !HashRules::comparable(prev.rules.as_ref(), record.rules.as_ref()) {
+            match (&prev.src, &record.src) {
+                (Some(before), Some(after)) if before == after => {
+                    if reack.retargeted_from.is_none() {
+                        diff.carried_over += 1;
+                        continue;
+                    }
+                    reack.signature_changed = false;
+                    reack.body_changed = false;
+                }
+                // Equal hashes say the same thing under any rules, so other
+                // text is then only formatting.
+                (Some(_), Some(_)) if hashes_differ => {
+                    reack.signature_changed = false;
+                    reack.body_changed = false;
+                    reack.text_changed = true;
+                }
+                _ if hashes_differ && reack.retargeted_from.is_none() => {
+                    diff.rehashed
+                        .push(rehash(&record.doc, Some(&record.anchor)));
+                    continue;
+                }
+                _ => {}
             }
-            Some(_) => diff
-                .rehashed
-                .push(rehash(&record.doc, Some(&record.anchor))),
+        }
+        if hashes_differ || reack.retargeted_from.is_some() {
+            diff.reacked.push(reack);
         }
     }
     for key in old.binds.keys() {
@@ -948,7 +986,8 @@ mod tests {
 
     /// After an upgrade, every record's hash can change at once. Listing those
     /// as drift that the author reviewed would be false, and leaving them out
-    /// would hide a code change made in the same pull request.
+    /// would hide a code change made in the same pull request. One record
+    /// without a hash of its source text is enough to make the two uncertain.
     #[test]
     fn records_from_other_rules_are_rehashed_not_acknowledged() {
         let mut old = with_file(
@@ -974,9 +1013,10 @@ mod tests {
         assert_eq!(same_rules.reacked.len(), 1);
 
         old.docs.values_mut().for_each(|r| r.rules = None);
-        old.binds
-            .values_mut()
-            .for_each(|r| r.rules = rules("rust-0"));
+        for record in old.binds.values_mut() {
+            record.rules = rules("rust-0");
+            record.src = None;
+        }
         old.files.values_mut().for_each(|r| r.rules = None);
         let anchors: Vec<Option<String>> = diff_locks(&old, &new)
             .rehashed
@@ -1014,6 +1054,109 @@ mod tests {
             .values_mut()
             .for_each(|r| r.rules = rules("go-1"));
         assert_eq!(diff_locks(&ported, &new).reacked.len(), 1);
+    }
+
+    /// An upgrade rewrites every record. The author reviewed none of them, so
+    /// a lock diff that calls them acknowledged, or asks a reviewer to look at
+    /// each, hides the few that matter.
+    #[test]
+    fn records_with_unchanged_text_are_carried_over() {
+        let new = lock(
+            &[],
+            &[
+                bind("inv/a", "sym:charge", "s1", "b1"),
+                bind("spec/b", "sym:refund", "s2", "b2"),
+            ],
+        );
+        for written_by in ["rust-0", "rust-99"] {
+            let mut old = new.clone();
+            for record in old.binds.values_mut() {
+                record.rules = rules(written_by);
+                record.sig = format!("{} by other rules", record.sig);
+                record.body = format!("{} by other rules", record.body);
+            }
+            let diff = diff_locks(&old, &new);
+            assert_eq!(diff.carried_over, 2);
+            assert!(diff.is_empty(), "nobody accepted anything: {diff:#?}");
+
+            // A new name is news although the text is the same, and Ply knows
+            // that the code didn't change with it.
+            for record in old.binds.values_mut() {
+                record.symbol = "billing::other".into();
+            }
+            let moved = diff_locks(&old, &new);
+            assert_eq!((moved.carried_over, moved.reacked.len()), (0, 2));
+            for r in &moved.reacked {
+                assert!(!r.signature_changed && !r.body_changed && !r.text_changed);
+                assert_eq!(r.retargeted_from.as_deref(), Some("billing::other"));
+            }
+        }
+        assert_eq!(diff_locks(&new, &new).carried_over, 0);
+
+        // Rules that change few hashes still change the line of every record
+        // in the lock file, and the count has to explain all of them.
+        let mut few = new.clone();
+        for record in few.binds.values_mut() {
+            record.rules = rules("rust-0");
+        }
+        few.binds.values_mut().next().unwrap().sig = "other".into();
+        let diff = diff_locks(&few, &new);
+        assert!(diff.is_empty());
+        assert_eq!(diff.carried_over, 2);
+    }
+
+    /// The author ran `ply ack` on an anchor whose text isn't the acknowledged
+    /// one. That's a decision that a reviewer has to see, and the hashes of two
+    /// rules can't say whether it was the signature or the body.
+    #[test]
+    fn a_text_change_under_new_rules_is_listed_as_acknowledged() {
+        let old_record = BindRecord {
+            rules: rules("rust-0"),
+            ..bind("inv/a", "sym:charge", "s1", "b1")
+        };
+        let new = lock(&[], &[bind("inv/a", "sym:charge", "s2", "b2")]);
+        for symbol in ["billing::charge", "billing::other"] {
+            let record = BindRecord {
+                symbol: symbol.into(),
+                ..old_record.clone()
+            };
+            let diff = diff_locks(&lock(&[], &[record]), &new);
+            assert_eq!(diff.carried_over, 0);
+            assert!(diff.rehashed.is_empty() && !diff.is_empty());
+            let [r] = diff.reacked.as_slice() else {
+                panic!("{diff:#?}");
+            };
+            assert!(r.text_changed && !r.signature_changed && !r.body_changed);
+            assert_eq!(r.retargeted_from.is_some(), symbol == "billing::other");
+        }
+
+        // The same rules wrote both, so the hashes say which part changed, and
+        // the text adds nothing.
+        let same_rules = lock(&[], &[bind("inv/a", "sym:charge", "s1", "b2")]);
+        let r = &diff_locks(&same_rules, &new).reacked[0];
+        assert!(r.signature_changed && !r.body_changed && !r.text_changed);
+        // The anchor points at another symbol with the same code.
+        let mut moved = new.clone();
+        moved.binds.values_mut().next().unwrap().symbol = "billing::other".into();
+        let r = &diff_locks(&moved, &new).reacked[0];
+        assert!(!r.signature_changed && !r.body_changed && !r.text_changed);
+        // Equal hashes say the same thing under any rules, whatever the text.
+        let formatted = BindRecord {
+            src: Some("the same code, formatted".into()),
+            rules: rules("rust-0"),
+            ..bind("inv/a", "sym:charge", "s2", "b2")
+        };
+        assert_eq!(
+            diff_locks(&lock(&[], std::slice::from_ref(&formatted)), &new),
+            LockDiff::default()
+        );
+        // So a symbol that also moved still has identical code.
+        let moved = BindRecord {
+            symbol: "billing::other".into(),
+            ..formatted
+        };
+        let r = &diff_locks(&lock(&[], &[moved]), &new).reacked[0];
+        assert!(!r.signature_changed && !r.body_changed && !r.text_changed);
     }
 
     /// The lock diff is how a reviewer sees that a change acknowledged drift or
