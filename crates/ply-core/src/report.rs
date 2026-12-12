@@ -8,12 +8,13 @@ use std::fmt::Write as _;
 use ply_ast::{Resolution, SymbolIndex};
 use serde::Serialize;
 
+use crate::config_diff::{is_config_code, CONFIG_NOT_COMPARED, ROOT_REMOVED, SETTING_WEAKENED};
 use crate::graph::KnowledgeGraph;
 use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
 use crate::parser::{heading_level, step_fence};
 use crate::rule_edit::{mark_words, RuleEdit};
-use crate::verify::{Report, Severity, HASH_RULES_CHANGED};
+use crate::verify::{Diagnostic, Report, Severity, HASH_RULES_CHANGED, STALE_REGION};
 
 /// Summary counts shown on the first line of the pull request report.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -31,6 +32,11 @@ pub struct PrReportCounts {
     /// so that the code might not have changed. Zero when an unacknowledged
     /// item already covers them.
     pub advisory_uncertain: usize,
+    /// Like `advisory_drift`, for binding docs, where drift is a note only
+    /// when a `[drift]` setting makes it one.
+    pub binding_notes: usize,
+    /// Like `advisory_uncertain`, for binding docs.
+    pub binding_uncertain: usize,
 }
 
 /// One unacknowledged finding reported by [`crate::verify()`] on the head commit.
@@ -83,8 +89,9 @@ pub enum FailOn {
     None,
     /// Fail when any unacknowledged error is present (broken/ambiguous anchor, signature drift).
     Errors,
-    /// Fail on any error, or any unacknowledged warning that affects a binding doc
-    /// (or a missing/legacy lock when binding docs exist).
+    /// Fail on any error, any unacknowledged warning that affects a binding doc
+    /// (or a missing/legacy lock when binding docs exist), or any setting in
+    /// `ply.toml` that checks less than at the base.
     Binding,
     /// Fail on any unacknowledged error or warning (matches `ply check --strict`).
     Strict,
@@ -148,6 +155,7 @@ impl PrReport {
             FailOn::Binding => !self.unacknowledged.iter().any(|item| {
                 item.severity == Severity::Error
                     || (item.is_binding && item.severity == Severity::Warning)
+                    || is_config_code(item.code)
                     || (matches!(item.code, "W_NO_LOCK" | "W_LEGACY_LOCK")
                         && (!self.binding_evidence.is_empty() || !self.binding_removed.is_empty()))
             }),
@@ -170,12 +178,15 @@ pub fn build_pr_report(
     // One Ply upgrade can leave hundreds of records that it can't compare, all
     // with one cause and one next step, so they are one item. It counts as
     // binding when any of the warnings among them belongs to a binding doc.
+    let on_binding = |d: &Diagnostic| {
+        d.doc.as_deref().is_some_and(|id| {
+            verify_report.binding_docs.contains_key(id) || base_binding_docs.contains(id)
+        })
+    };
     let hash_rules_on_binding = verify_report
         .diagnostics
         .iter()
-        .filter(|d| d.code == HASH_RULES_CHANGED && d.severity == Severity::Warning)
-        .filter_map(|d| d.doc.as_deref())
-        .any(|id| verify_report.binding_docs.contains_key(id) || base_binding_docs.contains(id));
+        .any(|d| d.code == HASH_RULES_CHANGED && d.severity == Severity::Warning && on_binding(d));
     let mut unacknowledged: Vec<UnacknowledgedItem> = verify_report
         .collapsed()
         .iter()
@@ -186,11 +197,10 @@ pub fn build_pr_report(
                     d.code,
                     "W_BINDING_DOC_REMOVED" | "W_UNAPPROVED_SUPERSESSION"
                 )
-                || d.doc.as_deref().is_some_and(|id| {
-                    kg.docs.get(id).is_some_and(Document::is_binding)
-                        || verify_report.binding_docs.contains_key(id)
-                        || base_binding_docs.contains(id)
-                });
+                || on_binding(d)
+                || d.doc
+                    .as_deref()
+                    .is_some_and(|id| kg.docs.get(id).is_some_and(Document::is_binding));
             UnacknowledgedItem {
                 severity: d.severity,
                 code: d.code,
@@ -205,10 +215,13 @@ pub fn build_pr_report(
         })
         .collect();
 
-    // Put binding docs first, then errors before warnings, then deterministic order.
+    // Put weakened settings first, because they can hide everything after
+    // them, then binding docs, then errors before warnings, then
+    // deterministic order.
     unacknowledged.sort_by(|a, b| {
-        b.is_binding
-            .cmp(&a.is_binding)
+        is_config_code(b.code)
+            .cmp(&is_config_code(a.code))
+            .then_with(|| b.is_binding.cmp(&a.is_binding))
             .then_with(|| severity_rank(a.severity).cmp(&severity_rank(b.severity)))
             .then_with(|| a.path.cmp(&b.path))
             .then_with(|| a.line.cmp(&b.line))
@@ -239,21 +252,28 @@ pub fn build_pr_report(
         + lock_diff.binding_removed.len()
         + lock_diff.rehashed.len();
 
-    let advisory_drift = verify_report
+    // `[drift]` in `ply.toml` can make drift on a binding doc a note, so a
+    // note doesn't show that its doc is advisory.
+    let (binding_drift, advisory_drift): (Vec<&Diagnostic>, Vec<&Diagnostic>) = verify_report
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Note && d.code.ends_with("_DRIFT"))
-        .count();
+        .partition(|d| on_binding(d));
 
-    let uncertain = verify_report
-        .diagnostics
+    let (mut binding_uncertain, mut advisory_uncertain): (Vec<&Diagnostic>, Vec<&Diagnostic>) =
+        verify_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == HASH_RULES_CHANGED)
+            .partition(|d| on_binding(d));
+    if binding_uncertain
         .iter()
-        .filter(|d| d.code == HASH_RULES_CHANGED);
-    let advisory_uncertain = if uncertain.clone().all(|d| d.severity == Severity::Note) {
-        uncertain.count()
-    } else {
-        0
-    };
+        .chain(&advisory_uncertain)
+        .any(|d| d.severity != Severity::Note)
+    {
+        binding_uncertain.clear();
+        advisory_uncertain.clear();
+    }
 
     let counts = PrReportCounts {
         unacknowledged: unacknowledged.len(),
@@ -261,8 +281,10 @@ pub fn build_pr_report(
         drift_acknowledged,
         binding_added: binding_added.len(),
         binding_removed: binding_removed.len(),
-        advisory_drift,
-        advisory_uncertain,
+        advisory_drift: advisory_drift.len(),
+        advisory_uncertain: advisory_uncertain.len(),
+        binding_notes: binding_drift.len(),
+        binding_uncertain: binding_uncertain.len(),
     };
 
     PrReport {
@@ -279,35 +301,58 @@ pub fn build_pr_report(
 }
 
 /// The whole report when [`PrReport::is_clean`] holds. It says that nothing
-/// was touched only when no anchor drifted at all.
+/// was touched only when no anchor drifted at all, and that no binding doc
+/// drifted only when none did.
 pub fn clean_summary(report: &PrReport) -> String {
-    match advisory_drift_line(report) {
+    match noted_drift_line(report) {
         None => "no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments).".to_string(),
+        Some(line) if notes_on_binding(report) => format!(
+            "nothing is reported above a note and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line}"
+        ),
         Some(line) => format!(
             "no binding doc drifted and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line}"
         ),
     }
 }
 
+/// Whether drift on a binding doc, or a difference that might be drift, is
+/// only a note.
+fn notes_on_binding(report: &PrReport) -> bool {
+    report.counts.binding_notes > 0 || report.counts.binding_uncertain > 0
+}
+
 /// What changed, or might have, under anchors where drift is a note, or
-/// `None` when nothing did.
-pub fn advisory_drift_line(report: &PrReport) -> Option<String> {
+/// `None` when nothing did. Binding docs come first and are named as such.
+pub fn noted_drift_line(report: &PrReport) -> Option<String> {
+    let counts = &report.counts;
     let mut parts = Vec::new();
-    match report.counts.advisory_drift {
-        0 => {}
-        n => parts.push(format!(
-            "The code under {} in advisory docs changed; `ply check` lists {} as {}.",
-            plural(n, "anchor", "anchors"),
-            if n == 1 { "it" } else { "them" },
-            if n == 1 { "a note" } else { "notes" },
-        )),
+    for (n, docs, why) in [
+        (
+            counts.binding_notes,
+            "binding",
+            ", because `[drift]` in `ply.toml` says so",
+        ),
+        (counts.advisory_drift, "advisory", ""),
+    ] {
+        if n > 0 {
+            parts.push(format!(
+                "The code under {} in {docs} docs changed; `ply check` lists {} as {}{why}.",
+                plural(n, "anchor", "anchors"),
+                if n == 1 { "it" } else { "them" },
+                if n == 1 { "a note" } else { "notes" },
+            ));
+        }
     }
-    match report.counts.advisory_uncertain {
-        0 => {}
-        n => parts.push(format!(
-            "Ply can't tell whether the code under {} in advisory docs changed, because other hash rules might have written the lock; `ply check` says so in a note.",
-            plural(n, "anchor", "anchors"),
-        )),
+    for (n, docs) in [
+        (counts.binding_uncertain, "binding"),
+        (counts.advisory_uncertain, "advisory"),
+    ] {
+        if n > 0 {
+            parts.push(format!(
+                "Ply can't tell whether the code under {} in {docs} docs changed, because other hash rules might have written the lock; `ply check` says so in a note.",
+                plural(n, "anchor", "anchors"),
+            ));
+        }
     }
     (!parts.is_empty()).then(|| parts.join(" "))
 }
@@ -831,6 +876,10 @@ fn unack_issue_label(code: &str) -> &'static str {
         "W_STALE_LOCK_ENTRY" => "Link removed",
         "W_NO_LOCK" | "W_LEGACY_LOCK" => "Lock missing",
         HASH_RULES_CHANGED => "Can't compare",
+        STALE_REGION => "Generated text differs",
+        SETTING_WEAKENED => "Check weakened",
+        ROOT_REMOVED => "Folder not read",
+        CONFIG_NOT_COMPARED => "Can't compare settings",
         _ => "Needs review",
     }
 }
@@ -966,6 +1015,10 @@ struct ReportAnalysis<'a> {
     /// one, so that an edit to the rule might be hidden there.
     rehashed_text_docs: BTreeSet<&'a str>,
     unapproved_supersession_count: usize,
+    /// Items about `ply.toml` checking less than at the base.
+    config_items: usize,
+    /// Whether those items say only that Ply couldn't compare the settings.
+    config_not_compared: bool,
     binding_anchors_removed_count: usize,
     binding_drift_docs: BTreeSet<&'a str>,
     ref_drift_docs: BTreeSet<&'a str>,
@@ -1098,6 +1151,17 @@ impl<'a> ReportAnalysis<'a> {
             .filter(|i| i.code == "W_UNAPPROVED_SUPERSESSION")
             .count();
 
+        let config_items = report
+            .unacknowledged
+            .iter()
+            .filter(|i| is_config_code(i.code))
+            .count();
+
+        let config_not_compared = report
+            .unacknowledged
+            .iter()
+            .any(|i| i.code == CONFIG_NOT_COMPARED);
+
         let unack_binding_alteration = report.unacknowledged.iter().any(|item| {
             matches!(
                 item.code,
@@ -1144,6 +1208,8 @@ impl<'a> ReportAnalysis<'a> {
             edited_only_docs,
             rehashed_text_docs,
             unapproved_supersession_count,
+            config_items,
+            config_not_compared,
             binding_anchors_removed_count,
             binding_drift_docs,
             ref_drift_docs,
@@ -1160,8 +1226,13 @@ impl<'a> ReportAnalysis<'a> {
         !self.high_scrutiny_acked_docs.is_empty() || self.unack_binding_alteration
     }
 
-    fn is_caution(&self) -> bool {
+    /// Whether a binding rule was altered or might have been.
+    fn rules_at_risk(&self) -> bool {
         self.is_altered() || !self.rehashed_text_docs.is_empty()
+    }
+
+    fn is_caution(&self) -> bool {
+        self.rules_at_risk() || self.config_items > 0
     }
 }
 
@@ -1233,8 +1304,14 @@ fn render_clean_markdown(report: &PrReport, opts: &RenderOptions<'_>) -> String 
         String::new()
     };
 
+    if notes_on_binding(report) {
+        let line = noted_drift_line(report).unwrap_or_default();
+        return format!(
+            "Ply: **Binding rules might be affected** — compared against {base}. {line}{summary_link}"
+        );
+    }
     if report.counts.advisory_uncertain > 0 {
-        let line = advisory_drift_line(report).unwrap_or_default();
+        let line = noted_drift_line(report).unwrap_or_default();
         return format!(
             "Ply: **No binding rules affected** — compared against {base}. {line}{summary_link}"
         );
@@ -1304,11 +1381,26 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
             ));
         }
 
+        if a.config_items > 0 {
+            policy_parts.push(if a.config_not_compared {
+                "settings in `ply.toml` that Ply can't compare with the base".to_string()
+            } else {
+                format!(
+                    "{} weakened in `ply.toml`",
+                    plural(a.config_items, "setting", "settings")
+                )
+            });
+        }
+
         let summary = join_english(&policy_parts);
         let altered = if a.is_altered() {
-            "were altered"
+            "binding rules were altered"
+        } else if a.rules_at_risk() {
+            "binding rules might have been altered"
+        } else if a.config_not_compared {
+            "`ply.toml` might check less than the base"
         } else {
-            "might have been altered"
+            "`ply.toml` checks less than the base"
         };
         let _ = writeln!(out, "> [!CAUTION]");
         if !report.unacknowledged.is_empty() {
@@ -1319,7 +1411,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
             };
             let _ = writeln!(
                 out,
-                "> **Ply: Pause and verify — binding rules {altered} and {needs_phrase}**"
+                "> **Ply: Pause and verify — {altered} and {needs_phrase}**"
             );
             if summary.is_empty() {
                 let _ = writeln!(
@@ -1334,7 +1426,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 );
             }
         } else {
-            let _ = writeln!(out, "> **Ply: Pause and verify — binding rules {altered}**");
+            let _ = writeln!(out, "> **Ply: Pause and verify — {altered}**");
             if summary.is_empty() {
                 let _ = writeln!(
                     out,
@@ -1449,6 +1541,8 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                     "lock records"
                 )
             );
+        } else if notes_on_binding(report) {
+            let _ = writeln!(out, "> **Ply: Binding rules might be affected**");
         } else {
             let _ = writeln!(
                 out,
@@ -1480,18 +1574,22 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
             ));
         }
 
-        let mut body = String::from("No broken links, no rule edits, and no unacknowledged drift.");
+        let mut body = String::from(if notes_on_binding(report) {
+            "No broken links, no rule edits, and no unacknowledged drift above a note."
+        } else {
+            "No broken links, no rule edits, and no unacknowledged drift."
+        });
         if !extra.is_empty() {
             let _ = write!(body, " {}.", capitalize_first(&join_english(&extra)));
         }
-        if let Some(adv) = advisory_drift_line(report) {
+        if let Some(adv) = noted_drift_line(report) {
             let _ = write!(body, " {adv}");
         }
         let _ = writeln!(out, "> {body}");
         return;
     }
 
-    if let Some(adv) = advisory_drift_line(report) {
+    if let Some(adv) = noted_drift_line(report) {
         let _ = writeln!(out, "> {adv}");
     }
 }
@@ -1525,6 +1623,9 @@ fn render_unacknowledged_section(
             has_ackable = true;
         } else if item.code == HASH_RULES_CHANGED {
             // The item's next step says whether to ack or to upgrade Ply.
+        } else if is_config_code(item.code) || item.code == STALE_REGION {
+            // An ack writes only the lock, so it clears neither a setting nor
+            // a generated region.
         } else if item.code != "W_UNAPPROVED_SUPERSESSION" {
             has_ackable = true;
             if let Some(doc_id) = item.doc.as_deref() {

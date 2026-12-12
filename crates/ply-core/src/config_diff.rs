@@ -1,0 +1,277 @@
+//! What a change to `ply.toml` stops checking.
+//!
+//! `ply check` reads the settings that the branch holds, so a branch that
+//! lowers a `[drift]` severity or drops a root from `[project]` passes the
+//! check that it weakened. `ply diff` compares those settings with the ones at
+//! the base and reports each one that checks less. `ply ack` writes only the
+//! lock, so it never clears one of these: a person decides.
+
+use std::path::Path;
+
+use ply_ast::{count_source_files, path_matches};
+
+use crate::config::{DriftConfig, PlyConfig};
+use crate::verify::{configured, Diagnostic, Severity};
+
+/// A `[drift]` setting reports less than it does at the base.
+pub const SETTING_WEAKENED: &str = "W_DRIFT_SETTING_WEAKENED";
+/// A doc or code root at the base is no longer read.
+pub const ROOT_REMOVED: &str = "W_ROOT_REMOVED";
+/// The `ply.toml` at the base doesn't parse, so nothing was compared.
+pub const CONFIG_NOT_COMPARED: &str = "W_CONFIG_NOT_COMPARED";
+
+const CONFIG_PATH: &str = "ply.toml";
+const HELP: &str =
+    "confirm that checking less is intended, or restore the setting; `ply ack` doesn't clear this";
+
+/// True for the codes that this module reports. They are about what Ply
+/// checks and not about one doc, so no `ply ack` clears them, and the
+/// `binding` gate fails on each.
+pub fn is_config_code(code: &str) -> bool {
+    matches!(code, SETTING_WEAKENED | ROOT_REMOVED | CONFIG_NOT_COMPARED)
+}
+
+fn warning(code: &'static str, message: String, help: &str) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Warning,
+        code,
+        message,
+        path: CONFIG_PATH.to_string(),
+        line: 0,
+        help: Some(help.to_string()),
+        doc: None,
+        anchor: None,
+    }
+}
+
+/// Reports that the `ply.toml` at the base can't be compared, and why.
+pub fn config_not_compared(reason: &str) -> Diagnostic {
+    warning(
+        CONFIG_NOT_COMPARED,
+        format!("Ply can't tell whether this change weakens `ply.toml`: {reason}"),
+        "compare the two versions of `ply.toml` by hand; `ply ack` doesn't clear this",
+    )
+}
+
+/// Every setting of `head` that checks less than the same setting of `base`:
+/// each lower `[drift]` severity, then each doc and code root that `head` no
+/// longer reads. Both are compared by what they do, so a key that moves
+/// between its default and the same value spelled out isn't a change.
+pub fn weakened_settings(repo_root: &Path, base: &PlyConfig, head: &PlyConfig) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+
+    // No `..`: a new `[drift]` key doesn't compile until it's compared here.
+    let DriftConfig {
+        broken_anchor,
+        signature_drift,
+        body_drift,
+        advisory_body_drift,
+        file_drift,
+    } = &base.drift;
+    for (key, before, after) in [
+        ("broken_anchor", broken_anchor, &head.drift.broken_anchor),
+        (
+            "signature_drift",
+            signature_drift,
+            &head.drift.signature_drift,
+        ),
+        ("body_drift", body_drift, &head.drift.body_drift),
+        (
+            "advisory_body_drift",
+            advisory_body_drift,
+            &head.drift.advisory_body_drift,
+        ),
+        ("file_drift", file_drift, &head.drift.file_drift),
+    ] {
+        let (before, after) = (configured(before), configured(after));
+        if strength(after) < strength(before) {
+            out.push(warning(
+                SETTING_WEAKENED,
+                format!(
+                    "`{key}` in `[drift]` is `{}`, and it was `{}` at the base",
+                    level_name(after),
+                    level_name(before)
+                ),
+                HELP,
+            ));
+        }
+    }
+
+    let (before, after) = (base.doc_roots(repo_root), head.doc_roots(repo_root));
+    for root in dropped_roots(&before, &after) {
+        // A folder that is gone leaves no doc unread. `verify` reports the
+        // binding docs and the lock records that went with it.
+        if repo_root.join(&root).exists() {
+            out.push(warning(
+                ROOT_REMOVED,
+                format!("doc root `{root}` is no longer read, so `ply check` skips docs in it"),
+                HELP,
+            ));
+        }
+    }
+    for root in dropped_roots(&base.project.code, &head.project.code) {
+        // The default code roots are a guess. One that holds no source file
+        // was never checked, so a first `ply.toml` that leaves it out isn't
+        // weaker.
+        if count_source_files(repo_root, std::slice::from_ref(&root)) > 0 {
+            out.push(warning(
+                ROOT_REMOVED,
+                format!("code root `{root}` is no longer read, so `ply check` doesn't index all of the code in it"),
+                HELP,
+            ));
+        }
+    }
+    out
+}
+
+/// How much a severity reports; `None` is a setting that is `off`.
+fn strength(severity: Option<Severity>) -> u8 {
+    match severity {
+        Some(Severity::Error) => 3,
+        Some(Severity::Warning) => 2,
+        Some(Severity::Note) => 1,
+        None => 0,
+    }
+}
+
+fn level_name(severity: Option<Severity>) -> &'static str {
+    match severity {
+        Some(Severity::Error) => "error",
+        Some(Severity::Warning) => "warn",
+        Some(Severity::Note) => "note",
+        None => "off",
+    }
+}
+
+/// The roots of `before` that no root of `after` contains, each once.
+fn dropped_roots(before: &[String], after: &[String]) -> Vec<String> {
+    let after: Vec<String> = after.iter().map(|r| plain_root(r)).collect();
+    let mut out: Vec<String> = Vec::new();
+    for root in before.iter().map(|r| plain_root(r)) {
+        let read = after.iter().any(|a| path_matches(Path::new(&root), a));
+        if !read && !out.contains(&root) {
+            out.push(root);
+        }
+    }
+    out
+}
+
+/// `root` without the spellings that name the same folder: `./docs/` is
+/// `docs`, and an empty root is the repository, `.`.
+fn plain_root(root: &str) -> String {
+    let root = root.replace('\\', "/");
+    let mut root = root.trim_end_matches('/');
+    while let Some(rest) = root.strip_prefix("./") {
+        root = rest;
+    }
+    if root.is_empty() { "." } else { root }.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn cfg(raw: &str) -> PlyConfig {
+        PlyConfig::parse(raw).unwrap()
+    }
+
+    fn repo(name: &str, files: &[&str]) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("ply-config-diff-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for file in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        root
+    }
+
+    fn messages(root: &Path, base: &str, head: &str) -> Vec<String> {
+        weakened_settings(root, &cfg(base), &cfg(head))
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+    }
+
+    /// Each `[drift]` key is a separate way to silence a check, so lowering
+    /// any one of them must be reported, down to `off`. Raising one, or
+    /// spelling the same level another way, checks no less and must not add
+    /// an item that nobody can clear.
+    #[test]
+    fn every_lowered_drift_setting_is_reported_and_no_other_change_is() {
+        let root = repo("levels", &[]);
+        for (key, default) in [
+            ("broken_anchor", "error"),
+            ("signature_drift", "error"),
+            ("body_drift", "warn"),
+            ("advisory_body_drift", "note"),
+            ("file_drift", "warn"),
+        ] {
+            let set = |level: &str| format!("[drift]\n{key} = \"{level}\"\n");
+            // An absent key is its default, so silencing it is still a change.
+            assert_eq!(
+                messages(&root, "", &set("off")),
+                [format!(
+                    "`{key}` in `[drift]` is `off`, and it was `{default}` at the base"
+                )]
+            );
+            let levels = ["off", "note", "warn", "error"];
+            for (b, before) in levels.iter().enumerate() {
+                for (a, after) in levels.iter().enumerate() {
+                    let found = messages(&root, &set(before), &set(after));
+                    assert_eq!(
+                        found.len(),
+                        usize::from(a < b),
+                        "{key}: {before} -> {after}"
+                    );
+                }
+            }
+            assert!(messages(&root, &set("ignore"), &set("none")).is_empty());
+            assert!(messages(&root, "", &set(default)).is_empty());
+        }
+    }
+
+    /// Nothing under a dropped root is checked, so a branch could move a rule
+    /// out of reach by editing one list. A root that another root contains is
+    /// still read, and a folder with nothing to read never was.
+    #[test]
+    fn a_dropped_root_is_reported_only_when_it_leaves_something_unread() {
+        let root = repo(
+            "roots",
+            &[
+                "docs/a.md",
+                "design/b.md",
+                "src/lib.rs",
+                "tools/run.py",
+                "packages/README.md",
+            ],
+        );
+        let project =
+            |docs: &str, code: &str| format!("[project]\ndocs = [{docs}]\ncode = [{code}]\n");
+        let both = project("\"docs\", \"design\"", "\"src\", \"tools\"");
+
+        let found = messages(&root, &both, &project("\"docs\"", "\"src\""));
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("doc root `design`"), "{found:?}");
+        assert!(found[1].contains("code root `tools`"), "{found:?}");
+        // A narrower root leaves the rest of the wider one unread.
+        let found = messages(&root, &project("\".\"", "\".\""), &both);
+        assert_eq!(found.len(), 2, "{found:?}");
+
+        for head in [
+            project("\".\"", "\".\""),
+            project("\"./docs/\", \"design/\"", "\"./src\", \"tools/\""),
+        ] {
+            assert!(messages(&root, &both, &head).is_empty(), "{head}");
+        }
+        // Adopting a `ply.toml`: the defaults name `rfcs` and `crates`, which
+        // don't exist, and `packages`, which holds no source file.
+        let first = project("\"docs\"", "\"src\"");
+        assert!(messages(&root, "", &first).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
