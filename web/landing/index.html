@@ -1241,13 +1241,13 @@
 
           <div class="proof-box" aria-label="Measured on ply-docs self-dogfooded repository">
             <div class="proof-head">
-              <span>DOGFOODED ON PLY-DOCS</span>
-              <span style="color: var(--ok);">● 130/130 PASS</span>
+              <span>DOGFOODED ON PLY-DOCS · dafb678</span>
+              <span style="color: var(--ok);">● 467/467 PASS</span>
             </div>
             <div class="proof-grid">
               <div class="proof-cell">
-                <div class="proof-val" style="color: var(--ok);">130</div>
-                <div class="proof-lbl">Anchors verified across 468 symbols (~230ms)</div>
+                <div class="proof-val" style="color: var(--ok);">467</div>
+                <div class="proof-lbl">Anchors verified across 1,499 symbols</div>
               </div>
               <div class="proof-cell">
                 <div class="proof-val" style="color: var(--violet);">2 / 2</div>
@@ -1388,10 +1388,10 @@
                     </div>
                   </div>
                   <div class="visual-frame">
-                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">REAL OUTPUT FROM THIS REPO · ply context</div>
+                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">REAL OUTPUT FROM THIS REPO AT dafb678, SHORTENED · ply context</div>
                     <pre class="code-box code-rounded" style="font-size: 11.6px; padding: 14px;"><span class="t-dim">$</span> <span class="t-sig">ply</span> context --for crates/ply-core/src/config.rs
 
-<span class="tok-f"># Ply Context Bundle (360 / 6000 tokens · pruned: 0)</span>
+<span class="tok-f"># Ply Context Bundle (5645 / 6000 tokens · pruned: 1)</span>
 
 <span class="tok-o">## [INVARIANT] Zero Ceremony &amp; Plain-Markdown …</span>
 <span class="tok-c">- Authority: Binding | Agent Editable: false | Evidence: Tested</span>
@@ -1418,7 +1418,7 @@
                       Nobody remembers to check <code>docs/</code> during a fast refactor. Ply tracks each anchored symbol's signature hash and normalized body hash in <code>.ply/anchors.lock</code>—and posts a Markdown PR drift report via <code>ply diff</code>.
                     </p>
                     <ul class="benefit-list">
-                      <li><span class="check-dot">✓</span><span><strong>Formatter-aware Tree-sitter hashes:</strong> Whitespace, comments, trailing commas, and line shifts don't change a hash. A formatter change that adds or removes other tokens, such as the braces of a Rust match arm, does.</span></li>
+                      <li><span class="check-dot">✓</span><span><strong>Formatter-aware Tree-sitter hashes:</strong> Whitespace, comments, trailing commas, and line shifts don't change a hash. Neither do the formatter rewrites that an adapter knows, such as the braces that rustfmt adds to a match arm. A rewrite that it doesn't know still does.</span></li>
                       <li><span class="check-dot">✓</span><span><strong>PR Review Reports out of the box:</strong> <code>ply diff main --format markdown</code> summarizes unacknowledged drift and binding doc changes directly on pull requests.</span></li>
                       <li><span class="check-dot">✓</span><span><strong>Polyglot adapters + universal file hashes:</strong> Tree-sitter symbol &amp; test anchors for Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL, plus <code>[[file:...]]</code> content hashes in any language.</span></li>
                     </ul>
@@ -1428,18 +1428,21 @@
                     </div>
                   </div>
                   <div class="visual-frame">
-                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">REAL OUTPUT FROM THIS REPO · ply check &amp; diff</div>
+                    <div class="mono" style="font-size: 11px; color: var(--text-muted);">REAL OUTPUT FROM THIS REPO AT dafb678, SHORTENED · ply check &amp; diff</div>
                     <pre class="code-box code-rounded" style="font-size: 11.6px; padding: 14px;"><span class="t-dim">$</span> <span class="t-sig">ply</span> check
-<span class="t-ok">ply check:</span> 10 docs, 18 source files (468 symbols),
-130 anchors verified, 0 not checkable, in <strong>234ms</strong>
+<span class="t-ok">ply check:</span> 20 docs, 45 source files (1499 symbols),
+467 anchors verified, 0 not checkable, in <strong>265ms</strong>
 [0 errors, 0 warnings]
 binding docs: 2 (2 backed by a test,
 0 anchored to code only, 0 prose only)
 
-<span class="t-dim">$</span> <span class="t-sig">ply</span> diff ab476fe --format markdown
-Ply (`ab476fe`): <strong>0 unacknowledged</strong>,
-35 acknowledgments (9 drift), 0 binding added,
-0 binding removed.</pre>
+<span class="t-dim">$</span> <span class="t-sig">ply</span> diff 67daac0
+ply diff 67daac0: <strong>0 unacknowledged</strong>,
+19 acknowledgments (3 drift), 0 binding added,
+0 binding removed
+  binding doc edited:  inv/zero-ceremony
+  drift acknowledged:  spec/v0.4.x-docs-site-export
+    &lt;-&gt; sym:cmd_context (body changed) …</pre>
                   </div>
                 </div>
               </div>
@@ -1618,7 +1621,7 @@ authority: binding
           <details>
             <summary>How does Ply avoid noisy false alarms when I reformat code or add comments?</summary>
             <div class="faq-body">
-              <p>For each anchored symbol, <code>.ply/anchors.lock</code> tracks two separate SHA-256 digests: a <strong>signature hash</strong> (<code>sig_hash</code>) for the declaration and a normalized <strong>body hash</strong> (<code>body_hash</code>) that ignores whitespace, comments, and trailing commas. A formatter change that adds or removes other tokens, such as the braces of a Rust match arm, changes a hash. Signature changes or missing symbols fail CI; logic edits emit a warning until you verify the prose and run <code>ply ack</code>. Under <code>--strict</code>, which the setup above uses, warnings fail the check too.</p>
+              <p>For each anchored symbol, <code>.ply/anchors.lock</code> tracks two separate SHA-256 digests: a <strong>signature hash</strong> (<code>sig</code>) for the declaration and a <strong>body hash</strong> (<code>body</code>) for the logic. Both ignore whitespace, comments, trailing commas, and the formatter rewrites that the language's adapter knows, such as the braces that rustfmt adds to a match arm. Signature changes and missing symbols fail CI. A logic edit is a warning when a binding doc cites the code, and a note when another doc does, until you verify the prose and run <code>ply ack</code>. Under <code>--strict</code>, which the setup above uses, warnings fail the check too, and notes don't. Each record also names the hash rules that wrote it, so a Ply upgrade that changes a hash isn't reported as drift.</p>
             </div>
           </details>
 
@@ -1709,7 +1712,13 @@ authority: binding
             <div class="road-item">
               <div>
                 <strong class="mono">ply context · ply check · ply ack · ply graph</strong>
-                <span>Authority-ranked agent context bundles, lock ledger with evidence tiers (tested vs. code-only), scoped <code>ply ack &lt;doc-id&gt;</code>, drift severity by authority, and <code>ply-manifest.json</code> export.</span>
+                <span>Authority-ranked agent context bundles, a lock ledger with evidence tiers (tested vs. code-only) whose records name their hash rules, scoped <code>ply ack &lt;doc-id&gt;</code>, drift severity by authority, and <code>ply-manifest.json</code> export.</span>
+              </div>
+            </div>
+            <div class="road-item">
+              <div>
+                <strong class="mono">ply init · ply symbols</strong>
+                <span>Setup that picks the code roots that hold source files and names the folders it leaves out, and a list of the anchor for each symbol, ready to copy into a doc.</span>
               </div>
             </div>
             <div class="road-item">
@@ -1728,7 +1737,7 @@ authority: binding
             <div class="road-item">
               <div>
                 <strong>Stage 1 · Release-Ready Free Core (<code>v0.1.0</code>)</strong>
-                <span>Versioned lock hash engines, automatic code-root discovery in <code>ply init</code>, <code>ply symbols</code>, open-core wire contracts, and prebuilt release binaries.</span>
+                <span>Checks for hand-edited generated regions and loosened <code>ply.toml</code> settings, acknowledgments that carry across Ply upgrades, open-core wire contracts, and prebuilt release binaries.</span>
               </div>
             </div>
             <div class="road-item">
