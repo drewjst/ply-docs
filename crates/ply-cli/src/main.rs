@@ -162,6 +162,15 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// List the anchor that names each symbol in the code roots, to copy into a doc.
+    Symbols {
+        /// Files or directories to list, relative to the repository root. Omit to list every code root.
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
+        /// Emit the list as JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect advertised MCP server tools for agent integration.
     Mcp,
 }
@@ -261,6 +270,7 @@ fn run() -> Result<ExitCode> {
         Commands::Ui { port } => cmd_ui(&root, port),
         Commands::Build { out } => cmd_build(&root, &out),
         Commands::Render { check } => render_cmd::cmd_render(&root, check),
+        Commands::Symbols { paths, json } => cmd_symbols(&root, &paths, json),
         Commands::Mcp => cmd_mcp(),
     }
 }
@@ -277,8 +287,85 @@ fn cmd_init(root: &Path) -> Result<ExitCode> {
         fs::write(&cfg_path, rendered)?;
         println!("created {}", cfg_path.display());
         println!("code roots: {} ({reason})", cfg.project.code.join(", "));
+        let others = other_source_folders(root, &cfg.project.code, &cfg.project.docs)?;
+        if let Some(line) = other_source_folders_line(&others) {
+            println!("{line}");
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The folders at the repository root that hold source files that Ply
+/// indexes and that aren't among `code_roots`, each with its file count,
+/// sorted by name.
+///
+/// `ply init` writes only the default roots that hold code, so a repository
+/// with `src/` and also `tests/`, `proto/`, or `migrations/` gets `src` alone.
+/// A `test`, `proto`, or `table` anchor into one of the other folders then
+/// fails to resolve, and nothing says that the folder was left out. `ply
+/// init` names these folders instead of adding them: a folder such as
+/// `scripts/` or `examples/` often repeats names from the main code, and
+/// indexing it makes anchors ambiguous.
+///
+/// Dot folders, the folders that the index walk skips, nested checkouts, and
+/// the doc roots aren't listed. When the root itself is a code root, every
+/// folder is already indexed, so the list is empty.
+fn other_source_folders(
+    root: &Path,
+    code_roots: &[String],
+    doc_roots: &[String],
+) -> Result<Vec<(String, usize)>> {
+    let top_level = |path: &String| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_start_matches("./").trim_end_matches('/');
+        path.split('/').next().unwrap_or("").to_string()
+    };
+    let covered: HashSet<String> = code_roots.iter().chain(doc_roots).map(top_level).collect();
+    if covered.contains(".") || covered.contains("") {
+        return Ok(Vec::new());
+    }
+    let mut folders: Vec<(String, usize)> = Vec::new();
+    for entry in fs::read_dir(root).with_context(|| format!("failed to read {}", root.display()))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.')
+            || ply_ast::is_skipped_dir_name(&name)
+            || covered.contains(&name)
+            || entry.path().join(".git").exists()
+        {
+            continue;
+        }
+        let files = ply_ast::count_source_files(root, std::slice::from_ref(&name));
+        if files > 0 {
+            folders.push((name, files));
+        }
+    }
+    folders.sort();
+    Ok(folders)
+}
+
+/// What `ply init` prints about the folders from [`other_source_folders`],
+/// or `None` when there are none.
+fn other_source_folders_line(folders: &[(String, usize)]) -> Option<String> {
+    if folders.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = folders
+        .iter()
+        .map(|(name, files)| {
+            let unit = if *files == 1 { "file" } else { "files" };
+            format!("{name} ({files} {unit})")
+        })
+        .collect();
+    Some(format!(
+        "not indexed: {}. These folders hold source files outside the code roots, so anchors into them don't resolve; to index one, add it to `code` in ply.toml",
+        named.join(", ")
+    ))
 }
 
 /// Manifests that mark the repository root as a project in a language that
@@ -1172,7 +1259,7 @@ fn cmd_context(
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
-    let paths = target_paths(root, paths)?;
+    let paths = target_paths(root, "--for ", paths)?;
     let compiled = kg.compile_context(root, &paths, &syms, &cfg, budget);
 
     if json_out {
@@ -1227,11 +1314,13 @@ fn cmd_context(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Converts `--for` arguments to repo-relative paths. A path that does not
+/// Converts path arguments to repo-relative paths. `flag` is what precedes
+/// the path on the command line, such as `--for `, and is empty for a
+/// positional argument; errors quote it with the path. A path that does not
 /// exist or escapes the repository root is an error: it would match no symbol,
-/// and the bundle would look complete while missing every doc that governs the
-/// intended file.
-fn target_paths(root: &Path, args: &[String]) -> Result<Vec<String>> {
+/// and the bundle or the list would look complete while missing everything
+/// under the intended file.
+fn target_paths(root: &Path, flag: &str, args: &[String]) -> Result<Vec<String>> {
     let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     args.iter()
         .map(|arg| {
@@ -1243,16 +1332,16 @@ fn target_paths(root: &Path, args: &[String]) -> Result<Vec<String>> {
             };
             if !candidate.exists() {
                 bail!(
-                    "`--for {arg}` does not exist under {}; pass an existing file or directory, relative to the repository root",
+                    "`{flag}{arg}` does not exist under {}; pass an existing file or directory, relative to the repository root",
                     root.display()
                 );
             }
             let canon_target = candidate
                 .canonicalize()
-                .with_context(|| format!("failed to resolve `--for {arg}`"))?;
+                .with_context(|| format!("failed to resolve `{flag}{arg}`"))?;
             let Ok(stripped) = canon_target.strip_prefix(&canon_root) else {
                 bail!(
-                    "`--for {arg}` is outside the repository root {}; pass a path inside the repository",
+                    "`{flag}{arg}` is outside the repository root {}; pass a path inside the repository",
                     root.display()
                 );
             };
@@ -1312,6 +1401,95 @@ fn cmd_hover(root: &Path, symbol: &str) -> Result<ExitCode> {
     let report = verify(root, &kg, &syms, &lock, &cfg);
     let card = ply_lsp::hover_for_symbol(&kg, &syms, &report, symbol)?;
     println!("{}", serde_json::to_string_pretty(&card)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One row of `ply symbols`.
+#[derive(Debug, PartialEq, Eq)]
+struct SymbolRow {
+    /// The anchor to write in a doc, or `None` when no anchor names the
+    /// symbol alone (see [`SymbolIndex::anchor_for`]).
+    anchor: Option<String>,
+    /// The symbol's fully qualified name.
+    symbol: String,
+    kind: String,
+    file: String,
+    line: usize,
+}
+
+/// The symbols under `paths`, or every symbol when `paths` is empty, in
+/// index order: by file, then by line.
+fn symbol_rows(syms: &SymbolIndex, paths: &[String]) -> Vec<SymbolRow> {
+    let listed: Vec<&ply_ast::SymbolRecord> = if paths.is_empty() {
+        syms.symbols().iter().collect()
+    } else {
+        syms.symbols_in_paths(paths)
+    };
+    listed
+        .into_iter()
+        .map(|symbol| SymbolRow {
+            anchor: syms.anchor_for(symbol),
+            symbol: symbol.fqn.clone(),
+            kind: symbol.kind.clone(),
+            file: symbol.file.to_string_lossy().replace('\\', "/"),
+            line: symbol.line,
+        })
+        .collect()
+}
+
+/// Lists the anchor that names each symbol, so that an author copies a name
+/// that `ply check` resolves instead of guessing one and reading
+/// `E_BROKEN_ANCHOR` or `E_AMBIGUOUS_ANCHOR`.
+///
+/// Text output is one symbol per line: the anchor, `file:line`, and the
+/// kind, separated by tabs. A symbol that no anchor names alone is left out
+/// of the text and counted on standard error; `--json` lists it with a null
+/// `anchor`.
+fn cmd_symbols(root: &Path, paths: &[String], json_out: bool) -> Result<ExitCode> {
+    let cfg = PlyConfig::load_or_default(root)?;
+    let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
+    let paths = target_paths(root, "", paths)?;
+    let rows = symbol_rows(&syms, &paths);
+
+    if json_out {
+        let rows: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "anchor": row.anchor,
+                    "symbol": row.symbol,
+                    "kind": row.kind,
+                    "file": row.file,
+                    "line": row.line,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    for row in &rows {
+        if let Some(anchor) = &row.anchor {
+            println!("{anchor}\t{}:{}\t{}", row.file, row.line, row.kind);
+        }
+    }
+    let unnamed = rows.iter().filter(|row| row.anchor.is_none()).count();
+    if unnamed > 0 {
+        eprintln!(
+            "{unnamed} symbols share a full name and a file with another symbol, so no anchor names one of them alone; `--json` lists them"
+        );
+    }
+    if rows.is_empty() {
+        let scope = if paths.is_empty() {
+            String::new()
+        } else {
+            format!(" under {}", paths.join(", "))
+        };
+        eprintln!(
+            "no symbols are indexed{scope}; `ply symbols` reads the code roots in ply.toml ({})",
+            cfg.project.code.join(", ")
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1411,10 +1589,10 @@ mod tests {
         fs::write(root.join("src/graph.rs"), "").unwrap();
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-        let ok = target_paths(&root, &args(&["./src/graph.rs", "src"]));
-        let typo = target_paths(&root, &args(&["src/graph.rs", "src/grpah.rs"]));
+        let ok = target_paths(&root, "--for ", &args(&["./src/graph.rs", "src"]));
+        let typo = target_paths(&root, "--for ", &args(&["src/graph.rs", "src/grpah.rs"]));
         let absolute = root.join("src/graph.rs").to_string_lossy().to_string();
-        let abs = target_paths(&root, &[absolute]);
+        let abs = target_paths(&root, "--for ", &[absolute]);
         fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(ok.unwrap(), vec!["src/graph.rs", "src"]);
@@ -1810,13 +1988,13 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .to_string();
-        let dot_res = target_paths(&repo, &[".".to_string()]).unwrap();
+        let dot_res = target_paths(&repo, "--for ", &[".".to_string()]).unwrap();
         assert_eq!(dot_res, vec!["."]);
 
-        let abs_res = target_paths(&repo, &[abs_inside]).unwrap();
+        let abs_res = target_paths(&repo, "--for ", &[abs_inside]).unwrap();
         assert_eq!(abs_res, vec!["src/graph.rs"]);
 
-        let esc = target_paths(&repo, &["../outside.rs".to_string()]);
+        let esc = target_paths(&repo, "--for ", &["../outside.rs".to_string()]);
         fs::remove_dir_all(&base).unwrap();
         assert!(esc.is_err());
         assert!(esc.unwrap_err().to_string().contains("outside"));
@@ -1939,6 +2117,169 @@ mod tests {
             assert_eq!(missing, expected_missing, "{name}: {codes:?}");
             assert_eq!(strict, ExitCode::SUCCESS, "{name}");
         }
+    }
+
+    /// `ply init` writes `src` alone for a repository that also keeps tests,
+    /// protobuf files, and migrations in other folders. An anchor into one of
+    /// them then fails to resolve, and before this listing nothing said that
+    /// the folder was left out. The folders are named and not written,
+    /// because a folder such as `scripts/` often repeats names from the main
+    /// code, and indexing it makes anchors ambiguous.
+    #[test]
+    fn cmd_init_names_the_source_folders_that_it_leaves_out_of_the_code_roots() {
+        let root = env::temp_dir().join(format!("ply-cli-init-siblings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (rel, text) in [
+            ("src/app.ts", "export function app() {}\n"),
+            ("tests/app_test.py", "def test_app():\n    pass\n"),
+            ("tests/unit/more_test.py", "def test_more():\n    pass\n"),
+            ("proto/billing.proto", "syntax = \"proto3\";\n"),
+            (
+                "migrations/001_init.sql",
+                "CREATE TABLE invoices (id int);\n",
+            ),
+            // None of the following is a folder that an anchor could point into.
+            ("docs/conf.py", "project = 'fixture'\n"),
+            ("assets/logo.svg", "<svg/>\n"),
+            ("node_modules/dep/index.js", "module.exports = 1;\n"),
+            (".github/scripts/release.js", "console.log(1);\n"),
+            ("checkout/.git/HEAD", "ref: refs/heads/main\n"),
+            ("checkout/lib.rs", "pub fn copy() {}\n"),
+            ("setup.py", "\n"),
+        ] {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let others = other_source_folders(&root, &cfg.project.code, &cfg.project.docs).unwrap();
+        let line = other_source_folders_line(&others);
+        let with_root = other_source_folders(&root, &[".".to_string()], &cfg.project.docs).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(
+            cfg.project.code,
+            ["src"],
+            "the other folders aren't written"
+        );
+        assert_eq!(
+            others,
+            [
+                ("migrations".to_string(), 1),
+                ("proto".to_string(), 1),
+                ("tests".to_string(), 2)
+            ]
+        );
+        let line = line.unwrap();
+        assert!(
+            line.starts_with("not indexed: migrations (1 file), proto (1 file), tests (2 files)."),
+            "{line}"
+        );
+        assert!(line.contains("add it to `code` in ply.toml"), "{line}");
+        assert_eq!(with_root, [], "the root as a code root covers every folder");
+        assert_eq!(other_source_folders_line(&[]), None);
+    }
+
+    /// The point of `ply symbols` is that an author can copy a listed anchor
+    /// into a doc and `ply check` accepts it. This checks that end to end,
+    /// across every kind that names a symbol: a doc that cites every listed
+    /// anchor has no broken or ambiguous anchor, and each anchor, parsed as
+    /// a doc's anchor is, resolves to the row's own symbol. A symbol that no
+    /// anchor can name is listed without one instead of with a guess.
+    #[test]
+    fn every_anchor_that_ply_symbols_lists_resolves_to_its_symbol_in_ply_check() {
+        let root = env::temp_dir().join(format!("ply-cli-symbols-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (rel, text) in [
+            (
+                "ply.toml",
+                "[project]\nname = \"fixture\"\ndocs = [\"docs\"]\ncode = [\"src\", \"proto\", \"db\"]\n",
+            ),
+            (
+                "src/a.rs",
+                "pub fn charge() {}\npub struct Ledger;\nimpl Ledger {\n    pub fn post(&self) {}\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn settles() {}\n}\n",
+            ),
+            (
+                "src/b.rs",
+                "pub fn charge() {}\npub fn settles() {}\n#[cfg(unix)]\npub fn os() {}\n#[cfg(windows)]\npub fn os() {}\n",
+            ),
+            ("src/x.rs", "pub fn dup() {}\n"),
+            ("src/x/mod.rs", "pub fn dup() {}\n"),
+            ("src/app.ts", "export class Cart {\n  total(): number { return 0; }\n}\n"),
+            ("src/jobs.py", "class Job:\n    def run(self):\n        pass\n"),
+            (
+                "proto/billing.proto",
+                "syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice { int64 id = 1; }\n",
+            ),
+            ("db/schema.sql", "CREATE TABLE invoices (id int, amount_cents int);\n"),
+        ] {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let rows = symbol_rows(&syms, &[]);
+        let only_b = symbol_rows(&syms, &["src/b.rs".to_string()]);
+
+        let cited: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row.anchor.as_ref())
+            .map(|anchor| format!("- [[{anchor}]]"))
+            .collect();
+        fs::create_dir_all(root.join("docs/specs")).unwrap();
+        fs::write(
+            root.join("docs/specs/all.md"),
+            format!(
+                "---\nid: spec/all\nkind: spec\n---\n\n# All\n\n{}\n",
+                cited.join("\n")
+            ),
+        )
+        .unwrap();
+        let codes = check_codes(&root);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(rows.len(), syms.total_symbols(), "every symbol has a row");
+        let kinds: BTreeSet<&str> = rows
+            .iter()
+            .filter_map(|row| row.anchor.as_deref()?.split(':').next())
+            .collect();
+        assert_eq!(kinds, BTreeSet::from(["proto", "sym", "table", "test"]));
+        assert!(
+            !codes
+                .iter()
+                .any(|c| matches!(*c, "E_BROKEN_ANCHOR" | "E_AMBIGUOUS_ANCHOR")),
+            "{codes:?}"
+        );
+        for row in &rows {
+            let Some(text) = &row.anchor else { continue };
+            let anchor = ply_core::parser::parse_anchor_token(text, 1, None).unwrap();
+            match resolve_anchor(&syms, &anchor) {
+                Resolution::Unique(found) => assert_eq!(
+                    (
+                        found.fqn.as_str(),
+                        found.line,
+                        found.file.to_string_lossy().as_ref()
+                    ),
+                    (row.symbol.as_str(), row.line, row.file.as_str()),
+                    "{text}"
+                ),
+                other => panic!("{text} did not resolve to one symbol: {other:?}"),
+            }
+        }
+        let unnamed: Vec<(&str, usize)> = rows
+            .iter()
+            .filter(|row| row.anchor.is_none())
+            .map(|row| (row.symbol.as_str(), row.line))
+            .collect();
+        assert_eq!(unnamed, [("b::os", 4), ("b::os", 6)]);
+        assert!(!only_b.is_empty());
+        assert!(
+            only_b.iter().all(|row| row.file == "src/b.rs"),
+            "{only_b:?}"
+        );
     }
 
     /// A repository with `files`, one binding doc whose body is `doc`, and a

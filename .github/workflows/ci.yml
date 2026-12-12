@@ -27,6 +27,35 @@ jobs:
       - name: Run all checks
         run: scripts/check.sh
 
+  # Builds with the toolchain that `rust-version` in Cargo.toml names, so the
+  # minimum supported Rust version is tested, not only declared. rustup would
+  # otherwise use the newer pin in rust-toolchain.toml, so each cargo call
+  # names the toolchain. Tests don't run here: the claim is that Ply builds
+  # and runs, and check-and-test covers behavior.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Read rust-version
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build with the minimum toolchain
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: |
+          cargo "+$MSRV" --version
+          cargo "+$MSRV" build --workspace --locked
+      - name: Check this repository with that build
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: cargo "+$MSRV" run -q --locked -p ply-docs -- check --strict
+
   dependency-policy:
     runs-on: ubuntu-latest
     steps:

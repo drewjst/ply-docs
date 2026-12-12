@@ -978,6 +978,45 @@ fn ui_fingerprint_tracks_the_head_commit() {
     assert_ne!(fingerprint(&repo.root), first, "new commit at HEAD");
 }
 
+/// A route folder such as `app/[id]/` is a pattern to git unless the path is
+/// passed as a literal: `[id]` also matches the folders `i` and `d`. The
+/// commits of the file in `app/i/` would then count toward the search depth,
+/// and the page would say that the acknowledged version of `app/[id]/` was
+/// not found although it is one commit back.
+#[test]
+fn history_of_a_path_with_brackets_skips_the_files_that_its_pattern_matches() {
+    use crate::history::{find_acknowledged_file, AckSearch};
+    use ply_core::{file_content_hash, FileRecord};
+
+    let repo = Repo::new("history-brackets");
+    repo.git(&["init", "-q"]);
+    repo.write("app/[id]/notes.txt", "acknowledged\n");
+    repo.write("app/i/notes.txt", "other file, first\n");
+    let acknowledged = repo.commit("first");
+    repo.write("app/[id]/notes.txt", "changed after the ack\n");
+    repo.commit("second");
+    repo.write("app/i/notes.txt", "other file, second\n");
+    repo.commit("third: only the other file");
+
+    let record = FileRecord {
+        doc: "spec/routes".to_string(),
+        anchor: "file:app/[id]/notes.txt".to_string(),
+        content: file_content_hash(b"acknowledged\n"),
+        // The search matches the content hash, whichever rules wrote it.
+        rules: None,
+    };
+    // Depth 2 reaches the first commit only if the third, which changed the
+    // other file, isn't counted.
+    match find_acknowledged_file(&repo.root, "app/[id]/notes.txt", &record, 2) {
+        AckSearch::Found(version) => {
+            assert_eq!(version.commit, acknowledged);
+            assert_eq!(version.path, "app/[id]/notes.txt");
+            assert_eq!(version.text, "acknowledged\n");
+        }
+        other => panic!("expected the first commit, got {other:?}"),
+    }
+}
+
 fn read_dir_bytes(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut files: Vec<_> = fs::read_dir(dir)
         .unwrap()

@@ -31,7 +31,7 @@ Ply doesn't judge whether a doc is still true. It reports that the code a doc ci
 
 ## Install
 
-Ply builds with Rust 1.100 or later. No release binary is published, so install from source:
+Ply builds with Rust 1.90 or later, and CI builds it with that version on every pull request. No release binary is published, so install from source:
 
 ```bash
 cargo install --locked --git https://github.com/drewjst/ply-docs ply-docs
@@ -59,8 +59,8 @@ status: active
 
 To start checking docs, follow these steps:
 
-1. In the repository root, run `ply init`. Ply writes `ply.toml` and prints the code roots it chose. Those are the default roots, `src`, `crates`, and `packages`, that hold source files that Ply indexes. If none of them does and the repository root holds a manifest, such as `go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`, or `Gemfile`, or a source file that Ply indexes, the code root is the repository root. If the roots don't hold your code, edit `code` in `ply.toml`. The file is optional.
-2. Add a doc with an anchor, such as the preceding example, under `docs/`.
+1. In the repository root, run `ply init`. Ply writes `ply.toml` and prints the code roots it chose. Those are the default roots, `src`, `crates`, and `packages`, that hold source files that Ply indexes. If none of them does and the repository root holds a manifest, such as `go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`, or `Gemfile`, or a source file that Ply indexes, the code root is the repository root. If other folders at the root hold source files, such as `tests/`, `proto/`, or `migrations/`, `ply init` lists them as not indexed. To index one, or if the roots don't hold your code, edit `code` in `ply.toml`. The file is optional.
+2. Add a doc with an anchor, such as the preceding example, under `docs/`. To find the anchor that names a symbol, run `ply symbols <path>`.
 3. Run `ply ack`. Ply records the current docs and code in `.ply/anchors.lock`. Commit the lock.
 4. In CI, run `ply check --strict`. It fails when an anchor breaks, a signature changes, an anchored file changes, a binding doc's code changes, or someone edits a binding doc's text, until you review the doc and run `ply ack` again.
 5. Optional: [add the PR report](#add-the-pr-report-to-your-repository) to your pull requests.
@@ -100,13 +100,14 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 
 | Command | What it does |
 | :--- | :--- |
-| `ply init` | Writes `ply.toml`, unless the file exists, with the code roots that hold source files, and prints them. |
+| `ply init` | Writes `ply.toml`, unless the file exists, with the code roots that hold source files, and prints them. It also lists the other folders that hold source files, which aren't indexed. |
 | `ply check` | Resolves every anchor and compares hashes with `.ply/anchors.lock`. `--strict` fails on warnings too. `--json` prints the report. |
 | `ply ack [DOC_ID...]` | Records the current docs and code in the lock, for the whole repository or for the named docs. `--dry-run` shows what it would record. |
 | `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. `--summary-out <file>` writes the full job summary, and `--fail-on` exits with code 3 when findings reach a threshold. |
 | `ply context --for <file>...` | Prints the docs that govern the files, ranked by authority, inside the `--budget` token limit. |
 | `ply graph` | Prints the doc-to-symbol graph. |
 | `ply hover <symbol>` | Lists the docs bound to a symbol: the card that `ply lsp` shows on hover. |
+| `ply symbols [path...]` | Lists the anchor that names each symbol in the code roots, or under the paths: the anchor, `file:line`, and the kind. `--json` prints the list. |
 | `ply lsp` | Runs the editor server over standard input and output, with hover cards and drift diagnostics. |
 | `ply ui` | Serves the graph, spec board, and drift heatmap at `http://127.0.0.1:4173`. It's read-only and listens on loopback only. |
 | `ply build --out <dir>` | Writes the same views to a directory that opens from disk or publishes as a static site. The default directory is `ply-site`. |
