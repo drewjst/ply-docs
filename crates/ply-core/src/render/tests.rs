@@ -4,6 +4,7 @@ use ply_ast::SymbolIndex;
 
 use super::*;
 use crate::lock::doc_text_hash;
+use crate::verify::STALE_REGION;
 
 const CODE: &str = "pub struct Billing;\nimpl Billing {\n    pub fn charge(&self) {}\n    pub fn refund(&self) {}\n}\n#[test]\nfn charges() {}\n";
 
@@ -507,4 +508,79 @@ fn preview_of_a_doc_that_does_not_parse_holds_the_whole_file() {
     assert!(preview.regions.is_empty());
     assert_eq!(preview.errors.len(), 1, "{:?}", preview.errors);
     assert_eq!(preview.errors[0].line, 1);
+}
+
+/// The codes that `ply check` reports on `docs/rule.md` when the doc holds
+/// `region` after `query`, and `kind` is its frontmatter kind.
+fn region_codes(kind: &str, query: &str, region: &str) -> Vec<(&'static str, usize, String)> {
+    let doc = format!("---\nkind: {kind}\n---\n# Rule\n\n```ply-graph\n{query}\n```\n\n{region}");
+    let mut fx = fixture_with_docs(&[("src/billing.rs", CODE)], &[("docs/rule.md", &doc)]);
+    fx.lock = LockState::Loaded(crate::lock::build_lock(Path::new("."), &fx.kg, &fx.syms));
+    let report = crate::verify(Path::new("."), &fx.kg, &fx.syms, &fx.lock, &fx.cfg);
+    report
+        .diagnostics
+        .into_iter()
+        .map(|d| (d.code, d.line, d.message))
+        .collect()
+}
+
+/// The region that `ply render` writes after `query` in `docs/rule.md`.
+fn rendered_region(kind: &str, query: &str) -> String {
+    let doc = format!("---\nkind: {kind}\n---\n# Rule\n\n```ply-graph\n{query}\n```\n");
+    let fx = fixture_with_docs(&[("src/billing.rs", CODE)], &[("docs/rule.md", &doc)]);
+    let out = render_doc(Path::new("docs/rule.md"), &doc, &fx.cx()).unwrap();
+    out.rendered[out.rendered.find(BEGIN_MARKER).unwrap()..].to_string()
+}
+
+/// The intent hash of a binding doc leaves its regions out, and an agent reads
+/// them as part of the rule. `ply check` is the only check that some
+/// repositories run, so an edit that the hash can't see must fail it there.
+/// A region whose query fails can hold any text, so it counts too. An
+/// advisory doc claims no such check, so it stays with `ply render --check`.
+#[test]
+fn an_edited_region_fails_ply_check_only_in_a_binding_doc() {
+    let query = "symbols(path=src, kind=[fn, method])";
+    for kind in ["invariant", "contract"] {
+        let current = rendered_region(kind, query);
+        assert!(current.contains("charge"), "{current}");
+        assert!(region_codes(kind, query, &current).is_empty());
+
+        let edited = current.replace("charge", "charge_twice");
+        let found = region_codes(kind, query, &edited);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].0, found[0].1), (STALE_REGION, 6));
+
+        let found = region_codes(kind, "symbols(path=gone)", &edited);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, STALE_REGION);
+        assert!(found[0].2.contains("matches no symbol"), "{found:?}");
+
+        // Nothing is hidden from the hash here, so `ply check` adds nothing.
+        assert!(region_codes(kind, query, "").is_empty());
+        let unrendered = format!("{current}\n```ply-graph\nsymbols(path=gone)\n```\n");
+        assert!(region_codes(kind, query, &unrendered).is_empty());
+    }
+    let edited = rendered_region("spec", query).replace("charge", "charge_twice");
+    assert!(region_codes("spec", query, &edited).is_empty());
+}
+
+/// A drift view lists what `ply check` reports, and `ply check` now runs the
+/// view. The two must not call each other forever, and the view must not list
+/// its own staleness: rendering it would then change the text it lists, and
+/// no committed region would ever pass.
+#[test]
+fn a_drift_view_in_a_binding_doc_settles_after_one_render() {
+    let query = "drift(path=docs)";
+    let region = rendered_region("invariant", query).replace("none", "`W_BODY_DRIFT`");
+    let stale = region_codes("invariant", query, &region);
+    assert_eq!(stale.len(), 1, "{stale:?}");
+
+    let doc =
+        format!("---\nkind: invariant\n---\n# Rule\n\n```ply-graph\n{query}\n```\n\n{region}");
+    let mut fx = fixture_with_docs(&[("src/billing.rs", CODE)], &[("docs/rule.md", &doc)]);
+    fx.lock = LockState::Loaded(crate::lock::build_lock(Path::new("."), &fx.kg, &fx.syms));
+    let out = render_doc(Path::new("docs/rule.md"), &doc, &fx.cx()).unwrap();
+    assert!(!out.rendered.contains(STALE_REGION), "{}", out.rendered);
+    let settled = &out.rendered[out.rendered.find(BEGIN_MARKER).unwrap()..];
+    assert!(region_codes("invariant", query, settled).is_empty());
 }

@@ -13,7 +13,8 @@ use crate::lock::{
     anchor_key, doc_text_hash, file_target, resolve_anchor, resolved_evidence, FileTarget, Lock,
     LockState, LOCK_PATH,
 };
-use crate::model::{Anchor, AnchorKind, Evidence};
+use crate::model::{Anchor, AnchorKind, Document, Evidence};
+use crate::render::{generated_line_ranges, hidden_regions, RegionState, ViewContext};
 use crate::rules::{HashRules, Standing};
 
 /// Declared, and so ordered, from the most severe to the least.
@@ -57,6 +58,11 @@ pub const UNCLASSIFIED_DRIFT: &str = "W_UNCLASSIFIED_DRIFT";
 /// text behind them is what was acknowledged: other hash rules wrote them, and
 /// this build computes other hashes for the same text.
 pub const OLDER_HASH_RULES: &str = "N_OLDER_HASH_RULES";
+
+/// The code of a generated region in a binding doc that doesn't hold its
+/// query's result. The doc's text hash leaves the region out, so no other
+/// diagnostic notices an edit to it.
+pub const STALE_REGION: &str = "W_STALE_REGION";
 
 const OLDER_RULES_HELP: &str = "run `ply check` with the Ply build that wrote the lock; if it reports no drift, run `ply ack` with this build";
 pub(crate) const NEWER_RULES_HELP: &str =
@@ -162,7 +168,7 @@ impl Report {
 
 /// Maps a `[drift]` setting to a severity. `off` disables the diagnostic. An
 /// unrecognized value is treated as `error`, so a typo never disables a check.
-fn configured(level: &str) -> Option<Severity> {
+pub(crate) fn configured(level: &str) -> Option<Severity> {
     match level.trim().to_ascii_lowercase().as_str() {
         "off" | "ignore" | "none" => None,
         "note" | "info" => Some(Severity::Note),
@@ -882,10 +888,70 @@ pub fn verify(
         }
     }
 
+    push_stale_regions(&mut report, repo_root, kg, syms, lock, cfg);
     push_code_root_notes(&mut report, repo_root, cfg);
     push_index_notes(&mut report, syms);
 
     report
+}
+
+/// Reports each generated region of a binding doc whose text isn't what
+/// `ply render` writes. [`doc_text_hash`] leaves that text out, and agents read
+/// it as part of the rule, so without this an edit to it passes the check.
+/// A region in any other doc is left to `ply render --check`: its doc has no
+/// text hash, so nothing claims that its text was checked.
+fn push_stale_regions(
+    report: &mut Report,
+    repo_root: &Path,
+    kg: &KnowledgeGraph,
+    syms: &SymbolIndex,
+    lock: &LockState,
+    cfg: &PlyConfig,
+) {
+    let docs: Vec<&Document> = kg
+        .sorted_docs()
+        .into_iter()
+        .filter(|d| {
+            d.is_binding() && !d.is_inactive() && !generated_line_ranges(&d.body).is_empty()
+        })
+        .collect();
+    if docs.is_empty() {
+        return;
+    }
+    // A drift view reads this report. Giving it the one so far keeps it from
+    // calling `verify` again, which would never end.
+    let cx = ViewContext::with_report(repo_root, cfg, kg, syms, lock, report.clone());
+    for doc in docs {
+        for (line, state) in hidden_regions(doc, &cx) {
+            let (message, help) = match state {
+                RegionState::Current | RegionState::Missing => continue,
+                RegionState::Stale => (
+                    format!(
+                        "the generated region after this query in binding doc `{}` isn't what `ply render` writes: the code changed, or someone edited the region",
+                        doc.id
+                    ),
+                    "run `ply render` to rewrite the region; don't edit it by hand, and `ply ack` doesn't clear this",
+                ),
+                RegionState::Failed(err) => (
+                    format!(
+                        "the generated region after this query in binding doc `{}` can't be checked, because the query fails: {err}",
+                        doc.id
+                    ),
+                    "fix the query, then run `ply render`; `ply ack` doesn't clear this",
+                ),
+            };
+            report.diagnostics.push(Diagnostic {
+                severity: Severity::Warning,
+                code: STALE_REGION,
+                message,
+                path: doc.path.to_string_lossy().to_string(),
+                line,
+                help: Some(help.to_string()),
+                doc: Some(doc.id.clone()),
+                anchor: None,
+            });
+        }
+    }
 }
 
 /// Notes each code root that `ply.toml` lists and that doesn't exist. Ply
