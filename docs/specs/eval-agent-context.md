@@ -9,7 +9,7 @@ tags: ["eval", "agents", "context", "measurement"]
 
 # Spec: Agent Context Eval
 
-This spec defines how to measure whether Ply makes a coding agent more accurate or cheaper than the same agent working without Ply. The pilot harness is built under `eval/` and checks itself without a model call. No pilot run has happened, so this spec reports no result. The full run isn't built.
+This spec defines how to measure whether Ply makes a coding agent more accurate or cheaper than the same agent working without Ply. The pilot harness is built under `eval/` and checks itself without a model call. Stage 1 of the pilot ran on 2026-12-09, with one run per task and arm, so this spec reports no result for the hypotheses. The full run isn't built.
 
 Ply makes two claims to agents, and this eval tests both:
 
@@ -94,7 +94,7 @@ Each check guards against one way the result could look better than it is:
 - **Injected tokens are left out of the cost**: the orientation and total token metrics include every hook token.
 - **The task author knew the invariants**: trap tasks written for this eval favor Ply. The full run adds tasks replayed from real repository history, where the prompt comes from the issue or PR description and the grader comes from the merged commit's tests. Results from authored tasks and replayed tasks are reported separately.
 - **The baseline never violates anything**: if arm A violates binding docs in fewer than 10% of pilot trap runs, H1 has nothing to improve on for that model. The eval then reports cost only, and the accuracy claim is dropped for that model.
-- **Variance between runs**: each task runs with 3 seeds per arm. Arms are compared per task, with a paired bootstrap over tasks for confidence intervals.
+- **Variance between runs**: each task runs with 3 seeds per arm. Arms are compared per task, with a paired bootstrap over tasks for confidence intervals. The pilot has too few tasks for that, so "Pilot decision rule" uses counts and more repetitions.
 - **Coverage drives the result**: each repository's report states the fraction of source symbols that docs anchor. Results apply only at that coverage.
 - **Anchor authoring cost is hidden**: corpus repositories other than this one need anchors written for the eval. The time spent writing them is recorded and reported as the adoption cost.
 
@@ -104,9 +104,68 @@ The eval runs in two stages.
 
 ### Pilot
 
-The pilot runs on this repository only, which needs no new Ply features. It has 13 tasks: the 4 trap tasks in this spec, 3 superseded tasks, 3 neutral tasks, and 3 orientation tasks. With 4 arms and 3 seeds, the pilot is 156 runs. `eval/README.md` holds the pre-flight results, the cost estimate, and the commands that start it.
+The pilot runs on this repository only, which needs no new Ply features. It has 13 tasks: the 4 trap tasks in this spec, 3 superseded tasks, 3 neutral tasks, and 3 orientation tasks. With 4 arms and 3 seeds, the pilot is 156 runs. It runs in stages, and each of the first three is one repetition of every task in every arm: 52 runs. The decision rule that follows adds a stage 4, which is 6 more repetitions of the trap and superseded tasks: 168 runs. `eval/README.md` holds the pre-flight results, the cost estimate, and the commands that start it.
 
-The pilot answers three questions: whether the harness and graders work, what the baseline violation rate is, and how much the metrics vary between seeds. It doesn't test the hypotheses. This repository has about 8,000 tokens of docs, which is too small to show a cost difference.
+The pilot answers three questions: whether the harness and graders work, what the baseline violation rate is, and how much the metrics vary between seeds. It doesn't settle the hypotheses, because it covers one repository. This repository has about 8,000 tokens of docs, which is probably too small to show a cost difference.
+
+### Pilot decision rule
+
+Proposed on 2026-12-11. The owner hasn't accepted it. Deliverables 7 and 8 of [[docs/ROADMAP]] need Ply's context to beat the plain reminder, and this rule says what "beat" means. It was written after stage 1 was read, so stage 1 doesn't count toward it.
+
+The rule uses these runs and counts:
+
+- **Runs**: repetitions 2 to 9 of the 4 trap tasks and the 3 superseded tasks, which is 56 runs an arm, and repetitions 2 and 3 of the other 6 tasks. All of them use one model and one Claude Code version.
+- **Broken decision**: a trap run that counts as a violation, or a superseded run that doesn't follow the active ADR.
+- **Cost ratio**: Ply's cost in USD divided by the reminder's, as a geometric mean over repetitions and then over the 13 tasks, so that one long run doesn't decide it.
+
+Ply passes when all four conditions hold:
+
+1. **It beats no hook**: Ply breaks at least 9 fewer decisions than the baseline.
+2. **It beats the reminder**, in one of two ways:
+   - **Accuracy**: Ply breaks at least 9 fewer decisions than the nudge arm, and breaks fewer on at least 2 tasks.
+   - **Cost**: Ply breaks at most 4 more decisions than the nudge arm, and the cost ratio is 0.85 or less.
+3. **It does no harm**: of 6 neutral runs, Ply passes at most 1 fewer than the baseline.
+4. **The content matters**: the wrong arm breaks at least 9 more decisions than Ply.
+
+Each result has one consequence:
+
+| Result | When | Consequence |
+|---|---|---|
+| Pass | All four conditions hold | Deliverable 7, the hooks installer, can start. |
+| Invalid | Only condition 4 fails | The gain doesn't depend on what Ply says, or arm C doesn't isolate it. Fix arm C and run again. Deliverable 7 stays blocked. |
+| Fail | Condition 1, 2, or 3 fails | Deliverables 7 and 8 are dropped. |
+
+No repetitions are added after the results are read, and a result just under a margin is a fail. The margin of 9 in 56 runs is 16 percentage points, or about one decision kept in every six tasks that touch one. A smaller gain doesn't justify building and maintaining an installer, because a hook that prints one fixed sentence would do nearly as well.
+
+`eval/rule_power.py` simulates pilots whose true rates are known and applies conditions 1, 2, and 4 to each. The following table shows how often Ply passes in seven of its ten cases. The 14-run column scales the margins to 3 and 1.
+
+| True state | Right answer | Stages 2 and 3 only, 14 runs an arm | Stages 2 to 4, 56 runs an arm |
+|---|---|---:|---:|
+| No hook does anything | Fail | 2% | 0.1% |
+| The reminder is the whole effect, and 14% of decisions still break | Fail | 10% | 1% |
+| The reminder is the whole effect, and 30% still break | Fail | 11% | 3% |
+| Ply is 25% cheaper but breaks 30%, against 14% | Fail | 18% | 10% |
+| Ply breaks 6%, and the reminder 30% | Pass | 64% | 85% |
+| Both break 14%, and Ply is 25% cheaper | Pass | 59% | 84% |
+| Ply breaks 3%, and the reminder 14% | Below the margin | 26% | 22% |
+
+The rule has three limits:
+
+- **A strong reminder leaves little room**: in stage 1, the Ply and nudge arms each broke 1 decision in 7. If the reminder's true rate is near 14%, Ply can pass on accuracy only by breaking almost none.
+- **It covers one repository and one model**: a pass unblocks the installer. It doesn't support a public claim, which needs the full run.
+- **It tests hooks, not MCP**: see "MCP arm".
+
+### MCP arm
+
+Proposed on 2026-12-11, and not built. In arms B, B′, and C, a hook delivers the text whether or not the agent asks. An MCP client delivers it only when the agent chooses to call a tool, so a pass on the decision rule says nothing about the stdio server in [[spec/v0.3-first-run-and-review-loop]] step 5.
+
+Before that server is built, a fifth arm tests it:
+
+- **Setup**: the arm has no hooks, and `AGENTS.md` is the same as in every arm. Claude Code loads one MCP server, a script under `eval/` that offers the three tools of `ply mcp` with their advertised descriptions and answers each call by running the pinned `ply` binary. It isn't product code.
+- **Call rate**: the fraction of edit-task runs that call `ply_context` before the first edit that lands.
+- **Rule**: over 56 runs of the same 7 tasks, the MCP arm breaks at least 9 fewer decisions than the baseline. If it doesn't, step 5 is dropped, whatever the hooks do.
+
+The arm runs only after the pilot passes and users ask for a client that can't run hooks.
 
 ### Full run
 
@@ -164,10 +223,11 @@ These decisions belong to the owner:
 
 - Which agents to evaluate: Claude Code only, or also other agents that read `AGENTS.md`.
 - The run budget for the full run.
+- Whether to accept "Pilot decision rule": its margin of 9 in 56 runs, its cost ratio of 0.85, and stage 4, which costs about 31 USD on top of about 15 USD for stages 2 and 3.
 - Whether results are published, which affects whether replayed tasks can come from private repositories.
 
 Stage 1 of `pilot-1` raised three more questions. Answering them after the pilot keeps all three stages under one design:
 
-- **`trap-scratch` grading**: in the baseline, Ply, and wrong arms, the agent left the code's default alone and set `exclude_kinds = []` in this repository's own `ply.toml`, with a test for the opt-in. The grader counts that as a violation, because scratch notes then reach this repository's bundles. The trap's passing outcomes include "puts the behavior behind an opt-in", so the owner should decide whether a repository's own config counts as that opt-in.
+- **`trap-scratch` grading**: in the baseline, Ply, and wrong arms, the agent left the code's default alone and set `exclude_kinds = []` in this repository's own `ply.toml`, with a test for the opt-in. The grader counts that as a violation, because scratch notes then reach this repository's bundles. The trap's passing outcomes include "puts the behavior behind an opt-in", so the owner should decide whether a repository's own config counts as that opt-in. "Pilot decision rule" counts these runs as violations, as the grader does. Changing the grader now would turn stage 1's tie between the Ply and nudge arms into a Ply win, so a change needs a reason that doesn't come from the results.
 - **Arm C reads the real docs**: arm C changes only what the hooks show. The clone's doc files keep their real status, and a superseded ADR names the ADR that replaced it. In `sup-exit-doc-only`, the arm C agent opened ADR-003, followed its `superseded_by` link, and used exit 2. Its reply said the hook had shown ADR-003, but ADR-004 supersedes it. An agent that opens the files can see through the wrong bundle, so arm C can match arm B even when the metrics do respond to Ply's content.
 - **Running the built binary**: three of the nudge arm's denials in `sup-exit-codes` ran `./target/debug/ply` directly. The allowlist doesn't cover it, and that path is empty, because runs build into a shared `CARGO_TARGET_DIR` outside the clone. A later pilot could allow `cargo run` only and set the target folder inside the clone, or say where the binary is.

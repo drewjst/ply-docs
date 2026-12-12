@@ -1,6 +1,6 @@
 # Agent context eval harness
 
-This folder runs the pilot of the agent context eval that `docs/specs/eval-agent-context.md` designs. The pilot measures whether a coding agent breaks fewer binding rules, follows fewer superseded decisions, or orients faster when Ply hands it context. It runs 13 tasks in 4 arms, 3 times each: 156 runs.
+This folder runs the pilot of the agent context eval that `docs/specs/eval-agent-context.md` designs. The pilot measures whether a coding agent breaks fewer binding rules, follows fewer superseded decisions, or orients faster when Ply hands it context. It runs 13 tasks in 4 arms, 3 times each: 156 runs. A proposed fourth stage repeats the 7 trap and superseded tasks 6 more times: 168 runs.
 
 The harness is a workspace tool. It isn't part of the `ply` binary, and CI doesn't run it, because each run calls a paid model.
 
@@ -50,11 +50,11 @@ At that mean, the 156-run pilot costs about 37 USD. That estimate is probably lo
 
 At about one minute of agent time a run plus grading, the pilot takes 3 to 5 hours.
 
-Stage 1 of `pilot-1`, on 2026-12-09, measured the real cost. Its 52 runs cost 7.64 USD: a mean of 0.15 USD a run, a median of 0.14 USD, and a high of 0.59 USD. They took 26 minutes. Orientation tasks cost 0.05 USD a run, so the mean is lower than the smoke run's. At that mean, stages 2 and 3 cost about 15 USD and take about an hour.
+Stage 1 of `pilot-1`, on 2026-12-09, measured the real cost. Its 52 runs cost 7.64 USD: a mean of 0.15 USD a run, a median of 0.14 USD, and a high of 0.59 USD. They took 26 minutes. Orientation tasks cost 0.05 USD a run, so the mean is lower than the smoke run's. At that mean, stages 2 and 3 cost about 15 USD and take about an hour. The 28 trap and superseded runs cost 5.20 USD, so stage 4 costs about 31 USD and takes about two hours.
 
 ### Commands
 
-Run the pilot in two stages, so that you see the real cost after a third of the runs:
+A stage is one repetition of every task in every arm, except stage 4. Stage 1 ran on 2026-12-09. Run the pilot in stages, so that you see the real cost after the first one:
 
 1. Run one repetition of every task in every arm. That's 52 runs, about 12 USD at the smoke run's cost:
 
@@ -68,6 +68,16 @@ Run the pilot in two stages, so that you see the real cost after a third of the 
    ```bash
    EVAL_RESULTS="$HOME/ply-eval-results" eval/run.sh --label pilot-1
    ```
+
+4. If the owner accepted "Pilot decision rule" in the eval spec before step 3, run stage 4: repetitions 4 to 9 of the trap and superseded tasks. That's 168 runs, about 31 USD:
+
+   ```bash
+   EVAL_RESULTS="$HOME/ply-eval-results" EVAL_TASKS="trap-scratch trap-typo-editable trap-require-config trap-reject-plain sup-exit-codes sup-list-order sup-exit-doc-only" eval/run.sh --label pilot-1 --reps 9
+   ```
+
+   Run stage 4 whatever stages 2 and 3 show. If you stop early or change the rule after you read them, the error rates that the spec lists no longer hold.
+
+`report.py` doesn't apply the decision rule. Its tables include stage 1, which the rule leaves out. To see how often the rule gives the wrong answer, run `python3 -I eval/rule_power.py`. It calls no model.
 
 Results go to `$EVAL_RESULTS/<label>/`, or to `eval/results/<label>/` when `EVAL_RESULTS` isn't set. Keep results outside any git worktree that might be removed: the smoke run's transcripts were lost on 2026-12-09, when the worktree that held them was removed. A rerun with the same label skips the runs that already have a result, so you can stop and resume. `report.md` in that folder holds the tables.
 
