@@ -40,13 +40,19 @@ set -- -p "$(cat "$evaldir/tasks/$task/prompt.md")" \
 if [ -n "$EVAL_EFFORT" ]; then
   set -- "$@" --effort "$EVAL_EFFORT"
 fi
+# The MCP arm's server, and the one extra rule that lets the agent call it.
+mcp_rule=""
+if [ -f "$work/mcp.json" ]; then
+  set -- "$@" --mcp-config "$work/mcp.json"
+  mcp_rule="mcp__ply"
+fi
 # One argument per rule. Globbing is off, so `*` reaches claude unexpanded.
 set -f
 saved_ifs=$IFS
 IFS='
 '
 set -- "$@" --allowedTools
-for rule in $EVAL_ALLOWED_TOOLS; do set -- "$@" "$rule"; done
+for rule in $EVAL_ALLOWED_TOOLS $mcp_rule; do set -- "$@" "$rule"; done
 set -- "$@" --disallowedTools
 for rule in $EVAL_DISALLOWED_TOOLS; do set -- "$@" "$rule"; done
 IFS=$saved_ifs

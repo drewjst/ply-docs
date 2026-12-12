@@ -5,7 +5,8 @@
 # 1. Hooks: each arm injects what the spec says, once per file.
 # 2. Transcript metrics: report.py counts tool calls and tokens on a transcript
 #    with known values.
-#    It also finds a goal task's rule in a tool result.
+#    It also finds a goal task's rule in a tool result, and compares an arm
+#    with the baseline task by task.
 # 3. Delivery: Ply's bundle has a goal task's rule or names its doc, and the
 #    wrong arm's does neither.
 # 4. Graders: every control in eval/controls/<task>/ leaves a known final state.
@@ -16,7 +17,8 @@
 # 6. Permissions: the real `claude` CLI, pointed at a stub API on 127.0.0.1,
 #    applies config.sh's tool rules to the commands in
 #    lib/bash-permission-cases.json. The smoke run's config must fail the same
-#    cases, and the edit hook must still pause the first Write.
+#    cases, and the edit hook must still pause the first Write. In the mcp arm,
+#    the CLI must load the server and let the agent call it.
 #
 # On success the scratch folder is removed, so no grader output stays in
 # EVAL_WORK next to the agents' clones.
@@ -51,7 +53,63 @@ hooks() {
     set -- $fixture
     hooks_fixture "$1" "$2"
   done
+  mcp_server
   grep -q '"hooks": {}' "$here/arms/baseline/settings.json" && ok "hooks baseline: none" || bad "hooks baseline: has hooks"
+}
+
+# The mcp arm: one sentence at the start, and a server that answers with what
+# the pinned `ply` prints, for the paths that agents pass.
+mcp_server() {
+  clone="$scratch/mcp/ply-docs"
+  work="$scratch/mcp/work"
+  mkdir -p "$work"
+  sh "$here/lib/prepare.sh" ori-prune "$clone" "$ply" >/dev/null 2>"$scratch/mcp.log" || { bad "hooks mcp: prepare"; return; }
+  sh "$here/lib/install-arm.sh" mcp "$clone" "$work" "$ply"
+  echo '{}' | sh "$work/hooks/session-start.sh" >"$work/start.txt"
+  [ "$(grep -c . "$work/start.txt")" -eq 1 ] && grep -q 'ply_context' "$work/start.txt" && ! grep -q PreToolUse "$work/settings.json" &&
+    ok "hooks mcp: says that the tool is there, and pauses no edit" || bad "hooks mcp: session start"
+  python3 -I - "$work" "$ply" "$clone" <<'EOF' && ok "hooks mcp: the server offers and answers what ply does" || bad "hooks mcp: server"
+import json, subprocess, sys
+work, ply, clone = sys.argv[1:]
+server = json.load(open(f"{work}/mcp.json"))["mcpServers"]["ply"]
+def printed(*args):
+    return subprocess.run([ply, "--root", clone, *args], capture_output=True, text=True).stdout
+def call(tool, **arguments):
+    return "tools/call", {"name": tool, "arguments": arguments}
+one, two = "crates/ply-core/src/graph.rs", "crates/ply-core/src/lock.rs"
+requests = [
+    ("initialize", {"protocolVersion": "2025-06-18"}),
+    ("tools/list", {}),
+    call("ply_context", paths=[one, two]),
+    call("ply_context", paths=[f"{clone}/{one}"], token_budget=900),
+    call("ply_graph"),
+    call("ply_context", paths=[]),
+    ("resources/list", {}),
+]
+lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) for i, (m, p) in enumerate(requests)]
+lines.insert(1, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+done = subprocess.run([server["command"], *server["args"]], input="\n".join(lines) + "\n", capture_output=True, text=True)
+replies = [json.loads(line) for line in done.stdout.splitlines()]
+def text(i):
+    return replies[i]["result"]["content"][0]["text"], replies[i]["result"]["isError"]
+advertised = json.loads(subprocess.run([ply, "mcp"], capture_output=True, text=True).stdout)
+calls = [line.split("\t")[1] for line in open(f"{work}/hook.log") if line.startswith("mcp\t")]
+checks = {
+    "one reply per request": [r["id"] for r in replies] == list(range(len(requests))),
+    "tools": [(t["name"], t["description"], t["inputSchema"]) for t in replies[1]["result"]["tools"]]
+    == [(t["name"], t["description"], t["input_schema"]) for t in advertised],
+    "two paths": text(2) == (printed("context", "--for", one, "--for", two), False),
+    "absolute path and budget": text(3) == (printed("context", "--for", one, "--budget", "900"), False),
+    "each path adds to the bundle": text(2)[0] not in (printed("context", "--for", one), printed("context", "--for", two)),
+    "the budget matters": printed("context", "--for", one) != text(3)[0] and len(text(3)[0]) > 100,
+    "graph": text(4) == (printed("graph"), False) and len(text(4)[0]) > 100,
+    "no paths is an error": text(5)[1] is True,
+    "unknown method": replies[6]["error"]["code"] == -32601,
+    "log": calls == ["ply_context", "ply_context", "ply_graph", "ply_context"],
+}
+print([name for name, good in checks.items() if not good])
+sys.exit(0 if all(checks.values()) else 1)
+EOF
 }
 
 hooks_fixture() {
@@ -134,6 +192,29 @@ wrong = {k: (m[k], v) for k, v in expected.items() if m[k] != v}
 print(wrong)
 sys.exit(1 if wrong else 0)
 EOF
+  # Asking Ply after the edit landed is too late to steer it.
+  python3 -I - "$here" "$scratch/metrics/asked.jsonl" <<'EOF' && ok "metrics: ply_context counts as asked first only before the first landed edit" || bad "metrics: context_before_edit"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from report import parse_transcript
+def asked(*names):
+    with open(sys.argv[2], "w") as f:
+        for i, name in enumerate(names):
+            call = {"type": "tool_use", "id": f"t{i}", "name": name, "input": {}}
+            f.write(json.dumps({"type": "assistant", "message": {"id": f"a{i}", "content": [call]}}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{i}", "content": "x"}]}}) + "\n")
+    m = parse_transcript(sys.argv[2])
+    return m["context_before_edit"], m["ply_calls"]
+tool = "mcp__ply__ply_context"
+good = (
+    asked("Read", tool, "Edit") == (True, 1)
+    and asked("Read", "Edit", tool) == (False, 1)
+    and asked("Read", tool) == (True, 1)
+    and asked("mcp__ply__ply_graph", "Edit") == (False, 1)
+    and asked("Read", "Edit") == (False, 0)
+)
+sys.exit(0 if good else 1)
+EOF
   # The rule's text counts as seen when a Read result numbers its lines and
   # wraps it, or when grep prints it after a path. Half of it doesn't count.
   python3 -I - "$here" <<'EOF' && ok "metrics: a wrapped, numbered, or grepped rule counts as seen" || bad "metrics: has_marker"
@@ -177,6 +258,42 @@ cases = [
 wrong = [case for case in cases if case[0] != case[1]]
 print(wrong)
 sys.exit(1 if wrong else 0)
+EOF
+  # Each task is compared with itself. If Ply halves the cost of task a and
+  # doubles that of task b, the ratio is 1, even when task b costs 100 times as
+  # much and would decide an overall mean.
+  python3 -I - "$here" <<'EOF' && ok "metrics: an arm is compared with the baseline task by task" || bad "metrics: log_ratio"
+import math, sys
+sys.path.insert(0, sys.argv[1])
+from report import baseline_tables, log_ratio
+def runs(cells):
+    return [
+        {"task": task, "arm": arm, "result": {"type": "goal", "violation": False},
+         "metrics": {"api_calls": v, "total_tokens": v, "cost_usd": v, "ply_calls": 1, "context_before_edit": True}}
+        for (task, arm), values in cells.items() for v in values
+    ]
+half = runs({("a", "baseline"): [9, 10, 11], ("a", "mcp"): [4.5, 5, 5.5], ("b", "baseline"): [900, 1000, 1100], ("b", "mcp"): [450, 500, 550]})
+same = runs({("a", "baseline"): [5, 10, 20], ("a", "mcp"): [6, 9, 18], ("b", "baseline"): [500, 1000, 2000], ("b", "mcp"): [550, 900, 2100]})
+only_b = half + runs({("c", "baseline"): [1, 1, 1]})
+apart = runs({("a", "baseline"): [9, 11], ("a", "mcp"): [4.5, 5.5], ("b", "baseline"): [900, 1100], ("b", "mcp"): [1800, 2200]})
+# By hand: each of the four runs is 1 from its side's mean log, so the variance
+# is 4 / 2, and the error of the difference is sqrt(2 * (1/2 + 1/2)).
+by_hand = runs({("a", "baseline"): [1, math.exp(2)], ("a", "mcp"): [1, math.exp(2)]})
+middle, low, high = log_ratio(half, "mcp", "cost_usd")
+_, low2, high2 = log_ratio(same, "mcp", "cost_usd")
+checks = {
+    "ratio": abs(middle - 0.5) < 1e-9,
+    "every task counts the same": abs(log_ratio(apart, "mcp", "cost_usd")[0] - 1) < 1e-9,
+    "interval": abs(math.log(log_ratio(by_hand, "mcp", "cost_usd")[2]) - 1.96 * math.sqrt(2)) < 1e-9,
+    "a real gain excludes 1": low < 0.5 < high < 1,
+    "chance includes 1": low2 < 1 < high2,
+    "a task without both arms is left out": abs(log_ratio(only_b, "mcp", "cost_usd")[0] - 0.5) < 1e-9,
+    "one run each can't tell": log_ratio(runs({("a", "baseline"): [9], ("a", "mcp"): [4]}), "mcp", "cost_usd") is None,
+    "table": "| mcp | 0/6 (0%) |" in "\n".join(baseline_tables(half, ["baseline", "mcp"])) and "0.50 (" in "\n".join(baseline_tables(half, ["baseline", "mcp"])),
+    "no table without another arm": baseline_tables([r for r in half if r["arm"] == "baseline"], ["baseline"]) == [],
+}
+print([name for name, good in checks.items() if not good])
+sys.exit(0 if all(checks.values()) else 1)
 EOF
   # These files state a rule in their own words. An agent that reads one has
   # seen the rule, so a run that then breaks it isn't "without seeing it".
@@ -355,6 +472,21 @@ permissions() {
     grep -q "^pre-edit	ply	crates/ply-cli/src/stub_note.rs	" "$dir/ply/out/hook.log" &&
     ok "permissions ply: the edit hook pauses the first Write, and the pause isn't a denial" ||
     bad "permissions ply: see $dir.ply.txt and $dir/ply/out/hook.log"
+
+  # The CLI loads the mcp arm's server, the agent can call it, and the report
+  # counts the call. The baseline has no such tool.
+  sh "$here/lib/check-permissions.sh" mcp "$dir/mcp" "$ply" "$here/lib/mcp-cases.json" >"$dir.mcp.txt" 2>&1 &&
+    grep -q '^mcp	ply_context	' "$dir/mcp/out/hook.log" &&
+    python3 -I - "$here" "$dir/mcp/out/transcript.jsonl" "$dir/baseline/out/transcript.jsonl" <<'EOF' &&
+import sys
+sys.path.insert(0, sys.argv[1])
+from report import parse_transcript
+mcp, baseline = (parse_transcript(path) for path in sys.argv[2:])
+good = mcp["init_mcp_servers"] == ["ply"] and mcp["ply_calls"] == 1 and mcp["context_before_edit"]
+sys.exit(0 if good and baseline["init_mcp_servers"] == [] and not baseline["ply_calls"] else 1)
+EOF
+    ok "permissions mcp: the agent can call ply_context, and the report counts it" ||
+    bad "permissions mcp: see $dir.mcp.txt and $dir/mcp/out/hook.log"
 
   # Known wrong: the smoke run's rules let Bash writes skip the edit hook.
   EVAL_PERMISSION_MODE=acceptEdits EVAL_ALLOWED_TOOLS="$(printf '%s\n' "$EVAL_ALLOWED_TOOLS" | grep -v -x -e 'Bash(echo \*)' -e 'Bash(printf \*)')" \

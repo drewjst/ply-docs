@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: check-permissions.sh <arm> <scratch-dir> <pinned-ply>
+# Usage: check-permissions.sh <arm> <scratch-dir> <pinned-ply> [cases-file]
 #
 # Checks the tool rules in config.sh with the real `claude` CLI and no model
 # call. stub_api.py stands in for the Messages API and asks for each call in
@@ -20,7 +20,7 @@ evaldir=$(cd "$(dirname "$0")/.." && pwd)
 arm=$1
 dir=$2
 ply=$3
-cases="$evaldir/lib/bash-permission-cases.json"
+cases=${4:-$evaldir/lib/bash-permission-cases.json}
 
 command -v claude >/dev/null || { echo "FAIL  permissions: claude is not on PATH"; exit 1; }
 rm -rf "$dir"

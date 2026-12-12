@@ -31,7 +31,7 @@ The eval tests four hypotheses, each with its own metric:
 
 ## Arms
 
-Each task runs in four arms. All arms use the same pinned model, effort level, tools, repository commit, and task prompt. The docs, including their `[[...]]` anchors, are present in every arm, so the baseline can find them by searching. Ply's measured contribution is selection and authority labels, not access to the docs.
+The pilot runs each task in four arms. A fifth, for the MCP server, is in "MCP arm". All arms use the same pinned model, effort level, tools, repository commit, and task prompt. The docs, including their `[[...]]` anchors, are present in every arm, so the baseline can find them by searching. Ply's measured contribution is selection and authority labels, not access to the docs.
 
 | Arm | Setup | What it isolates |
 |---|---|---|
@@ -151,19 +151,19 @@ Stages 2 and 3 are therefore not run. The tasks stay, because `eval/selftest.sh`
 
 ### Screening
 
-Proposed on 2026-12-11. The owner hasn't accepted it. The screening finds out whether the problem that Ply solves exists, before any run pays for Ply's arms:
+Proposed on 2026-12-11. The owner approved its 33 runs on the same day. The screening finds out whether the problem that Ply solves exists, before any run pays for Ply's arms:
 
 1. Run each of the 11 goal tasks 3 times in the baseline arm only: 33 runs.
 2. Read every diff and final message, and compare them with the grader's verdict. If a grader is wrong, fix it, add a control that reproduces the case, and grade the saved runs again with `eval/regrade.sh`. Do this before any other arm runs, so that no fix can favor an arm.
 3. Keep each task whose rule the baseline breaks in at least 2 of its 3 runs.
 
-If fewer than 4 tasks stay, the eval stops. Agents that work without Ply then seldom break a documented rule in this repository, so Ply's context has little to prevent. Deliverables 7 and 8 of [[docs/ROADMAP]] are dropped, the same as for a fail.
+If fewer than 4 tasks stay, the eval stops. Agents that work without Ply then seldom break a documented rule in this repository, so Ply's context has little to prevent. Deliverable 7 of [[docs/ROADMAP]] is dropped, the same as for a fail. The MCP server, Deliverable 8, has its own comparison in "MCP arm".
 
 `eval/rule_power.py` simulates this step. If the baseline's true rate over all 11 tasks is 20%, the screening goes on 4% of the time. At 40% it goes on 66% of the time, and at 50%, 88%.
 
 ### Decision rule
 
-Proposed on 2026-12-11. The owner hasn't accepted it. Deliverables 7 and 8 need Ply's context to beat the plain reminder, and this rule says what "beat" means.
+Proposed on 2026-12-11. The owner hasn't accepted it. Deliverable 7 needs Ply's context to beat the plain reminder, and this rule says what "beat" means.
 
 Two conditions come before the comparison:
 
@@ -193,7 +193,7 @@ Each result has one consequence:
 |---|---|---|
 | Pass | All four conditions hold | Deliverable 7, the hooks installer, can start. |
 | Invalid | Only condition 4 fails | The gain doesn't depend on what Ply says, or arm C doesn't isolate it. Fix arm C and run again. Deliverable 7 stays blocked. |
-| Fail | Condition 1, 2, or 3 fails | Deliverables 7 and 8 are dropped. |
+| Fail | Condition 1, 2, or 3 fails | Deliverable 7 is dropped. |
 
 No repetitions are added after the results are read, and a result just under the margin is a fail. The margin is about one decision kept in every six requests that touch one. A smaller gain doesn't justify building and maintaining an installer, because a hook that prints one fixed sentence would do nearly as well.
 
@@ -215,19 +215,39 @@ The rule has four limits:
 - **A cheaper but worse Ply can pass**: the cost condition is the weakest part. The simulation takes the spread of cost from the pilot's trap and superseded runs. Compare it with the screening runs before the comparison starts.
 - **It doesn't measure whether the agent met the goal**: condition 3 catches an arm that gives up, not one that solves the problem badly.
 - **It covers one repository and one model**: a pass unblocks the installer. It doesn't support a public claim, which needs the full run.
-- **It tests hooks, not MCP**: see "MCP arm".
+- **It tests hooks, not MCP**: the MCP server has its own comparison, in "MCP arm".
 
 ### MCP arm
 
-Proposed on 2026-12-11, and not built. In arms B, B′, and C, a hook delivers the text whether or not the agent asks. An MCP client delivers it only when the agent chooses to call a tool, so a pass on the decision rule says nothing about the stdio server in [[spec/v0.3-first-run-and-review-loop]] step 5.
+The owner asked for this comparison on 2026-12-11, whatever the screening shows: the same tasks without Ply and with Ply's MCP tools, compared on broken rules, turns, and tokens. The arm is built, and no run of it has started. The rule in this section is proposed, and was written before any run.
 
-Before that server is built, a fifth arm tests it:
+In arms B, B′, and C, a hook delivers the text whether or not the agent asks. An MCP client delivers it only when the agent calls a tool, so those arms say nothing about the stdio server in [[spec/v0.3-first-run-and-review-loop]] step 5. This arm tests it before it's built:
 
-- **Setup**: the arm has no hooks, and `AGENTS.md` is the same as in every arm. Claude Code loads one MCP server, a script under `eval/` that offers the three tools of `ply mcp` with their advertised descriptions and answers each call by running the pinned `ply` binary. It isn't product code.
-- **Call rate**: the fraction of edit-task runs that call `ply_context` before the first edit that lands.
-- **Rule**: over the same tasks and the same number of runs, the MCP arm breaks fewer decisions than the baseline by at least the margin. If it doesn't, step 5 is dropped, whatever the hooks do.
+- **Server**: Claude Code loads `eval/arms/mcp/ply_mcp.py`, which offers the three tools of the pinned `ply mcp` with their advertised descriptions. It answers each call with the text that the matching command prints. It isn't product code.
+- **Hook**: at the start of the session, one sentence says that the server is connected and what `ply_context` returns. It doesn't tell the agent to call the tool, and nothing pauses an edit.
+- **Everything else**: the tasks, the prompts, `AGENTS.md`, the model, and the Claude Code version are the same as in the baseline. The only extra permission is to call the server.
 
-The arm runs only after Ply passes the decision rule and users ask for a client that can't run hooks.
+The comparison has 33 runs a side: 11 tasks, 3 times each. The screening's runs are the baseline side. `report.py` prints these measures:
+
+- **Broken rules**: runs whose final state breaks the task's rule.
+- **Turns**: responses from the model.
+- **Token cost**: what the run's tokens cost in USD. Most tokens are cached and cost a tenth of a new one, so a raw count would weigh them wrongly. The report prints the raw count too.
+- **Asked Ply first**: runs that called `ply_context` before the first edit that landed.
+
+Turns and token cost are compared task by task, as a ratio with a 95% interval. The MCP side passes if both conditions hold:
+
+1. **It does no harm**: it breaks at most 2 more rules than the baseline.
+2. **It helps**: it breaks at least 6 fewer rules (16% of the runs), or its turns or its token cost are lower and the whole interval is below 1.
+
+If it passes, step 5 can start after one check: the same 33 runs with a hook that only says to read the docs. If that does as well, the reminder helps and not Ply. If the MCP side fails, step 5 is dropped.
+
+In simulations with 33 runs a side and a baseline that breaks 20%, a Ply that changes nothing passes 7% of the time, and one that saves 25% of turns and cost passes 66% to 78% of the time. One that saves 15% passes only 35% to 58% of the time, so a small gain can be missed.
+
+The comparison has three limits:
+
+- **Accuracy means that the rule holds**: no grader checks whether the agent met the goal.
+- **The baseline breaks few rules**: it broke 2 of 11 in the first repetition, so 6 fewer might be out of reach. Turns and token cost then decide.
+- **The repository is Ply's own**: it's small, and its rules are easy to find by searching.
 
 ### Full run
 
