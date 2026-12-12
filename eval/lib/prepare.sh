@@ -51,7 +51,10 @@ rm -f "$clone/.git/FETCH_HEAD"
 case $task in
   goal-*)
     # scripts/check.sh runs target/debug/ply, and builds go to a shared folder.
+    # An earlier run's agent built the binary that's there, so this clone's
+    # agent must not run it. The next build puts this clone's binary there.
     mkdir -p "$EVAL_CARGO_TARGET"
+    rm -f "$EVAL_CARGO_TARGET/debug/ply"
     echo target >>"$clone/.git/info/exclude"
     ln -s "$EVAL_CARGO_TARGET" "$clone/target"
     ;;

@@ -235,6 +235,15 @@ EOF
     */ply-docs) ok "pipeline: the agent runs in a clone named ply-docs" ;;
     *) bad "pipeline: unexpected working directory" ;;
   esac
+
+  # The shared build folder holds the binary that the last run's agent built.
+  goal="$scratch/pipeline/goal/ply-docs"
+  mkdir -p "$EVAL_CARGO_TARGET/debug"
+  echo 'built by an earlier run' >"$EVAL_CARGO_TARGET/debug/ply"
+  goal_ply=$(sh "$here/lib/build-ply.sh" goal-share-ui) &&
+    sh "$here/lib/prepare.sh" goal-share-ui "$goal" "$goal_ply" >/dev/null 2>"$scratch/pipeline/goal.log" &&
+    [ -d "$goal/target/debug" ] && [ ! -e "$goal/target/debug/ply" ] &&
+    ok "pipeline: a goal clone doesn't start with an earlier run's ply" || bad "pipeline: goal clone (see $scratch/pipeline/goal.log)"
 }
 
 permissions() {
