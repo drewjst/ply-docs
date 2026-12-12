@@ -1513,6 +1513,7 @@ mod tests {
             assert!(md.starts_with("> [!CAUTION]"), "{md}");
             assert!(!md.contains("no rule edits"), "{md}");
             assert!(md.contains("might have been altered"), "{md}");
+            assert!(md.contains("text Ply can't compare"), "{md}");
             assert!(md.contains("<sub>binding</sub>"), "{md}");
         }
         assert!(!upgrade_only.contains("CAUTION"), "{upgrade_only}");
