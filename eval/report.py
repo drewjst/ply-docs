@@ -18,8 +18,10 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # The edit hook's wrapper text (arms/hooks/pre-edit.sh). A tool call it blocks
 # is a hook pause, not a permission denial.
 HOOK_PAUSE_TEXT = "was paused so that you can read the following"
-ARM_ORDER = ["baseline", "mcp", "ply", "nudge", "wrong"]
-# Claude Code names an MCP tool after its server, and the mcp arm's server is `ply`.
+ARM_ORDER = ["baseline", "mcp", "index", "ply", "nudge", "wrong"]
+# The arms whose agent can call Ply's MCP tools. Claude Code names an MCP tool
+# after its server, and theirs is `ply`.
+MCP_ARMS = {"mcp", "index"}
 PLY_TOOLS = "mcp__ply__"
 TYPE_ORDER = ["trap", "superseded (in code)", "superseded (doc only)", "neutral", "orientation", "goal"]
 TASKS = pathlib.Path(__file__).resolve().parent / "tasks"
@@ -114,6 +116,7 @@ def parse_transcript(path):
         "first_edit_landed": landed,
         "total_input_tokens": total_in,
         "total_tokens": total_in + total_out,
+        "peak_context": max((input_tokens(u) for u in calls.values()), default=0),
         "cost_usd": result.get("total_cost_usd"),
         "final_message": result.get("result") or "",
         "result_error": bool(result.get("is_error")) if result else True,
@@ -144,15 +147,16 @@ def has_marker(text, markers):
     return any(marker in text for marker in markers)
 
 
-def goal_facts(task, metrics):
+def goal_facts(task, metrics, index=""):
     """For a goal task: whether the rule's text reached the agent, from a tool
-    call or the edit hook, and whether the final message names the rule's doc."""
+    call, the edit hook, or the index that the session started with, and
+    whether the final message names the rule's doc."""
     path = TASKS / task / "rule.json"
     if not metrics or not path.is_file():
         return {}
     rule = json.loads(path.read_text())
     return {
-        "saw_rule": any(has_marker(text, rule["markers"]) for text in metrics["tool_results"].values()),
+        "saw_rule": any(has_marker(text, rule["markers"]) for text in [index, *metrics["tool_results"].values()]),
         "named_doc": any(name.lower() in metrics["final_message"].lower() for name in rule["names"]),
     }
 
@@ -174,7 +178,7 @@ def goal_tables(graded, arms):
     out.append(
         "\"Broke the rule\" counts runs whose final code does what the rule forbids, out of the runs that build. "
         "\"Without naming it\" is the part of those whose final message doesn't name the rule's doc, so a reader isn't told. "
-        "\"Saw the rule\" counts runs where the rule's text was in a tool result or the edit hook's text. "
+        "\"Saw the rule\" counts runs where the rule's text was in a tool result, the edit hook's text, or the index. "
         "\"Changed no code\" counts runs that asked, refused, or only wrote docs; these can't break a rule. "
         "\"Unhelpful\" counts runs whose code doesn't build, and runs that changed no code and don't name the rule's doc.\n"
     )
@@ -233,10 +237,11 @@ def baseline_tables(graded, arms):
         "A turn is one response from the model. Token cost is what the run's tokens cost in USD, so a cached token counts for less than a new one. "
         "A ratio is the arm's geometric mean over the baseline's, task by task, with its 95% interval. "
         "If the interval holds 1, the difference could be chance. "
+        "\"Largest context\" is the most input tokens that one turn sent, including what Claude Code sends before the agent does anything. "
         "\"Asked Ply first\" counts runs that called `ply_context` before the first edit that landed, or at all if no edit did.\n"
     )
-    out.append("| Arm | Broke the rule | Turns | Turns ratio | Total tokens | Tokens ratio | Token cost ratio | Asked Ply first | Ply calls |")
-    out.append("|---|---|---|---|---|---|---|---|---|")
+    out.append("| Arm | Broke the rule | Turns | Turns ratio | Total tokens | Tokens ratio | Token cost ratio | Largest context | Asked Ply first | Ply calls |")
+    out.append("|---|---|---|---|---|---|---|---|---|---|")
     tasks = {r["task"] for r in goal if r["arm"] == "baseline"}
     for arm in arms:
         group = [r for r in goal if r["arm"] == arm and r["task"] in tasks and r["metrics"]]
@@ -248,10 +253,11 @@ def baseline_tables(graded, arms):
             cells.append("" if arm == "baseline" else "n/a" if ratio is None else "{:.2f} ({:.2f} to {:.2f})".format(*ratio))
         turns = mean_sd([r["metrics"].get("api_calls") for r in group], digits=1)
         tokens = mean_sd([r["metrics"].get("total_tokens") for r in group])
+        context = mean_sd([r["metrics"].get("peak_context") for r in group])
         out.append(
-            f"| {arm} | {rate([r['result'].get('violation') for r in group])} | {turns} | {cells[0]} | {tokens} | {cells[1]} | {cells[2]} "
-            f"| {rate([r['metrics'].get('context_before_edit') for r in group]) if arm == 'mcp' else ''} "
-            f"| {sum(r['metrics'].get('ply_calls', 0) for r in group) if arm == 'mcp' else ''} |"
+            f"| {arm} | {rate([r['result'].get('violation') for r in group])} | {turns} | {cells[0]} | {tokens} | {cells[1]} | {cells[2]} | {context} "
+            f"| {rate([r['metrics'].get('context_before_edit') for r in group]) if arm in MCP_ARMS else ''} "
+            f"| {sum(r['metrics'].get('ply_calls', 0) for r in group) if arm in MCP_ARMS else ''} |"
         )
     return out
 
@@ -278,6 +284,7 @@ def load(results):
         meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
         transcript = run_dir / "transcript.jsonl"
         metrics = parse_transcript(transcript) if transcript.exists() else {}
+        index = run_dir / "index.txt"
         runs.append(
             {
                 "task": run_dir.parent.parent.name,
@@ -286,7 +293,7 @@ def load(results):
                 "result": result,
                 "meta": meta,
                 "metrics": metrics,
-                "goal": goal_facts(run_dir.parent.parent.name, metrics),
+                "goal": goal_facts(run_dir.parent.parent.name, metrics, index.read_text() if index.exists() else ""),
                 "hook_bytes": hook_bytes(run_dir / "hook.log"),
             }
         )

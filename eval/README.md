@@ -17,7 +17,7 @@ eval/selftest.sh
 
 The self-test takes 10 to 20 minutes, because each grader control compiles the workspace. To check one part, pass `--only` with a section's name, such as `--only graders --task goal-share-ui`. It checks six things:
 
-- **Hooks**: each arm injects what the spec says, once per file, in both exit-code fixtures. The `mcp` arm's server answers with what `ply` prints.
+- **Hooks**: each arm injects what the spec says, once per file, in both exit-code fixtures. The `mcp` arm's server answers with what `ply` prints. In the `index` arm, each pointer leads to its rule or its code, and an index that's too long to show stops the run.
 - **Metrics**: `report.py` counts tool calls, tokens, permission denials, and hook pauses correctly on a transcript with known values. It finds a goal task's rule in a tool result, and compares an arm with the baseline task by task.
 - **Delivery**: Ply's bundle has a goal task's rule or names its doc, and the wrong arm's bundle does neither.
 - **Graders**: every control under `controls/` leaves a known final state. A `pass-*` control must pass and a `fail-*` control must fail, so every grader is shown to fail on a known-wrong result.
@@ -59,6 +59,8 @@ To run the MCP side of the comparison in "MCP arm" in the spec, use the same lab
 ```bash
 EVAL_RESULTS="$HOME/ply-eval-results" eval/run.sh --goal --arm mcp --label goal-screen-1
 ```
+
+For the side in "Index arm", use `--arm index`. To see what that arm shows, and which tasks' rules it has, run `python3 -I eval/delivery.py`. It calls no model.
 
 Before any paid run, set `EVAL_WORK` to a new folder, and run `scripts/check.sh` in an unmodified clone of one goal task. The default folder is in `TMPDIR`, where macOS deletes files that nothing has read for 3 days. That broke the build cache of one run on 2026-12-11, and the grader didn't notice.
 
@@ -128,12 +130,13 @@ Path-scoped rules such as `Edit(./**)` don't work for this. Such a rule also app
 
 ## Arms
 
-All arms get the same `AGENTS.md`, model, prompt, and commit. They differ only in their hooks, and the `mcp` arm also has Ply's MCP tools:
+All arms get the same `AGENTS.md`, model, prompt, and commit. They differ only in their hooks, and the `mcp` and `index` arms also have Ply's MCP tools:
 
 | Arm | Session start | First edit of each file |
 |---|---|---|
 | `baseline` | Nothing | Nothing |
 | `mcp` | A fixed sentence that says the `ply` MCP server is connected | Nothing |
+| `index` | The same sentence, and an index of the repository's rules from `arms/index/ply_index.py`. Goal tasks only. | Nothing |
 | `ply` | `ply graph` | Paused once, with `ply context --for <file>` |
 | `nudge` | A fixed sentence that says decisions live in `docs/` | Paused once, with a fixed sentence that says to read the docs that apply |
 | `wrong` | `ply graph` of a shadow copy | Paused once, with `ply context` from a shadow copy that has no binding docs, has none of a goal task's rule docs, and presents each superseded doc as active in place of its successor |

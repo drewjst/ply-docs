@@ -10,6 +10,7 @@
   ],
   "markers": [
     "holds no rule about drift or status",
+    "comes from a snapshot that Rust code builds and tests",
     "The binary computes every count, state, column, and diff",
     "every count, state, and piece of text that the page shows comes from the snapshot"
   ],
