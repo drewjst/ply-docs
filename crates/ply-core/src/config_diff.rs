@@ -338,4 +338,33 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
     }
+
+    /// A `[sources]` preset adds a doc root that `docs` doesn't list, so
+    /// turning the preset off takes those docs out of the check too.
+    #[test]
+    fn turning_off_a_preset_is_reported_when_its_docs_go_unread() {
+        let root = repo("preset", &["docs/a.md", "openspec/specs/pay/spec.md"]);
+        let off = "[sources]\npresets = []\n";
+        let found = messages(&root, "", off);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("doc root `openspec`"), "{found:?}");
+        assert!(messages(&root, off, "").is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Ply can't count the docs under a root that it refuses to read. Taking
+    /// that for an empty root would let the change through without a word.
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_doc_root_that_cannot_be_read_is_reported() {
+        let root = repo("unreadable", &["docs/a.md"]);
+        let outside = repo("unreadable-target", &["b.md"]);
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        let both = "[project]\ndocs = [\"docs\", \"linked\"]\n";
+        let found = messages(&root, both, "[project]\ndocs = [\"docs\"]\n");
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("doc root `linked`"), "{found:?}");
+    }
 }

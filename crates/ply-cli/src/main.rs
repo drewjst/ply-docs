@@ -3327,6 +3327,51 @@ mod tests {
         assert_eq!(gate, ExitCode::from(DIFF_GATE_EXIT_CODE));
     }
 
+    /// A repository that adopts `ply.toml` was checked with the defaults, so a
+    /// first file is compared with them. A git failure must not look like that
+    /// case, because the defaults can be weaker than the file at the base.
+    #[test]
+    fn a_base_without_ply_toml_is_compared_with_the_defaults() {
+        let root = init_fixture_repo("first-config");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        git(&root, &["rm", "-q", "--cached", "ply.toml"]);
+        git(&root, &["commit", "-m", "no config"]);
+        let adopted = diff_gate(&root, FailOn::Strict);
+        fs::write(
+            root.join("ply.toml"),
+            format!("{config}\n[drift]\nbody_drift = \"off\"\n"),
+        )
+        .unwrap();
+        let (_, weaker) = build_diff_report(&root, "main", false).unwrap();
+        let git_failed = base_config(&root, "no-such-commit").is_err();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(adopted, ExitCode::SUCCESS);
+        let codes: Vec<_> = weaker.unacknowledged.iter().map(|i| i.code).collect();
+        assert_eq!(codes, ["W_DRIFT_SETTING_WEAKENED"]);
+        assert!(git_failed);
+    }
+
+    /// When `main` raises a setting after the branch starts, the branch didn't
+    /// lower it. Comparing with the tip of `main` would fail the gate on every
+    /// open pull request.
+    #[test]
+    fn a_setting_that_main_raised_later_is_not_this_branch_weakening_it() {
+        let root = init_fixture_repo("raised-on-main");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        git(&root, &["branch", "feature"]);
+        fs::write(
+            root.join("ply.toml"),
+            format!("{config}\n[drift]\nbody_drift = \"error\"\n"),
+        )
+        .unwrap();
+        git(&root, &["commit", "-am", "raise body_drift"]);
+        git(&root, &["checkout", "feature"]);
+        let gate = diff_gate(&root, FailOn::Strict);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(gate, ExitCode::SUCCESS);
+    }
+
     /// Git stores a symbolic link as its target's path, which isn't TOML. If
     /// `ply diff` parsed that path, every pull request of a repository that
     /// links its `ply.toml` would fail the gate, and no one could clear it.
