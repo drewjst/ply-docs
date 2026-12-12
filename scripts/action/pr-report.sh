@@ -139,11 +139,13 @@ if [ "$rc" -ne 0 ]; then
   fi
 fi
 
-# Fail closed: only mark clean when the report explicitly starts with the
-# all-clear line (zero binding/reference changes and zero advisory drift notes).
+# Fail closed: only mark clean when the report explicitly starts with one of the
+# two lines for a change that touched nothing documented: zero binding/reference
+# changes and zero advisory drift notes. The second one says that Ply tracks none
+# of the changed files. `quiet-when-clean` skips the comment for both.
 first_line=$(head -n 1 "$report")
 case "$first_line" in
-  'Ply: **All clear**'*) is_clean=true ;;
+  'Ply: **All clear**'* | 'Ply: **No tracked files changed**'*) is_clean=true ;;
   *) is_clean=false ;;
 esac
 

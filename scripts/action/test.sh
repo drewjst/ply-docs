@@ -238,6 +238,31 @@ if [ $rc -eq 0 ] && [ "$ic" = "true" ] && echo "$out" | grep -q "All clear"; the
 else
   bad "p1e: rc=$rc ic=$ic $out"
 fi
+
+# A change to files that no doc anchors touches nothing documented either, so
+# quiet-when-clean must still skip the comment, and the line must not say that
+# all is clear. Drift that is only a note isn't clean, whatever the count says.
+git -C "$FIX" checkout -qb untracked main
+echo "echo hi" >"$FIX/run.sh"; git -C "$FIX" add run.sh; git -C "$FIX" commit -qm untracked
+fresh_env p1u; export PLY_BASE=main PLY_WORKDIR=$FIX
+out=$(sh "$REPORT" 2>&1); rc=$?; ic=$(sed -n 's/^is-clean=//p' "$GITHUB_OUTPUT")
+if [ $rc -eq 0 ] && [ "$ic" = "true" ] && ! echo "$out" | grep -q "All clear" \
+  && echo "$out" | grep -q "in 0 of the 1 changed file"; then
+  ok "a change to untracked files sets is-clean=true and doesn't say all clear"
+else
+  bad "p1u: rc=$rc ic=$ic $out"
+fi
+git -C "$FIX" checkout -qb note main
+printf '# Note\n\n[[sym:helper]]\n' >"$FIX/docs/note.md"; echo "pub fn helper() -> u8 { 1 }" >"$FIX/src/helper.rs"
+(cd "$FIX" && ply ack >/dev/null && git add -A && git commit -qm "advisory doc")
+git -C "$FIX" checkout -qb note-drift; echo "pub fn helper() -> u8 { 2 }" >"$FIX/src/helper.rs"; git -C "$FIX" commit -qam drift
+fresh_env p1n; export PLY_BASE=note PLY_WORKDIR=$FIX
+out=$(sh "$REPORT" 2>&1); rc=$?; ic=$(sed -n 's/^is-clean=//p' "$GITHUB_OUTPUT")
+if [ $rc -eq 0 ] && [ "$ic" = "false" ] && echo "$out" | grep -q "No binding rules affected"; then
+  ok "drift that is a note sets is-clean=false"
+else
+  bad "p1n: rc=$rc ic=$ic $out"
+fi
 git -C "$FIX" checkout -q feature
 
 fresh_env p2; export PLY_BASE=origin/ PLY_WORKDIR=$FIX

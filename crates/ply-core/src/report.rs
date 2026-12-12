@@ -14,6 +14,7 @@ use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
 use crate::parser::{heading_level, step_fence};
 use crate::rule_edit::{mark_words, RuleEdit};
+use crate::tracked::ChangedFiles;
 use crate::verify::{
     Diagnostic, Report, Severity, HASH_RULES_CHANGED, NEWER_RULES_HELP, STALE_REGION,
     UNCLASSIFIED_DRIFT,
@@ -135,6 +136,10 @@ pub struct PrReport {
     /// because the earlier text is in git and not in the lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_edits: Vec<RuleEdit>,
+    /// How much of the change the report covers, or `None` when the files
+    /// couldn't be counted. [`build_pr_report`] leaves it `None`, because git
+    /// lists the changed files.
+    pub changed_files: Option<ChangedFiles>,
 }
 
 impl PrReport {
@@ -300,20 +305,47 @@ pub fn build_pr_report(
         binding_evidence: verify_report.binding_docs.clone(),
         evidence,
         rule_edits: Vec::new(),
+        changed_files: None,
     }
+}
+
+/// How many of the changed files Ply tracks, as a clause without a final
+/// period. It says "code or rules in", because Ply compares the anchored
+/// symbols of a file and not the rest of it.
+pub fn tracked_files_clause(report: &PrReport) -> String {
+    match report.changed_files {
+        None => "Ply couldn't count the changed files that it tracks".to_string(),
+        Some(ChangedFiles { total: 0, .. }) => "Git lists no changed files".to_string(),
+        Some(ChangedFiles { total, tracked }) => format!(
+            "Ply tracks code or rules in {tracked} of the {}",
+            plural(total, "changed file", "changed files")
+        ),
+    }
+}
+
+/// Whether the change has files and Ply tracks none of them, so that a report
+/// without findings means that nothing was compared, not that all is well.
+fn tracks_no_changed_file(report: &PrReport) -> bool {
+    matches!(report.changed_files, Some(ChangedFiles { total, tracked: 0 }) if total > 0)
 }
 
 /// The whole report when [`PrReport::is_clean`] holds. It says that nothing
 /// was touched only when no anchor drifted at all, and that no binding doc
-/// drifted only when none did.
+/// drifted only when none did. It always says how many changed files Ply tracks.
 pub fn clean_summary(report: &PrReport) -> String {
+    let tracked = tracked_files_clause(report);
     match noted_drift_line(report) {
-        None => "no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments).".to_string(),
+        None if tracks_no_changed_file(report) => format!(
+            "no tracked files changed (0 unacknowledged, 0 acknowledgments). {tracked}, so this report says nothing about them."
+        ),
+        None => format!(
+            "no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments). {tracked}."
+        ),
         Some(line) if notes_on_binding(report) => format!(
-            "nothing is reported above a note and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line}"
+            "nothing is reported above a note and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line} {tracked}."
         ),
         Some(line) => format!(
-            "no binding doc drifted and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line}"
+            "no binding doc drifted and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line} {tracked}."
         ),
     }
 }
@@ -1318,24 +1350,31 @@ fn render_clean_markdown(report: &PrReport, opts: &RenderOptions<'_>) -> String 
         String::new()
     };
 
+    let tracked = tracked_files_clause(report);
+
     if notes_on_binding(report) {
         let line = noted_drift_line(report).unwrap_or_default();
         return format!(
-            "Ply: **Binding rules might be affected** — compared against {base}. {line}{summary_link}"
+            "Ply: **Binding rules might be affected** — compared against {base}. {line} {tracked}.{summary_link}"
         );
     }
     if report.counts.advisory_uncertain > 0 {
         let line = noted_drift_line(report).unwrap_or_default();
         return format!(
-            "Ply: **No binding rules affected** — compared against {base}. {line}{summary_link}"
+            "Ply: **No binding rules affected** — compared against {base}. {line} {tracked}.{summary_link}"
         );
     }
+    // `scripts/action/pr-report.sh` reads the two bold phrases of a change
+    // that touched nothing, to set `is-clean`.
     match report.counts.advisory_drift {
+        0 if tracks_no_changed_file(report) => format!(
+            "Ply: **No tracked files changed** — {tracked}, so this report says nothing about them (compared against {base}).{summary_link}"
+        ),
         0 => format!(
-            "Ply: **All clear** — no binding rules or documented code were touched (compared against {base}).{summary_link}"
+            "Ply: **All clear** — no binding rules or documented code were touched. {tracked} (compared against {base}).{summary_link}"
         ),
         n => format!(
-            "Ply: **No binding rules affected** — code under {} in advisory docs changed (`ply check` lists {} as {}; compared against {base}).{summary_link}",
+            "Ply: **No binding rules affected** — code under {} in advisory docs changed (`ply check` lists {} as {}; compared against {base}). {tracked}.{summary_link}",
             plural(n, "anchor", "anchors"),
             if n == 1 { "it" } else { "them" },
             if n == 1 { "a note" } else { "notes" },
@@ -2570,16 +2609,16 @@ fn render_evidence_section(
 }
 
 fn render_footer(out: &mut String, report: &PrReport, opts: &RenderOptions<'_>) {
+    let base = format!(
+        "{} · {}",
+        md_code(&report.base),
+        tracked_files_clause(report)
+    );
     if opts.include_evidence {
-        let _ = writeln!(
-            out,
-            "\n<sub>Compared against {}</sub>",
-            md_code(&report.base)
-        );
+        let _ = writeln!(out, "\n<sub>Compared against {base}</sub>");
         return;
     }
 
-    let base = md_code(&report.base);
     match opts.summary_url.and_then(sanitize_url) {
         Some(url) => {
             // The breakdown pairs rules with drifted code. Without any, the job
@@ -2924,6 +2963,63 @@ mod tests {
             "{md}"
         );
         assert!(!md.starts_with("> [!"), "{md}");
+    }
+
+    /// Only a change with files, none of them tracked, loses the "All clear".
+    /// No count and no changed files aren't evidence that nothing was compared.
+    /// Drift that is a note keeps its own first line, because it says more.
+    #[test]
+    fn the_first_line_says_all_clear_unless_no_changed_file_is_tracked() {
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let count = |tracked, total| Some(ChangedFiles { total, tracked });
+        let report = |changed_files, advisory_drift| {
+            let mut report = build_pr_report(
+                "main",
+                &kg,
+                &Report::default(),
+                LockDiff::default(),
+                &BTreeSet::new(),
+                Vec::new(),
+            );
+            report.changed_files = changed_files;
+            report.counts.advisory_drift = advisory_drift;
+            report
+        };
+        for (report, starts, says) in [
+            (
+                report(None, 0),
+                "Ply: **All clear**",
+                "Ply couldn't count the changed files that it tracks (",
+            ),
+            (
+                report(count(0, 0), 0),
+                "Ply: **All clear**",
+                "Git lists no changed files (",
+            ),
+            (
+                report(count(0, 1), 0),
+                "Ply: **No tracked files changed**",
+                "in 0 of the 1 changed file, so",
+            ),
+            (
+                report(count(2, 9), 0),
+                "Ply: **All clear**",
+                "in 2 of the 9 changed files (",
+            ),
+            (
+                report(count(0, 9), 1),
+                "Ply: **No binding rules affected**",
+                "in 0 of the 9 changed files.",
+            ),
+        ] {
+            let md = render_pr_markdown(&report, &kg);
+            assert!(md.starts_with(starts), "{md}");
+            assert!(md.contains(says), "{md}");
+            assert_eq!(md.lines().count(), 1, "{md}");
+            let text = clean_summary(&report);
+            let clause = tracked_files_clause(&report);
+            assert!(text.contains(&clause), "{text}");
+        }
     }
 
     /// The report is posted by a bot that reviewers trust, and doc IDs,

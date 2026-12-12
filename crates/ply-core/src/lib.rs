@@ -9,6 +9,7 @@ pub mod report;
 pub mod rule_edit;
 pub mod rules;
 pub mod sources;
+pub mod tracked;
 pub mod verify;
 
 pub use config::PlyConfig;
@@ -29,4 +30,5 @@ pub use report::{
 pub use rule_edit::{Passage, RuleEdit};
 pub use rules::HashRules;
 pub use sources::{DocRule, DocRules, Preset, SourcesConfig};
+pub use tracked::ChangedFiles;
 pub use verify::{verify, Diagnostic, Report, Severity};
