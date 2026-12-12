@@ -1,0 +1,21 @@
+-- Docs.
+CREATE TABLE billing.invoices (
+  id UUID PRIMARY KEY,
+  amount NUMERIC(10, 2) NOT NULL DEFAULT 0, -- trailing
+  customer_id BIGINT REFERENCES customers (id) ON DELETE CASCADE,
+  CONSTRAINT positive_amount CHECK (amount >= 0)
+);
+
+create index invoices_customer on billing.invoices (customer_id);
+
+CREATE VIEW billing.unpaid AS SELECT id, amount FROM billing.invoices WHERE paid = false;
+
+CREATE MATERIALIZED VIEW billing.totals AS SELECT sum(amount) AS total FROM billing.invoices;
+
+CREATE FUNCTION billing.charge(amount integer) RETURNS integer AS $$
+BEGIN
+  RETURN amount + 30;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TYPE billing.kind AS ENUM ('paid', 'due');

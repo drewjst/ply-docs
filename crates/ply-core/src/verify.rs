@@ -14,6 +14,7 @@ use crate::lock::{
     LockState, LOCK_PATH,
 };
 use crate::model::{Anchor, AnchorKind, Evidence};
+use crate::rules::{HashRules, Standing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +41,22 @@ pub struct Diagnostic {
     pub anchor: Option<String>,
 }
 
+/// The code of a lock record that differs from this build's hashes and that
+/// other hash rules wrote, so that the difference proves nothing.
+pub const HASH_RULES_CHANGED: &str = "W_HASH_RULES_CHANGED";
+
+const OLDER_RULES_HELP: &str = "run `ply check` with the Ply build that wrote the lock; if it reports no drift, run `ply ack` with this build";
+const NEWER_RULES_HELP: &str =
+    "a newer Ply wrote the lock; upgrade this one instead of running `ply ack`";
+
+fn rules_help(rules: Option<&HashRules>) -> String {
+    match HashRules::standing(rules) {
+        Standing::Newer => NEWER_RULES_HELP,
+        Standing::Older | Standing::Current => OLDER_RULES_HELP,
+    }
+    .to_string()
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
@@ -64,6 +81,63 @@ impl Report {
 
     pub fn has(&self, code: &str) -> bool {
         self.diagnostics.iter().any(|d| d.code == code)
+    }
+
+    /// The diagnostics as a person reads them: every
+    /// [`HASH_RULES_CHANGED`] diagnostic is replaced by one summary.
+    pub fn collapsed(&self) -> Vec<Diagnostic> {
+        self.diagnostics
+            .iter()
+            .filter(|d| d.code != HASH_RULES_CHANGED)
+            .cloned()
+            .chain(self.hash_rules_summary())
+            .collect()
+    }
+
+    /// One diagnostic for every [`HASH_RULES_CHANGED`] diagnostic, or `None`
+    /// when there is none. One Ply upgrade can cause hundreds of them, all
+    /// with the same cause and the same next step.
+    fn hash_rules_summary(&self) -> Option<Diagnostic> {
+        let all = || {
+            self.diagnostics
+                .iter()
+                .filter(|d| d.code == HASH_RULES_CHANGED)
+        };
+        // A newer build's records can't be fixed by an ack, so that help wins.
+        let help = all()
+            .find(|d| d.help.as_deref() == Some(NEWER_RULES_HELP))
+            .or_else(|| all().next())?
+            .help
+            .clone();
+        let anchors = all().filter(|d| d.anchor.is_some()).count();
+        let texts = all().count() - anchors;
+        let docs: BTreeSet<&str> = all().filter_map(|d| d.doc.as_deref()).collect();
+        let count = |n: usize, noun: &str| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+        let what = match (anchors, texts) {
+            (_, 0) => format!(
+                "the code behind {} in {}",
+                count(anchors, "anchor"),
+                count(docs.len(), "doc")
+            ),
+            (0, _) => format!("the text of {}", count(texts, "binding doc")),
+            _ => format!(
+                "the code behind {} or the text of {}",
+                count(anchors, "anchor"),
+                count(texts, "binding doc")
+            ),
+        };
+        Some(Diagnostic {
+            severity: Severity::Warning,
+            code: HASH_RULES_CHANGED,
+            message: format!(
+                "Ply can't tell whether {what} changed: the hashes differ, but the lock doesn't show that the same hash rules wrote both"
+            ),
+            path: LOCK_PATH.to_string(),
+            line: 0,
+            help,
+            doc: None,
+            anchor: None,
+        })
     }
 
     /// A check passes when it has no errors. In strict mode, warnings fail it too.
@@ -321,6 +395,50 @@ pub fn verify(
                                     .then(|| format!(" (was `{}`, is `{}`)", prev.symbol, sym.fqn));
                                 let sig_changed = prev.sig != sym.sig_hash;
                                 let body_changed = prev.body != sym.body_hash;
+                                let body_setting = if doc.is_binding() {
+                                    body_drift
+                                } else {
+                                    advisory_body_drift
+                                };
+                                // Equal hashes prove that nothing changed under
+                                // any rules. Different ones prove a change only
+                                // when the same rules wrote both.
+                                if (sig_changed || body_changed)
+                                    && HashRules::standing(prev.rules.as_ref()) != Standing::Current
+                                {
+                                    if (sig_changed && sig_drift.is_some())
+                                        || (body_changed && body_setting.is_some())
+                                    {
+                                        emit(
+                                            &mut report,
+                                            Some(Severity::Warning),
+                                            HASH_RULES_CHANGED,
+                                            anchor.line,
+                                            Some(key.clone()),
+                                            format!(
+                                                "Ply can't tell whether `{}` changed: {}",
+                                                anchor.target,
+                                                HashRules::mismatch(prev.rules.as_ref())
+                                            ),
+                                            Some(rules_help(prev.rules.as_ref())),
+                                        );
+                                    }
+                                    if let Some(note) = retargeted {
+                                        emit(
+                                            &mut report,
+                                            Some(Severity::Warning),
+                                            "W_ANCHOR_RETARGETED",
+                                            anchor.line,
+                                            Some(key.clone()),
+                                            format!(
+                                                "`{}` resolves to a different {noun}{note}",
+                                                anchor.target
+                                            ),
+                                            Some("run `ply ack` to record the move".to_string()),
+                                        );
+                                    }
+                                    continue;
+                                }
                                 if sig_changed || body_changed {
                                     code_drifted = true;
                                 }
@@ -344,11 +462,7 @@ pub fn verify(
                                 } else if body_changed {
                                     emit(
                                         &mut report,
-                                        if doc.is_binding() {
-                                            body_drift
-                                        } else {
-                                            advisory_body_drift
-                                        },
+                                        body_setting,
                                         "W_BODY_DRIFT",
                                         anchor.line,
                                         Some(key.clone()),
@@ -465,6 +579,25 @@ pub fn verify(
                                         ),
                                         Some("run `ply ack` to record it".to_string()),
                                     ),
+                                    Some(prev)
+                                        if prev.content != content
+                                            && HashRules::standing(prev.rules.as_ref())
+                                                != Standing::Current =>
+                                    {
+                                        emit(
+                                            &mut report,
+                                            file_drift.map(|_| Severity::Warning),
+                                            HASH_RULES_CHANGED,
+                                            anchor.line,
+                                            Some(key.clone()),
+                                            format!(
+                                                "Ply can't tell whether `{}` changed: {}",
+                                                anchor.target,
+                                                HashRules::mismatch(prev.rules.as_ref())
+                                            ),
+                                            Some(rules_help(prev.rules.as_ref())),
+                                        );
+                                    }
                                     Some(prev) if prev.content != content => {
                                         code_drifted = true;
                                         emit(
@@ -552,7 +685,25 @@ pub fn verify(
                 ),
                 Some("run `ply ack` to record it".to_string()),
             ),
-            Some(text) if *text != doc_text_hash(doc) => {
+            Some(record)
+                if record.text != doc_text_hash(doc)
+                    && HashRules::standing(record.rules.as_ref()) != Standing::Current =>
+            {
+                emit(
+                    &mut report,
+                    Some(Severity::Warning),
+                    HASH_RULES_CHANGED,
+                    1,
+                    None,
+                    format!(
+                        "Ply can't tell whether the text of binding doc `{}` changed: {}",
+                        doc.id,
+                        HashRules::mismatch(record.rules.as_ref())
+                    ),
+                    Some(rules_help(record.rules.as_ref())),
+                );
+            }
+            Some(record) if record.text != doc_text_hash(doc) => {
                 let message = if code_drifted {
                     format!(
                         "binding doc `{}` and the code it anchors both changed since they were acknowledged",
@@ -906,6 +1057,157 @@ mod tests {
     }
 
     const DOCS: &[(&str, &str)] = &[("docs/invariants/idempotent.md", INVARIANT)];
+
+    /// `lock` as a build whose rules are all at `version` would have written
+    /// it, or as a build from before records named their rules.
+    fn written_by(lock: &LockState, version: Option<u32>) -> LockState {
+        let LockState::Loaded(lock) = lock else {
+            panic!("no lock to rewrite");
+        };
+        let rules = |name: &str| version.map(|v| format!("{name}-{v}").parse().unwrap());
+        let mut lock = lock.clone();
+        lock.docs.values_mut().for_each(|r| r.rules = rules("doc"));
+        lock.binds
+            .values_mut()
+            .for_each(|r| r.rules = rules("rust"));
+        lock.files
+            .values_mut()
+            .for_each(|r| r.rules = rules("file"));
+        LockState::Loaded(lock)
+    }
+
+    /// A Ply upgrade once reported 186 signature errors on a commit that the
+    /// previous build passed. When other rules wrote a record, a different
+    /// hash doesn't show that the code changed, so Ply must not say that it
+    /// did. It must not pass either: the code might have changed.
+    #[test]
+    fn a_hash_from_other_rules_is_uncertain_not_drift() {
+        let changed = CODE.replace("amount: u64", "amount: u32");
+        let acked = acked(DOCS, CODE);
+        for version in [None, Some(0), Some(99)] {
+            let report = run(DOCS, &changed, &written_by(&acked, version));
+            let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code).collect();
+            assert_eq!(codes, [HASH_RULES_CHANGED], "{version:?}");
+            assert_eq!(
+                report.diagnostics[0].anchor.as_deref(),
+                Some("sym:Billing::charge")
+            );
+            assert!(report.passes(false) && !report.passes(true), "{version:?}");
+        }
+        assert!(run(DOCS, &changed, &acked).has("E_SIGNATURE_DRIFT"));
+    }
+
+    /// An upgrade that leaves a record's hashes as they were must cost
+    /// nothing, or every new adapter version would fail every repository.
+    #[test]
+    fn equal_hashes_are_clean_under_any_rules() {
+        for version in [None, Some(0), Some(99)] {
+            let report = run(DOCS, CODE, &written_by(&acked(DOCS, CODE), version));
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            assert!(report.hash_rules_summary().is_none());
+        }
+    }
+
+    /// The text of a binding doc and the content of a file are hashed by rules
+    /// of their own, so an upgrade can't accuse someone of editing either.
+    #[test]
+    fn doc_text_and_file_records_follow_the_same_rule() {
+        let root = std::env::temp_dir().join(format!("ply-hash-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.yml"), "a: 1\n").unwrap();
+        let raw = "---\nid: inv/f\nkind: invariant\n---\n# F\n\nSee [[file:a.yml]].\n";
+        let edited = raw.replace("See", "Read");
+        let check = |raw: &str, lock: &LockState| {
+            let kg = graph(&[("docs/f.md", raw)]);
+            verify(&root, &kg, &index(CODE), lock, &PlyConfig::default())
+        };
+        let kg = graph(&[("docs/f.md", raw)]);
+        let lock = LockState::Loaded(build_lock(&root, &kg, &index(CODE)));
+        std::fs::write(root.join("a.yml"), "a: 2\n").unwrap();
+        let same_rules = check(&edited, &lock);
+        let other_rules = check(&edited, &written_by(&lock, Some(0)));
+        let mut cfg = PlyConfig::default();
+        cfg.drift.file_drift = "off".into();
+        let old = written_by(&lock, Some(0));
+        let file_drift_off = verify(&root, &kg, &index(CODE), &old, &cfg);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(same_rules.has("W_FILE_DRIFT") && same_rules.has("W_INTENT_CHANGED"));
+        let found: Vec<(&str, Option<&str>)> = other_rules
+            .diagnostics
+            .iter()
+            .map(|d| (d.code, d.anchor.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (HASH_RULES_CHANGED, Some("file:a.yml")),
+                (HASH_RULES_CHANGED, None)
+            ]
+        );
+        assert!(file_drift_off.diagnostics.is_empty());
+    }
+
+    /// A setting that turns a kind of drift off also turns off the question
+    /// whether that drift happened.
+    #[test]
+    fn drift_that_is_off_stays_off_under_other_rules() {
+        let body = CODE.replace("{ amount }", "{ amount + 1 }");
+        let lock = written_by(&acked(DOCS, CODE), Some(0));
+        let mut cfg = PlyConfig::default();
+        cfg.drift.body_drift = "off".into();
+        let check = |src: &str, cfg: &PlyConfig| {
+            let root = Path::new("/nonexistent");
+            verify(root, &graph(DOCS), &index(src), &lock, cfg)
+        };
+        assert!(!check(&body, &cfg).has(HASH_RULES_CHANGED));
+        assert!(check(&body, &PlyConfig::default()).has(HASH_RULES_CHANGED));
+        let signature = CODE.replace("amount: u64", "amount: u32");
+        assert!(check(&signature, &cfg).has(HASH_RULES_CHANGED));
+    }
+
+    /// Hundreds of anchors can share this one cause. A list of them would hide
+    /// the findings that are about the change under review.
+    #[test]
+    fn collapsed_diagnostics_hold_one_item_for_every_uncertain_record() {
+        let raw = "---\nid: spec/b\nkind: spec\n---\n# B\n\n[[sym:Billing::charge]] [[sym:gone]]\n";
+        let docs: &[(&str, &str)] = &[DOCS[0], ("docs/b.md", raw)];
+        let changed = CODE.replace("amount: u64", "amount: u32");
+        let report = run(docs, &changed, &written_by(&acked(docs, CODE), Some(0)));
+        let codes = |diags: &[Diagnostic]| diags.iter().map(|d| d.code).collect::<Vec<_>>();
+        assert_eq!(report.diagnostics.len(), 3);
+        assert_eq!(
+            codes(&report.collapsed()),
+            ["E_BROKEN_ANCHOR", HASH_RULES_CHANGED]
+        );
+    }
+
+    /// The symbol's name doesn't depend on a hash, so an anchor that points at
+    /// another symbol is still reported.
+    #[test]
+    fn a_moved_anchor_is_reported_under_other_rules() {
+        let raw = "---\nid: inv/c\nkind: invariant\n---\n# C\n\n[[sym:charge]]\n";
+        let docs: &[(&str, &str)] = &[("docs/c.md", raw)];
+        let lock = written_by(&acked(docs, "pub fn charge() {}\n"), Some(0));
+        let report = run(docs, "pub mod b { pub fn charge(a: u8) {} }\n", &lock);
+        assert!(report.has(HASH_RULES_CHANGED));
+        assert!(report.has("W_ANCHOR_RETARGETED"));
+    }
+
+    /// An ack by the older build would undo the newer build's hashes for
+    /// everyone, so the advice depends on which build is behind.
+    #[test]
+    fn the_hash_rules_summary_says_which_build_to_use() {
+        let changed = CODE.replace("{ amount }", "{ amount + 1 }");
+        let summary = |version| {
+            let lock = written_by(&acked(DOCS, CODE), version);
+            run(DOCS, &changed, &lock).hash_rules_summary().unwrap()
+        };
+        assert!(summary(Some(0)).message.contains("1 anchor in 1 doc "));
+        assert_eq!(summary(None).help.as_deref(), Some(OLDER_RULES_HELP));
+        assert_eq!(summary(Some(0)).help.as_deref(), Some(OLDER_RULES_HELP));
+        assert_eq!(summary(Some(99)).help.as_deref(), Some(NEWER_RULES_HELP));
+    }
 
     #[test]
     fn acknowledged_state_is_clean() {

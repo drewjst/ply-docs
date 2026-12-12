@@ -75,6 +75,10 @@ impl Language for Python {
         "Python"
     }
 
+    fn hash_rules(&self) -> u32 {
+        1
+    }
+
     fn extensions(&self) -> &'static [&'static str] {
         &["py", "pyi"]
     }

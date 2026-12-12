@@ -33,13 +33,20 @@ use ply_ast::{is_skipped_dir_name, Resolution, SymbolIndex, SymbolRecord};
 use ply_core::graph::is_skipped_doc_dir_name;
 use ply_core::lock::{anchor_key, resolve_anchor};
 use ply_core::report::{md_code, md_text};
+use ply_core::verify::HASH_RULES_CHANGED;
 use ply_core::{load_lock, verify, KnowledgeGraph, PlyConfig, Report, Severity, LOCK_PATH};
 
 use crate::{hover_card, SymbolHoverCard};
 
-/// Diagnostics that mean the code behind an anchor changed. Each is also
-/// published on the symbol's declaration line.
-const CODE_DRIFT: &[&str] = &["E_SIGNATURE_DRIFT", "W_BODY_DRIFT", "W_ANCHOR_RETARGETED"];
+/// Diagnostics that mean the code behind an anchor changed, or that Ply can't
+/// tell whether it did. Each is also published on the symbol's declaration
+/// line.
+const CODE_DRIFT: &[&str] = &[
+    "E_SIGNATURE_DRIFT",
+    "W_BODY_DRIFT",
+    "W_ANCHOR_RETARGETED",
+    HASH_RULES_CHANGED,
+];
 
 /// Serves the editor over standard input and output until it sends `exit`.
 ///
@@ -999,6 +1006,35 @@ mod tests {
         let related = &on_code[0]["relatedInformation"][0]["location"];
         assert_eq!(related["uri"], doc.as_str());
         assert_eq!(related["range"]["start"]["line"], ANCHOR_LINE);
+    }
+
+    /// When other hash rules wrote the record, Ply can't tell whether the code
+    /// changed. Someone editing that code must still see the doc's question
+    /// where they type, as they do for drift.
+    #[test]
+    fn a_record_that_cannot_be_compared_is_shown_on_the_code() {
+        let root = fixture("other-rules");
+        let ply_core::LockState::Loaded(mut lock) = load_lock(&root).unwrap() else {
+            panic!("the fixture has a lock");
+        };
+        assert_eq!(lock.binds.len(), 1);
+        lock.binds.values_mut().for_each(|r| r.rules = None);
+        write_lock_atomic(&root, &lock).unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            CODE.replace("amount + 1", "amount + 2"),
+        )
+        .unwrap();
+        let by_file = diagnostics_by_file(&root, &analyze(&root).unwrap());
+        fs::remove_dir_all(&root).unwrap();
+
+        let on_code: Vec<u32> = by_file
+            .get(Path::new("src/lib.rs"))
+            .into_iter()
+            .flatten()
+            .map(|d| d.range.start.line)
+            .collect();
+        assert_eq!(on_code, [0], "{by_file:#?}");
     }
 
     /// Drift on a `[[proto:...]]` anchor is shown on the `.proto` declaration

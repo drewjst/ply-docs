@@ -83,6 +83,10 @@ impl Language for Ruby {
         "Ruby"
     }
 
+    fn hash_rules(&self) -> u32 {
+        1
+    }
+
     fn extensions(&self) -> &'static [&'static str] {
         &["rb", "rake"]
     }

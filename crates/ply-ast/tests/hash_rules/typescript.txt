@@ -1,0 +1,40 @@
+import { x } from "y";
+
+export const LIMIT: number = 10;
+export type Pair = { a: number; b: string };
+export interface Charge {
+  id: string,
+  charge(amount: number): Promise<number>;
+}
+export enum Kind { Paid = "paid", Due = "due" }
+
+@Injectable({ scope: "app" })
+export abstract class BillingService<T> extends Base implements Charge {
+  private cache = new Map<string, T>();
+  static readonly FEE = 1;
+  constructor(private readonly db: Db, public id: string) { super(); }
+  get size(): number { return this.cache.size; }
+  set size(n: number) { throw new Error("no"); }
+  @Trace()
+  async charge(amount: number, rate = (a: number) => a * 2): Promise<number> {
+    // comment
+    const total = (amount + 1) * rate(amount);
+    if (total > 10) return total
+    return `${total}`.length;
+  }
+}
+
+export function pay(a: string): string;
+export function pay(a: number): number;
+export function pay(a: any): any { return (a); }
+
+export const refund = async (id: string): Promise<void> => { await pay(id); };
+export const wrapped = memo((props: Pair) => { return props.a; });
+export default function main() { return LIMIT; }
+
+export namespace Billing { export const RATE = 2; }
+
+describe("billing", () => {
+  it("charges once", () => { expect(pay(1)).toBe(1); });
+  test.skip("refunds", async () => {});
+});

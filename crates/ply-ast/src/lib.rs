@@ -122,6 +122,11 @@ impl SymbolRecord {
     pub fn short_name(&self) -> &str {
         self.segments.last().map(String::as_str).unwrap_or("")
     }
+
+    /// The adapter that read this symbol.
+    pub fn language(&self) -> Option<&'static dyn Language> {
+        lang::for_extension(self.file.extension()?.to_str()?)
+    }
 }
 
 /// Outcome of resolving an anchor target against the index.

@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ply_core::lock::{parse_lock, BindRecord, FileRecord, Lock, LockState};
+use ply_core::lock::{parse_lock, BindRecord, DocRecord, FileRecord, Lock, LockState};
 use ply_core::parser::{parse_anchor_token, parse_document_str};
 use ply_core::render::{BEGIN_MARKER, END_MARKER};
-use ply_core::AnchorKind;
+use ply_core::{AnchorKind, HashRules};
 
 /// A small xorshift generator. A fixed seed makes every run see the same
 /// inputs, so a failure in CI reproduces locally.
@@ -274,10 +274,19 @@ fn random_text(rng: &mut Rng) -> String {
     out
 }
 
+fn random_rules(rng: &mut Rng) -> Option<HashRules> {
+    let names = ["", "rust-1", "file-0", "cobol-4294967295"];
+    rng.pick(&names).parse().ok()
+}
+
 fn random_lock(rng: &mut Rng) -> Lock {
     let mut lock = Lock::default();
     for _ in 0..rng.below(6) {
-        lock.docs.insert(random_text(rng), random_text(rng));
+        let record = DocRecord {
+            text: random_text(rng),
+            rules: random_rules(rng),
+        };
+        lock.docs.insert(random_text(rng), record);
     }
     for _ in 0..rng.below(6) {
         let record = BindRecord {
@@ -286,6 +295,7 @@ fn random_lock(rng: &mut Rng) -> Lock {
             symbol: random_text(rng),
             sig: random_text(rng),
             body: random_text(rng),
+            rules: random_rules(rng),
         };
         lock.binds
             .insert((record.doc.clone(), record.anchor.clone()), record);
@@ -295,6 +305,7 @@ fn random_lock(rng: &mut Rng) -> Lock {
             doc: random_text(rng),
             anchor: random_text(rng),
             content: random_text(rng),
+            rules: random_rules(rng),
         };
         lock.files
             .insert((record.doc.clone(), record.anchor.clone()), record);

@@ -59,6 +59,14 @@ pub fn for_extension(ext: &str) -> Option<&'static dyn Language> {
         .find(|lang| lang.extensions().contains(&ext))
 }
 
+/// The adapter whose name is `name`, in any case.
+pub fn by_name(name: &str) -> Option<&'static dyn Language> {
+    LANGUAGES
+        .iter()
+        .copied()
+        .find(|lang| lang.name().eq_ignore_ascii_case(name))
+}
+
 /// The names of the languages that this build indexes, for reports.
 pub fn supported_languages() -> Vec<&'static str> {
     LANGUAGES.iter().map(|lang| lang.name()).collect()
@@ -68,6 +76,15 @@ pub fn supported_languages() -> Vec<&'static str> {
 pub trait Language: Sync {
     /// The name used in reports, for example `Rust`.
     fn name(&self) -> &'static str;
+
+    /// The version of the rules that turn this language's source into names
+    /// and hashes: this adapter, its [`Normalization`], the shared hashing in
+    /// this module, and the grammar. Every lock record stores it. Raise it in
+    /// any change that gives the same source another name or hash, or every
+    /// repository that upgrades Ply sees drift in code that nobody touched.
+    /// The test `hash_rules_version_rises_when_a_hash_changes` fails when a
+    /// hash changes and the version doesn't.
+    fn hash_rules(&self) -> u32;
 
     /// File extensions, without the dot, that this adapter parses.
     fn extensions(&self) -> &'static [&'static str];

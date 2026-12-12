@@ -1,0 +1,54 @@
+"""Module docs."""
+from dataclasses import dataclass
+
+LIMIT: int = 10
+rate = 2
+
+
+@dataclass(frozen=True)
+class Invoice(Base, metaclass=Meta):
+    """Class docs."""
+
+    id: str
+    amount: int = 0
+
+    @property
+    def total(self) -> int:
+        # comment
+        return (
+            self.amount * rate
+        )
+
+    @staticmethod
+    async def charge(
+        amount: int,
+        *args: "A | B",
+        rate: float = 1.5,
+        **kwargs,
+    ) -> dict[str, int]:
+        """Docs."""
+        with open("a") as f, open("b") as g:
+            pass
+        match (amount, rate):
+            case (0, _):
+                return {}
+            case _:
+                return {'a': 1, "b": 2,}
+
+
+def pay(a, b=(1,), /, *, c):
+    def inner():
+        return a
+    if a:
+        return inner()
+    return lambda x: x + r"\""
+
+
+@pytest.mark.skip
+def test_pay():
+    assert pay(1, c=2) == 1
+
+
+class TestInvoice:
+    def test_total(self):
+        assert True

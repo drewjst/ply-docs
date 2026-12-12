@@ -374,7 +374,10 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
         return Ok(exit_code(passed));
     }
 
-    for diag in &report.diagnostics {
+    // One upgrade of Ply can leave every anchor with the same question, so
+    // those diagnostics print as one. `--json` lists each.
+    let shown = report.collapsed();
+    for diag in &shown {
         let label = match diag.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
@@ -392,6 +395,7 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
         eprintln!();
     }
 
+    let count = |severity| shown.iter().filter(|d| d.severity == severity).count();
     println!(
         "ply check: {} docs, {} source files ({} symbols), {} anchors verified, {} not checkable, in {}ms [{} errors, {} warnings]",
         kg.docs.len(),
@@ -400,8 +404,8 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
         report.verified_anchors,
         report.unverifiable_anchors,
         started.elapsed().as_millis(),
-        report.count(Severity::Error),
-        report.count(Severity::Warning)
+        count(Severity::Error),
+        count(Severity::Warning)
     );
     let tier = |e: Evidence| report.binding_docs.values().filter(|v| **v == e).count();
     println!(
@@ -428,6 +432,15 @@ fn cmd_ack(root: &Path, doc_ids: &[String], dry_run: bool) -> Result<ExitCode> {
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
     let previous = load_lock(root)?;
+    if let LockState::Loaded(prev) = &previous {
+        // Writing this build's hashes over a newer build's would report drift
+        // to everyone who already upgraded.
+        if let Some(rules) = prev.newer_rules() {
+            bail!(
+                "a newer Ply wrote {LOCK_PATH}: this build doesn't have the hash rules `{rules}`; upgrade Ply, then run `ply ack`"
+            );
+        }
+    }
     let lock = if doc_ids.is_empty() {
         build_lock(root, &kg, &syms)
     } else {
@@ -544,6 +557,16 @@ fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
             "  drift acknowledged:     {doc} <-> {anchor} (file content changed){}",
             tag(doc)
         );
+    }
+    if !diff.rehashed.is_empty() {
+        println!(
+            "  written under new hash rules, so Ply can't tell whether they changed: {}",
+            diff.rehashed.len()
+        );
+        for r in &diff.rehashed {
+            let what = r.anchor.as_deref().unwrap_or("(binding doc text)");
+            println!("    {} <-> {what}{}", r.doc, tag(&r.doc));
+        }
     }
     for (doc, anchor) in &diff.anchors_removed {
         println!("  anchor removed:         {doc} <-> {anchor}{}", tag(doc));
@@ -1398,6 +1421,102 @@ mod tests {
         assert_eq!(abs.unwrap(), vec!["src/graph.rs"]);
         let err = typo.unwrap_err().to_string();
         assert!(err.contains("src/grpah.rs"), "{err}");
+    }
+
+    /// If one developer upgrades Ply and another doesn't, an ack by the older
+    /// build would put back hashes that the newer one can't compare, and the
+    /// two would overwrite each other's lock on every ack.
+    #[test]
+    fn ack_refuses_a_lock_that_a_newer_build_wrote() {
+        let root = init_fixture_repo("ack-newer-rules");
+        let path = root.join(LOCK_PATH);
+        let current = fs::read_to_string(&path).unwrap();
+        let version = ply_ast::lang::by_name("rust").unwrap().hash_rules();
+        let written_by = |v: u32| {
+            let other = current.replace(&format!("\"rust-{version}\""), &format!("\"rust-{v}\""));
+            assert_ne!(other, current);
+            other
+        };
+
+        fs::write(&path, written_by(version + 1)).unwrap();
+        let refused = [
+            cmd_ack(&root, &[], false),
+            cmd_ack(&root, &["inv/charge".to_string()], false),
+        ];
+        let after = fs::read_to_string(&path).unwrap();
+        fs::write(&path, written_by(version - 1)).unwrap();
+        let upgraded = cmd_ack(&root, &[], false).map(|_| fs::read_to_string(&path).unwrap());
+        fs::remove_dir_all(&root).unwrap();
+
+        for result in refused {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("upgrade Ply"), "{err}");
+        }
+        let newer = written_by(version + 1);
+        assert_eq!(after, newer, "a refused ack must not write the lock");
+        assert_eq!(upgraded.unwrap(), current);
+    }
+
+    /// A reviewer who reads "no rule edits" doesn't open the rule. When the
+    /// rules names in two lock records don't show that their hashes can be
+    /// compared, an edited invariant still opens the report with a caution,
+    /// whichever side lacks the name or has another one.
+    #[test]
+    fn an_edited_rule_is_a_caution_whatever_rules_its_records_name() {
+        let root = init_fixture_repo("rehashed-rule");
+        let doc = root.join("docs/invariants/charge.md");
+        let path = root.join(LOCK_PATH);
+        let current = ply_core::HashRules::doc().to_string();
+        let name_rules = |rules: Option<&str>| {
+            let mut lock = match load_lock(&root).unwrap() {
+                LockState::Loaded(lock) => lock,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(lock.docs.len(), 1);
+            for record in lock.docs.values_mut() {
+                record.rules = rules.map(|r| r.parse().unwrap());
+            }
+            fs::write(&path, lock.render().unwrap()).unwrap();
+        };
+        let original = fs::read_to_string(&doc).unwrap();
+        let edited = original.replace("must always add", "may skip");
+        assert_ne!(original, edited);
+
+        let report = |base: Option<&str>, head: Option<&str>, text: &str| {
+            fs::write(&doc, &original).unwrap();
+            // The case before this one can leave a lock that `ply ack` refuses.
+            fs::remove_file(&path).unwrap();
+            assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+            name_rules(base);
+            git(&root, &["add", "."]);
+            git(&root, &["commit", "--allow-empty", "-m", "base"]);
+            fs::write(&doc, text).unwrap();
+            assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+            name_rules(head);
+            let (kg, report) = build_diff_report(&root, "HEAD", false).unwrap();
+            render_pr_markdown(&report, &kg)
+        };
+        let current = Some(current.as_str());
+        let edits: Vec<String> = [
+            (None, current),
+            (Some("doc-0"), current),
+            (current, None),
+            (current, Some("doc-0")),
+            (current, Some("doc-99")),
+        ]
+        .map(|(base, head)| report(base, head, &edited))
+        .to_vec();
+        let upgrade_only = report(None, current, &original);
+        fs::remove_dir_all(&root).unwrap();
+
+        for md in edits {
+            assert!(md.starts_with("> [!CAUTION]"), "{md}");
+            assert!(!md.contains("no rule edits"), "{md}");
+            assert!(md.contains("might have been altered"), "{md}");
+            assert!(md.contains("text Ply can't compare"), "{md}");
+            assert!(md.contains("<sub>binding</sub>"), "{md}");
+        }
+        assert!(!upgrade_only.contains("CAUTION"), "{upgrade_only}");
     }
 
     /// A name that matches two symbols has no single card. Printing a merged
