@@ -1576,7 +1576,7 @@ fn cmd_context(
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
-    let paths = target_paths(root, "--for ", paths)?;
+    let paths = target_paths(root, &cfg.project.code, "--for ", paths)?;
     let compiled = kg.compile_context(root, &paths, &syms, &cfg, budget);
 
     if json_out {
@@ -1653,8 +1653,15 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 /// True when `rel` enters `.git` or traverses through a nested repository
-/// directory below `canon_root` (one that contains its own `.git` entry).
-fn has_nested_git(canon_root: &Path, rel: &Path) -> bool {
+/// directory below `canon_root` (one that contains its own `.git` entry). A
+/// nested repository that a code root names is part of the index, so it isn't
+/// a boundary.
+fn has_nested_git(canon_root: &Path, code_roots: &[String], rel: &Path) -> bool {
+    let named = |dir: &Path| {
+        code_roots
+            .iter()
+            .any(|root| normalize_lexical(&canon_root.join(root)).starts_with(dir))
+    };
     let mut cur = canon_root.to_path_buf();
     for comp in rel.components() {
         if let Component::Normal(name) = comp {
@@ -1662,7 +1669,7 @@ fn has_nested_git(canon_root: &Path, rel: &Path) -> bool {
                 return true;
             }
             cur.push(name);
-            if cur.join(".git").exists() {
+            if cur.join(".git").exists() && !named(&cur) {
                 return true;
             }
         }
@@ -1681,13 +1688,19 @@ fn has_nested_git(canon_root: &Path, rel: &Path) -> bool {
 /// when `cwd` is inside `root`, then against `root`. In-repo symlinks emit both
 /// their lexical and canonical repo-relative paths (deduplicated) so anchors on
 /// the link path and symbols in the target file both match.
-fn target_paths(root: &Path, flag: &str, args: &[String]) -> Result<Vec<String>> {
+fn target_paths(
+    root: &Path,
+    code_roots: &[String],
+    flag: &str,
+    args: &[String],
+) -> Result<Vec<String>> {
     let cwd = env::current_dir().ok();
-    target_paths_from(root, cwd.as_deref(), flag, args)
+    target_paths_from(root, code_roots, cwd.as_deref(), flag, args)
 }
 
 fn target_paths_from(
     root: &Path,
+    code_roots: &[String],
     cwd: Option<&Path>,
     flag: &str,
     args: &[String],
@@ -1777,7 +1790,7 @@ fn target_paths_from(
             rel.to_path_buf()
         };
 
-        if has_nested_git(&canon_root, &lexical_rel) {
+        if has_nested_git(&canon_root, code_roots, &lexical_rel) {
             return Err(nested_git_err(arg));
         }
 
@@ -1797,7 +1810,7 @@ fn target_paths_from(
         let Ok(canon_rel) = canon_target.strip_prefix(&canon_root) else {
             return Err(outside_err(arg));
         };
-        if has_nested_git(&canon_root, canon_rel) {
+        if has_nested_git(&canon_root, code_roots, canon_rel) {
             return Err(nested_git_err(arg));
         }
 
@@ -1906,7 +1919,7 @@ fn symbol_rows(syms: &SymbolIndex, paths: &[String]) -> Vec<SymbolRow> {
 fn cmd_symbols(root: &Path, paths: &[String], json_out: bool) -> Result<ExitCode> {
     let cfg = PlyConfig::load_or_default(root)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
-    let paths = target_paths(root, "", paths)?;
+    let paths = target_paths(root, &cfg.project.code, "", paths)?;
     let rows = symbol_rows(&syms, &paths);
 
     if json_out {
@@ -2052,10 +2065,15 @@ mod tests {
         fs::write(root.join("src/graph.rs"), "").unwrap();
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-        let ok = target_paths(&root, "--for ", &args(&["./src/graph.rs", "src"]));
-        let typo = target_paths(&root, "--for ", &args(&["src/graph.rs", "src/grpah.rs"]));
+        let ok = target_paths(&root, &[], "--for ", &args(&["./src/graph.rs", "src"]));
+        let typo = target_paths(
+            &root,
+            &[],
+            "--for ",
+            &args(&["src/graph.rs", "src/grpah.rs"]),
+        );
         let absolute = root.join("src/graph.rs").to_string_lossy().to_string();
-        let abs = target_paths(&root, "--for ", &[absolute]);
+        let abs = target_paths(&root, &[], "--for ", &[absolute]);
         fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(ok.unwrap(), vec!["src/graph.rs", "src"]);
@@ -3023,14 +3041,14 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .to_string();
-        let dot_res = target_paths(&repo, "--for ", &[".".to_string()]).unwrap();
+        let dot_res = target_paths(&repo, &[], "--for ", &[".".to_string()]).unwrap();
         assert_eq!(dot_res, vec!["."]);
 
-        let abs_res = target_paths(&repo, "--for ", &[abs_inside]).unwrap();
+        let abs_res = target_paths(&repo, &[], "--for ", &[abs_inside]).unwrap();
         assert_eq!(abs_res, vec!["src/graph.rs"]);
 
-        let esc = target_paths(&repo, "--for ", &["../outside.rs".to_string()]);
-        let esc_missing = target_paths(&repo, "--for ", &["../does-not-exist.rs".to_string()]);
+        let esc = target_paths(&repo, &[], "--for ", &["../outside.rs".to_string()]);
+        let esc_missing = target_paths(&repo, &[], "--for ", &["../does-not-exist.rs".to_string()]);
         fs::remove_dir_all(&base).unwrap();
         let err_exists = esc.unwrap_err().to_string();
         let err_missing = esc_missing.unwrap_err().to_string();
@@ -3082,11 +3100,12 @@ mod tests {
 
         let cwd = repo.join("crates/sub");
         let from_cwd =
-            target_paths_from(&repo, Some(&cwd), "--for ", &["src/lib.rs".into()]).unwrap();
+            target_paths_from(&repo, &[], Some(&cwd), "--for ", &["src/lib.rs".into()]).unwrap();
         assert_eq!(from_cwd, vec!["crates/sub/src/lib.rs"]);
 
         let from_root = target_paths_from(
             &repo,
+            &[],
             Some(&cwd),
             "--for ",
             &["crates/sub/src/lib.rs".into()],
@@ -3094,16 +3113,48 @@ mod tests {
         .unwrap();
         assert_eq!(from_root, vec!["crates/sub/src/lib.rs"]);
 
-        let linked = target_paths_from(&repo, None, "--for ", &["scripts/link.sh".into()]).unwrap();
+        let linked =
+            target_paths_from(&repo, &[], None, "--for ", &["scripts/link.sh".into()]).unwrap();
         assert_eq!(linked, vec!["scripts/link.sh", "scripts/real.sh"]);
 
-        let escaped_link = target_paths_from(&repo, None, "--for ", &["scripts/escape.sh".into()]);
+        let escaped_link =
+            target_paths_from(&repo, &[], None, "--for ", &["scripts/escape.sh".into()]);
         assert!(escaped_link.unwrap_err().to_string().contains("outside"));
 
-        let nested = target_paths_from(&repo, None, "--for ", &["nested/src/lib.rs".into()]);
+        let nested = target_paths_from(&repo, &[], None, "--for ", &["nested/src/lib.rs".into()]);
         assert!(nested.unwrap_err().to_string().contains(".git"));
 
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A code root that names a nested checkout, such as a submodule, is
+    /// indexed, so its files are valid targets. Every other nested checkout
+    /// stays a boundary, because the index holds none of its symbols.
+    #[test]
+    fn target_paths_accepts_a_nested_checkout_only_when_a_code_root_names_it() {
+        let root = init_fixture_repo("target-nested-root");
+        for nested in ["services/api", "services/other"] {
+            fs::create_dir_all(root.join(nested).join("src")).unwrap();
+            fs::write(root.join(nested).join(".git"), "gitdir: ../x\n").unwrap();
+            fs::write(root.join(nested).join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        }
+        let named = |roots: &[&str], path: &str| {
+            let roots: Vec<String> = roots.iter().map(|r| (*r).to_string()).collect();
+            target_paths_from(&root, &roots, None, "", &[path.to_string()])
+        };
+        let file = "services/api/src/lib.rs";
+        let at_root = named(&["src", "services/api"], file);
+        let below_root = named(&["./services/api/src"], file);
+        let unnamed = named(&["src", "services/api"], "services/other/src/lib.rs");
+        let parent_named = named(&[".", "services"], file);
+        let git_dir = named(&["services/api"], "services/api/.git");
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(at_root.unwrap(), [file]);
+        assert_eq!(below_root.unwrap(), [file]);
+        for refused in [unnamed, parent_named, git_dir] {
+            assert!(refused.unwrap_err().to_string().contains("nested `.git`"));
+        }
     }
 
     /// An editor or a hook passes the spelling of a path that it has, and that
@@ -3125,7 +3176,7 @@ mod tests {
         let root = repo.canonicalize().unwrap();
         let resolve = |path: &str| {
             let arg = base.join(path).to_string_lossy().to_string();
-            target_paths_from(&root, None, "--for ", &[arg]).map_err(|e| e.to_string())
+            target_paths_from(&root, &[], None, "--for ", &[arg]).map_err(|e| e.to_string())
         };
 
         let through_root = resolve("to-root/src/real.rs");
