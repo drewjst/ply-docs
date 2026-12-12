@@ -285,10 +285,21 @@ fn cmd_init(root: &Path) -> Result<ExitCode> {
         let mut cfg = PlyConfig::load_or_default(root)?;
         let (code, reason) = init_code_roots(root, &cfg.project.code)?;
         cfg.project.code = code;
+        // The file lists `docs`, and a listed `docs` is exact, so the folder
+        // that a preset reads by default has to be in the list.
+        let preset_roots = cfg.unlisted_preset_roots(root);
+        cfg.project.docs.extend(preset_roots.iter().cloned());
         let rendered = toml::to_string_pretty(&cfg)?;
         fs::write(&cfg_path, rendered)?;
         println!("created {}", cfg_path.display());
         println!("code roots: {} ({reason})", cfg.project.code.join(", "));
+        if !preset_roots.is_empty() {
+            println!(
+                "doc roots: {} (the default doc roots, and {}, which a preset reads)",
+                cfg.project.docs.join(", "),
+                preset_roots.join(", ")
+            );
+        }
         let others = other_source_folders(root, &cfg.project.code, &cfg.project.docs)?;
         if let Some(line) = other_source_folders_line(&others) {
             println!("{line}");
@@ -2404,6 +2415,47 @@ mod tests {
         let second = fs::read_to_string(root.join("ply.toml")).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(second, "[project]\nname = \"custom\"\n");
+    }
+
+    /// `ply init` lists the doc roots in `ply.toml`, and a listed `docs` is
+    /// exact. Without the OpenSpec folder in that list, running `ply init`
+    /// would take the specs that Ply read a moment before out of every check.
+    #[test]
+    fn cmd_init_keeps_reading_the_openspec_folder() {
+        for (name, spec, expected) in [
+            ("with", Some("openspec/specs/pay/spec.md"), true),
+            ("unrelated", Some("openspec/notes.md"), false),
+            ("without", None, false),
+        ] {
+            let root = env::temp_dir().join(format!(
+                "ply-cli-init-openspec-{name}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::write(root.join("src/lib.rs"), "pub fn pay() {}\n").unwrap();
+            if let Some(spec) = spec {
+                let path = root.join(spec);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "# Pay\n\n[[sym:pay]] pays.\n").unwrap();
+            }
+            let docs = |cfg: &PlyConfig| {
+                let kg = KnowledgeGraph::build_from_repo(&root, cfg).unwrap();
+                kg.docs.keys().cloned().collect::<Vec<_>>()
+            };
+            let before = docs(&PlyConfig::load_or_default(&root).unwrap());
+            assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
+            let cfg = PlyConfig::load_or_default(&root).unwrap();
+            let after = docs(&cfg);
+            let codes = check_codes(&root);
+            fs::remove_dir_all(&root).unwrap();
+
+            assert_eq!(before.len(), usize::from(expected), "{name}");
+            assert_eq!(after, before, "{name}");
+            let listed = cfg.project.docs.iter().any(|r| r == "openspec");
+            assert_eq!(listed, expected, "{name}: {:?}", cfg.project.docs);
+            assert!(!codes.contains(&"N_PRESET_ROOT_NOT_LISTED"), "{codes:?}");
+        }
     }
 
     /// The first-run gap: `ply init` in a Go module with its code at the

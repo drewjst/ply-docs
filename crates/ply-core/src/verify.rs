@@ -287,6 +287,24 @@ pub fn verify(
         }
 
         if !doc.is_inactive() {
+            if let (Some(status), Some(rule)) = (doc.refused_status, &doc.rule) {
+                let status = format!("{status:?}").to_lowercase();
+                emit(
+                    &mut report,
+                    Some(Severity::Note),
+                    "N_RULE_STATUS_NOT_APPLIED",
+                    1,
+                    None,
+                    format!(
+                        "`{}` is binding, so it stays active: the path rule `{rule}` sets `status = \"{status}\"`, and a rule cannot retire a binding doc",
+                        doc.id
+                    ),
+                    Some(format!(
+                        "to retire the doc, set `status: {status}` in its own frontmatter"
+                    )),
+                );
+            }
+
             let mut unlocked_anchors = 0usize;
             for anchor in &doc.anchors {
                 let dedup_key = anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone());
@@ -897,6 +915,7 @@ pub fn verify(
 
     push_stale_regions(&mut report, repo_root, kg, syms, lock, cfg);
     push_code_root_notes(&mut report, repo_root, cfg);
+    push_preset_root_notes(&mut report, repo_root, cfg);
     push_index_notes(&mut report, syms);
 
     report
@@ -985,6 +1004,31 @@ fn push_code_root_notes(report: &mut Report, repo_root: &Path, cfg: &PlyConfig) 
                 "set `code` to the folders that hold your source files, or to [\".\"] for the whole repository"
                     .to_string(),
             ),
+            doc: None,
+            anchor: None,
+        });
+    }
+}
+
+/// Notes each preset folder that a listed `docs` leaves out. The list is
+/// exact, so Ply reads none of those docs, and a team that uses OpenSpec
+/// would otherwise see a clean check and never learn why its specs are absent.
+fn push_preset_root_notes(report: &mut Report, repo_root: &Path, cfg: &PlyConfig) {
+    if !cfg.project.docs_is_explicit {
+        return;
+    }
+    for root in cfg.unlisted_preset_roots(repo_root) {
+        report.diagnostics.push(Diagnostic {
+            severity: Severity::Note,
+            code: "N_PRESET_ROOT_NOT_LISTED",
+            message: format!(
+                "`{root}` exists and `docs` doesn't list it, so Ply reads no docs in it"
+            ),
+            path: "ply.toml".to_string(),
+            line: 0,
+            help: Some(format!(
+                "add \"{root}\" to `docs` in `[project]`, or set `presets = []` in `[sources]` to leave it out without this note"
+            )),
             doc: None,
             anchor: None,
         });

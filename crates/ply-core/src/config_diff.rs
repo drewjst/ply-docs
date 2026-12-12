@@ -176,7 +176,7 @@ fn dropped_roots(
 
 /// `root` without the spellings that name the same folder: `./docs/` is
 /// `docs`, and an empty root is the repository, `.`.
-fn plain_root(root: &str) -> String {
+pub(crate) fn plain_root(root: &str) -> String {
     let root = root.replace('\\', "/");
     let mut root = root.trim_end_matches('/');
     while let Some(rest) = root.strip_prefix("./") {
@@ -349,6 +349,13 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("doc root `openspec`"), "{found:?}");
         assert!(messages(&root, off, "").is_empty());
+
+        // A `docs` list is exact, so a first one that leaves the folder out
+        // does the same.
+        let listed = "[project]\ndocs = [\"docs\"]\n";
+        let found = messages(&root, "", listed);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("doc root `openspec`"), "{found:?}");
         fs::remove_dir_all(&root).unwrap();
     }
 

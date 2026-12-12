@@ -138,7 +138,8 @@ always_include_kinds = ["invariant", "contract"]
 presets = ["openspec"]
 
 # Path rules for docs without frontmatter. The first matching glob wins,
-# frontmatter overrides a rule field by field, and no rule sets authority.
+# frontmatter overrides a rule field by field, and no rule sets authority,
+# or unlocks or retires a binding doc.
 [[sources.rules]]
 path = "notes/drafts/**"
 status = "proposed"

@@ -472,6 +472,10 @@ fn proto_and_table_anchors_are_code_nodes_with_drift_diffs() {
 fn heatmap_leaves_out_unlocked_docs() {
     let repo = Repo::with_config("heat-unlocked");
     repo.write(
+        "ply.toml",
+        "[project]\nname = \"fixture\"\ndocs = [\"docs\", \"openspec\"]\ncode = [\"src\"]\n",
+    );
+    repo.write(
         "src/lib.rs",
         "pub fn charge(amount: u64) -> u64 {\n    amount\n}\n",
     );

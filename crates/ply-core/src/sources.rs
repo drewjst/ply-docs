@@ -4,7 +4,8 @@
 //! A tool such as OpenSpec says what a file is by the folder it sits in: a
 //! living spec, an in-flight change, or an archived change. A rule maps such a
 //! folder to the fields that frontmatter would set. Frontmatter still wins
-//! field by field, and no rule can make a doc binding (ADR-002, decision 6).
+//! field by field. No rule can make a doc binding (ADR-002, decision 6), and
+//! none can unlock or retire a binding doc.
 
 use std::path::Path;
 
@@ -596,6 +597,8 @@ mod repo_tests {
         );
         assert_eq!(binding.authority, Authority::Binding);
         assert!(binding.locked);
+        // A status that keeps it in force still comes from the rule.
+        assert_eq!(binding.status, DocStatus::Proposed);
     }
 
     /// `inv/zero-ceremony`: a repository that never heard of path rules must
@@ -666,12 +669,154 @@ mod repo_tests {
         assert_eq!(roots(&repo.cfg()), ["."]);
         repo.write("ply.toml", "[project]\ndocs = [\"openspec\"]\n");
         assert_eq!(roots(&repo.cfg()), ["openspec"]);
-        repo.write("ply.toml", "[project]\ndocs = [\"docs\"]\n");
-        assert_eq!(roots(&repo.cfg()), ["docs", "openspec"]);
+        // A `ply.toml` that doesn't list `docs` keeps the default discovery.
+        repo.write("ply.toml", "[project]\nname = \"fixture\"\n");
+        assert_eq!(roots(&repo.cfg()), ["docs", "rfcs", "adrs", "openspec"]);
+
+        // A preset that is listed twice adds its root once. Twice would make
+        // every doc in it a duplicate ID, which is an error.
+        repo.write(
+            "ply.toml",
+            "[sources]\npresets = [\"openspec\", \"openspec\"]\n",
+        );
+        assert_eq!(roots(&repo.cfg()), ["docs", "rfcs", "adrs", "openspec"]);
+        repo.write("ply.toml", "");
 
         fs::remove_dir_all(repo.root.join("openspec/changes")).unwrap();
         repo.write("openspec/specs/billing/spec.md", "# Billing\n");
-        assert_eq!(roots(&repo.cfg()), ["docs", "openspec"]);
+        assert_eq!(roots(&repo.cfg()), ["docs", "rfcs", "adrs", "openspec"]);
+    }
+
+    /// A team that lists its doc roots decides what Ply checks, so a preset
+    /// must not fail its build over a folder that the list leaves out. The
+    /// team still has to learn that Ply isn't reading its OpenSpec docs.
+    #[test]
+    fn a_listed_docs_is_exact_and_check_names_the_openspec_folder_it_leaves_out() {
+        let repo = Repo::new("listed");
+        repo.write("docs/guide.md", "# Guide\n");
+        repo.write(
+            "openspec/specs/billing/spec.md",
+            "# Billing\n\n[[sym:gone]] [[Payment Flow]]\n",
+        );
+        let found = |ply_toml: &str| {
+            repo.write("ply.toml", ply_toml);
+            let cfg = repo.cfg();
+            let report = repo.check(&cfg, &LockState::Loaded(Lock::default()));
+            (cfg.doc_roots(&repo.root), report)
+        };
+
+        let (roots, report) = found("[project]\ndocs = [\"docs\"]\n");
+        assert_eq!(roots, ["docs"]);
+        assert_eq!(codes(&report), ["N_PRESET_ROOT_NOT_LISTED"]);
+        assert!(report.passes(true));
+        let note = &report.diagnostics[0];
+        assert!(note.message.contains("`openspec`"), "{}", note.message);
+        let help = note.help.as_deref().unwrap();
+        assert!(help.contains("add \"openspec\" to `docs`"), "{help}");
+
+        // Each way to settle the note settles it. A list that names part of
+        // the folder is a choice too, and so is the default list.
+        for (ply_toml, reads_spec) in [
+            ("[project]\ndocs = [\"docs\", \"openspec\"]\n", true),
+            ("[project]\ndocs = [\"docs\", \"./openspec/\"]\n", true),
+            ("[project]\ndocs = [\".\"]\n", true),
+            ("[project]\ndocs = [\"./openspec/specs\"]\n", true),
+            ("[project]\nname = \"fixture\"\n", true),
+            (
+                "[project]\ndocs = [\"docs\"]\n[sources]\npresets = []\n",
+                false,
+            ),
+        ] {
+            let (_, report) = found(ply_toml);
+            let codes = codes(&report);
+            assert!(!codes.contains(&"N_PRESET_ROOT_NOT_LISTED"), "{ply_toml}");
+            let broken = codes.contains(&"E_BROKEN_ANCHOR");
+            assert_eq!(broken, reads_spec, "{ply_toml}: {codes:?}");
+        }
+    }
+
+    /// One line in `ply.toml` must not switch off a binding doc. Inactive, the
+    /// doc leaves the lock, the check, and agent context, and nothing names it
+    /// again, so the next change breaks the rule without a finding.
+    #[test]
+    fn a_rule_cannot_retire_a_binding_doc() {
+        let repo = Repo::new("retire");
+        repo.write(
+            "docs/invariants/charge.md",
+            "---\nid: inv/charge\nkind: invariant\n---\n# Charge\n\n[[sym:charge]] never goes negative.\n",
+        );
+        repo.write(
+            "docs/notes.md",
+            "---\nid: doc/note\n---\n# Note\n\n[[sym:charge]]\n",
+        );
+        for status in ["archived", "deprecated", "superseded"] {
+            repo.write("src/lib.rs", CODE);
+            repo.write("ply.toml", "");
+            let before = LockState::Loaded(repo.lock(&repo.cfg()));
+            let rule = format!("[[sources.rules]]\npath = \"docs/**\"\nstatus = \"{status}\"\n");
+            repo.write("ply.toml", &rule);
+            let cfg = repo.cfg();
+            let kg = repo.graph(&cfg);
+            assert!(!kg.docs["inv/charge"].is_inactive(), "{status}");
+            assert!(kg.docs["doc/note"].is_inactive(), "{status}");
+
+            // The rule changes nothing that the lock holds for the doc.
+            let lock = repo.lock(&cfg);
+            assert!(lock.docs.contains_key("inv/charge"), "{status}");
+            let clean = repo.check(&cfg, &before);
+            assert!(!clean.has("W_INTENT_CHANGED"), "{:?}", codes(&clean));
+            let note = clean
+                .diagnostics
+                .iter()
+                .find(|d| d.code == "N_RULE_STATUS_NOT_APPLIED")
+                .unwrap();
+            assert_eq!(note.doc.as_deref(), Some("inv/charge"));
+            for part in ["`docs/**`", status] {
+                assert!(note.message.contains(part), "{}", note.message);
+            }
+
+            let context = kg.compile_context(
+                &repo.root,
+                &["src".to_string()],
+                &repo.syms(&cfg),
+                &cfg,
+                None,
+            );
+            let given: Vec<&str> = context.slices.iter().map(|s| s.doc_id.as_str()).collect();
+            assert_eq!(given, ["inv/charge"], "{status}");
+
+            // Later changes under the doc are still findings.
+            repo.write(
+                "src/lib.rs",
+                "pub fn charge(amount: i64) -> i64 { amount }\n",
+            );
+            let drifted = repo.check(&cfg, &LockState::Loaded(lock));
+            assert!(drifted.has("E_SIGNATURE_DRIFT"), "{:?}", codes(&drifted));
+        }
+    }
+
+    /// The doc's own frontmatter still decides. An author who retires a
+    /// binding doc there gets what they wrote, and one who states an active
+    /// status has nothing to be told about the rule.
+    #[test]
+    fn frontmatter_retires_a_binding_doc_and_a_stated_status_needs_no_note() {
+        let repo = Repo::new("retire-own");
+        repo.write(
+            "ply.toml",
+            "[[sources.rules]]\npath = \"docs/**\"\nstatus = \"archived\"\n",
+        );
+        let doc = |status: &str| {
+            let text = format!("---\nid: inv/a\nkind: invariant\n{status}---\n# A\n");
+            repo.write("docs/a.md", &text);
+            let cfg = repo.cfg();
+            let state = LockState::Loaded(repo.lock(&cfg));
+            let noted = repo.check(&cfg, &state).has("N_RULE_STATUS_NOT_APPLIED");
+            (repo.graph(&cfg).docs["inv/a"].is_inactive(), noted)
+        };
+        assert_eq!(doc(""), (false, true));
+        assert_eq!(doc("status: archived\n"), (true, false));
+        assert_eq!(doc("status: active\n"), (false, false));
+        assert_eq!(doc("superseded_by: inv/b\n"), (true, false));
     }
 
     /// An in-flight change describes code that might not exist yet. Failing

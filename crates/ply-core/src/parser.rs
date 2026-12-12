@@ -55,10 +55,6 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
         .kind
         .or(rule.and_then(|r| r.kind))
         .unwrap_or_else(|| infer_kind_from_path(rel_path));
-    let status = frontmatter
-        .status
-        .or(rule.and_then(|r| r.status))
-        .unwrap_or(DocStatus::Active);
     // Binding authority is always declared, never inferred. A doc becomes
     // binding only when its frontmatter states `kind` or `authority`, so a file
     // that lands in the wrong directory cannot bind agents by accident. A path
@@ -71,6 +67,20 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
             default
         }
     });
+    // An inactive doc leaves the lock, the check, and agent context, so one
+    // line in `ply.toml` could switch off a binding doc without touching it.
+    // Only the doc's own frontmatter retires it.
+    let rule_status = rule.and_then(|r| r.status);
+    let refused_status = rule_status.filter(|s| {
+        authority == Authority::Binding && s.is_inactive() && frontmatter.status.is_none()
+    });
+    let status = match refused_status {
+        Some(_) => DocStatus::Active,
+        None => frontmatter
+            .status
+            .or(rule_status)
+            .unwrap_or(DocStatus::Active),
+    };
 
     let mut anchors = Vec::new();
     for a in &frontmatter.anchors {
@@ -110,6 +120,7 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
         approx_tokens,
         locked,
         rule: rule.map(|r| r.path.clone()),
+        refused_status,
     })
 }
 
