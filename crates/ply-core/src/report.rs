@@ -12,6 +12,7 @@ use crate::graph::KnowledgeGraph;
 use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
 use crate::parser::{heading_level, step_fence};
+use crate::rule_edit::{mark_words, RuleEdit};
 use crate::verify::{Report, Severity, HASH_RULES_CHANGED};
 
 /// Summary counts shown on the first line of the pull request report.
@@ -119,6 +120,11 @@ pub struct PrReport {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binding_evidence: BTreeMap<String, Evidence>,
     pub evidence: Vec<DriftEvidence>,
+    /// What changed in the text of each binding doc that was edited, removed,
+    /// or written under other hash rules. [`build_pr_report`] leaves it empty,
+    /// because the earlier text is in git and not in the lock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_edits: Vec<RuleEdit>,
 }
 
 impl PrReport {
@@ -268,6 +274,7 @@ pub fn build_pr_report(
         binding_removed,
         binding_evidence: verify_report.binding_docs.clone(),
         evidence,
+        rule_edits: Vec::new(),
     }
 }
 
@@ -330,13 +337,17 @@ pub fn md_code(value: &str) -> String {
 /// of the line into Markdown, an autolink, or an `@mention` that notifies
 /// someone. Every Markdown and HTML character is escaped, GFM extended
 /// autolinks (`://`, `www.`) are neutralized, and a word joiner after each `@`
-/// keeps GitHub from reading a mention.
+/// keeps GitHub from reading a mention. A word joiner before each `$` keeps it
+/// from reading math, which a backslash doesn't prevent, and where `\phantom`
+/// hides words. Characters that reorder the text around them become `\u{FFFD}`.
 pub fn md_text(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
     let chars: Vec<char> = message.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
         match c {
             c if c.is_control() => out.push(' '),
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => out.push('\u{FFFD}'),
+            '$' => out.push_str("\u{2060}$"),
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -365,7 +376,12 @@ pub fn md_text(message: &str) -> String {
 /// (`> ...`), additionally neutralizing leading list markers, horizontal rules,
 /// and Setext underline characters (`-`, `+`, `=`, `1.`).
 fn md_blockquote_line(line: &str) -> String {
-    let escaped = md_text(line);
+    neutralize_block_marker(md_text(line))
+}
+
+/// Escapes the list marker, rule, or underline that `escaped`, a line that went
+/// through [`md_text`], still starts with.
+fn neutralize_block_marker(escaped: String) -> String {
     let trimmed = escaped.trim_start();
     if trimmed.is_empty() {
         return String::new();
@@ -1193,6 +1209,7 @@ pub fn render_pr_markdown_with(
     render_alert_banner(&mut out, report, &analysis);
     render_unacknowledged_section(&mut out, report, kg, opts);
     render_high_scrutiny_section(&mut out, report, kg, &analysis, opts);
+    render_rule_edits_section(&mut out, report, kg, opts);
     render_binding_spot_check_section(&mut out, report, kg, &analysis, opts);
     render_rehashed_section(&mut out, report, kg, &analysis, opts);
     render_reference_docs_section(&mut out, report, kg, &analysis, opts);
@@ -1749,6 +1766,138 @@ fn render_high_scrutiny_section(
         let owners = format_owners(kg, doc_id);
         let what = capitalize_first(&join_english(&details));
         let _ = writeln!(out, "| **{risk}** | {rule_cell} | {what} | {owners} |");
+    }
+}
+
+/// The edited passages of each binding doc, with the changed words marked, so
+/// that the reviewer can judge the edit without looking for it.
+fn render_rule_edits_section(
+    out: &mut String,
+    report: &PrReport,
+    kg: &KnowledgeGraph,
+    opts: &RenderOptions<'_>,
+) {
+    // A comment holds 65,536 characters, and the tables need room too.
+    const MAX_COMMENT_BYTES: usize = 24 * 1024;
+    const MAX_SUMMARY_BYTES: usize = 256 * 1024;
+
+    if report.rule_edits.is_empty() {
+        return;
+    }
+    let base = md_code(&report.base);
+    let mut room = if opts.include_evidence {
+        MAX_SUMMARY_BYTES
+    } else {
+        MAX_COMMENT_BYTES
+    };
+
+    let edited: Vec<&RuleEdit> = report
+        .rule_edits
+        .iter()
+        .filter(|edit| !edit.passages.is_empty())
+        .collect();
+    if !edited.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n#### Rule wording, before and after ({})\n",
+            edited.len()
+        );
+        let _ = writeln!(
+            out,
+            "<sub>Compared with {base}: <del>removed words</del> and <ins><b>added words</b></ins>.</sub>"
+        );
+    }
+    let mut passages_left_out = 0usize;
+    let mut docs_left_out = 0usize;
+    let mut docs_to_show = edited.len();
+    for edit in edited {
+        // Each rule gets an equal share of what is left, so that a long edit
+        // to one rule can't push an edit to another out of the comment.
+        let share = room / docs_to_show;
+        docs_to_show -= 1;
+        let mut chunk = format!("\n{}\n", rule_edit_title(kg, edit, opts));
+        let mut shown = 0usize;
+        for passage in &edit.passages {
+            let label = if passage.after.trim().is_empty() {
+                format!("Removed from line {}", passage.line)
+            } else {
+                format!("Line {}", passage.line)
+            };
+            let text = format!(
+                "\n<sub>{label}</sub>\n\n> {}\n",
+                neutralize_block_marker(mark_words(passage))
+            );
+            // Later passages might still fit, but a gap in the middle would
+            // read as if nothing changed there.
+            if chunk.len() + text.len() > share {
+                break;
+            }
+            chunk.push_str(&text);
+            shown += 1;
+        }
+        let left_out = edit.passages.len() - shown;
+        passages_left_out += left_out;
+        docs_left_out += usize::from(left_out > 0);
+        if shown > 0 {
+            room -= chunk.len();
+            out.push_str(&chunk);
+        }
+    }
+    if passages_left_out > 0 {
+        let full = match opts.summary_url.and_then(sanitize_url) {
+            Some(url) if !opts.include_evidence => format!("the [job summary]({url})"),
+            _ => "the output of `ply diff <base> --json`".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "\n**{} in {} didn't fit here.** Read the rest in {full} before you approve.",
+            plural(
+                passages_left_out,
+                "more edited passage",
+                "more edited passages"
+            ),
+            plural(docs_left_out, "binding rule", "binding rules")
+        );
+    }
+
+    let names = |edits: Vec<&RuleEdit>| {
+        const MAX_NAMES: usize = 6;
+        let mut names: Vec<String> = edits
+            .iter()
+            .take(MAX_NAMES)
+            .map(|edit| rule_edit_title(kg, edit, opts))
+            .collect();
+        if edits.len() > MAX_NAMES {
+            names.push(plural(edits.len() - MAX_NAMES, "more doc", "more docs"));
+        }
+        join_english(&names)
+    };
+    let (same, unknown): (Vec<&RuleEdit>, Vec<&RuleEdit>) = report
+        .rule_edits
+        .iter()
+        .filter(|edit| edit.passages.is_empty())
+        .partition(|edit| edit.compared);
+    if !same.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nThis pull request doesn't change the wording of {}: the text is the same as on {base}.",
+            names(same)
+        );
+    }
+    if !unknown.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n**Ply found no earlier text on {base} for {}**, so it can't show what changed.",
+            names(unknown)
+        );
+    }
+}
+
+fn rule_edit_title(kg: &KnowledgeGraph, edit: &RuleEdit, opts: &RenderOptions<'_>) -> String {
+    if kg.docs.contains_key(&edit.doc) {
+        format_doc_cell(kg, &edit.doc, None, opts)
+    } else {
+        format!("{} (deleted)", md_code(&edit.doc_path))
     }
 }
 
@@ -2318,9 +2467,17 @@ fn render_footer(out: &mut String, report: &PrReport, opts: &RenderOptions<'_>) 
     let base = md_code(&report.base);
     match opts.summary_url.and_then(sanitize_url) {
         Some(url) => {
+            // The breakdown pairs rules with drifted code. Without any, the job
+            // summary has none to promise.
+            let has_breakdown = !report.evidence.is_empty() || report.counts.drift_acknowledged > 0;
+            let label = if has_breakdown {
+                "View full rule-vs-diff breakdown in Job Summary"
+            } else {
+                "Job summary"
+            };
             let _ = writeln!(
                 out,
-                "\n<sub>Compared against {base} · [View full rule-vs-diff breakdown in Job Summary]({url})</sub>"
+                "\n<sub>Compared against {base} · [{label}]({url})</sub>"
             );
         }
         None => {
@@ -2389,7 +2546,7 @@ pub fn extract_doc_section(doc: &Document, anchor: &Anchor) -> (Option<String>, 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditOp<'a> {
+pub(crate) enum EditOp<'a> {
     Context(&'a str),
     Delete(&'a str),
     Insert(&'a str),
@@ -2538,7 +2695,7 @@ pub fn unified_diff_paths(
     Some(out.strip_suffix('\n').unwrap_or(&out).to_string())
 }
 
-fn diff_lines<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<EditOp<'a>> {
+pub(crate) fn diff_lines<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<EditOp<'a>> {
     // Strip common prefix and suffix before running DP to keep memory tiny.
     let prefix = old
         .iter()
@@ -3848,6 +4005,115 @@ mod tests {
         assert!(summary.contains("> 1\\. item"), "{summary}");
         assert!(!summary.contains("www.evil.test"), "{summary}");
         assert!(!summary.contains("https://evil.test"), "{summary}");
+    }
+
+    fn report_with_rule_edits(edits: Vec<RuleEdit>) -> PrReport {
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let diff = LockDiff {
+            intent_changed: edits.iter().map(|edit| edit.doc.clone()).collect(),
+            ..LockDiff::default()
+        };
+        let mut report = build_pr_report(
+            "main",
+            &kg,
+            &Report::default(),
+            diff,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        report.rule_edits = edits;
+        report
+    }
+
+    /// The comment has a size limit, so a long edit can push a later one out of
+    /// it. A reviewer who isn't told would approve a weakened rule that the
+    /// comment never showed.
+    #[test]
+    fn rule_edits_that_do_not_fit_are_counted_and_say_where_to_read_them() {
+        let old: String = (0..400)
+            .map(|n| format!("Rule {n} must hold for every caller of the service.\n\n"))
+            .collect();
+        let long = old.replace("must hold", "should hold");
+        let edits = vec![
+            RuleEdit::between("inv/a", "docs/a.md", Some(&old), Some(&long)),
+            RuleEdit::between(
+                "inv/b",
+                "docs/b.md",
+                Some("Keys rotate."),
+                Some("Keys stay."),
+            ),
+            RuleEdit::between("inv/c", "docs/c.md", Some(&old), Some(&long)),
+        ];
+        let report = report_with_rule_edits(edits);
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+        let opts = RenderOptions {
+            summary_url: Some("https://github.com/o/r/actions/runs/9"),
+            ..RenderOptions::default()
+        };
+
+        let comment = render_pr_markdown_with(&report, &kg, &opts);
+        let summary = render_job_summary_markdown(&report, &kg, &opts);
+
+        let shown = comment.matches("<del>must</del>").count();
+        assert!(shown > 0 && shown < 800, "{shown}");
+        let notice = format!(
+            "**{} more edited passages in 2 binding rules didn't fit here.** Read the rest in the [job summary](https://github.com/o/r/actions/runs/9)",
+            800 - shown
+        );
+        assert!(comment.contains(&notice), "{notice}\n{comment}");
+        // The long edit before it doesn't hide the short one.
+        assert!(comment.contains("<ins><b>stay.</b></ins>"), "{comment}");
+        // The three rules share the space. The rest is the tables and notices.
+        assert!(comment.len() < 26 * 1024, "{}", comment.len());
+        // No code drifted, so the footer doesn't promise a breakdown of it.
+        assert!(comment.contains("· [Job summary]("), "{comment}");
+        assert_eq!(summary.matches("<del>must</del>").count(), 800);
+        assert!(summary.contains("<ins><b>stay.</b></ins>"));
+        assert!(!summary.contains("didn't fit here"));
+    }
+
+    /// "Nothing changed" and "Ply couldn't look" lead to opposite decisions.
+    #[test]
+    fn an_unchanged_rule_and_a_rule_without_earlier_text_read_differently() {
+        let same = RuleEdit::between("inv/a", "docs/a.md", Some("A rule."), Some("A rule."));
+        let unknown = RuleEdit::between("inv/b", "docs/b.md", None, Some("A rule."));
+        let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
+
+        let same = render_pr_markdown(&report_with_rule_edits(vec![same]), &kg);
+        let unknown = render_pr_markdown(&report_with_rule_edits(vec![unknown]), &kg);
+
+        assert!(same.contains("doesn't change the wording of"), "{same}");
+        assert!(!same.contains("no earlier text"), "{same}");
+        assert!(unknown.contains("Ply found no earlier text"), "{unknown}");
+        assert!(!unknown.contains("doesn't change the wording"), "{unknown}");
+    }
+
+    /// The report quotes rule text from the pull request under review. Math is
+    /// the one syntax that a backslash doesn't disarm, and `\phantom` in it
+    /// hides words from the reviewer.
+    #[test]
+    fn rule_text_cannot_hide_words_with_math_or_text_direction() {
+        let escaped = md_text("holds $\\phantom{not}$ always \u{202E}ton");
+        for (at, _) in escaped.match_indices('$') {
+            assert!(escaped[..at].ends_with('\u{2060}'), "{escaped:?}");
+        }
+        assert!(!escaped.contains('\u{202E}'), "{escaped:?}");
+        assert!(escaped.contains('\u{FFFD}'), "{escaped:?}");
+
+        let old = "- Keys rotate.";
+        let new = "- Keys rotate.</b> <!-- @acme/all";
+        let edit = RuleEdit::between("inv/a", "docs/a.md", Some(old), Some(new));
+        let md = render_pr_markdown(
+            &report_with_rule_edits(vec![edit]),
+            &KnowledgeGraph::from_documents(Vec::new()).unwrap(),
+        );
+        let quoted = md.lines().find(|line| line.contains("Keys")).unwrap();
+        assert!(quoted.starts_with("> \\- Keys"), "{quoted}");
+        assert!(quoted.contains("&lt;\\!--"), "{quoted}");
+        assert!(
+            !quoted.contains("<!--") && !quoted.contains("@acme"),
+            "{quoted}"
+        );
     }
 
     #[test]
