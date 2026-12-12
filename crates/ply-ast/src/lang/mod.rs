@@ -102,6 +102,15 @@ pub trait Language: Sync {
     /// than one grammar, such as TypeScript and TSX.
     fn grammar(&self, ext: &str) -> tree_sitter::Language;
 
+    /// Why the grammar must not read `src`, or `None` when it can. A grammar's
+    /// scanner is C code, and a failed assertion in it stops the whole
+    /// process: no error, and no other file indexed. An adapter whose scanner
+    /// fails on some input returns the reason here. The file is then listed
+    /// as unreadable, and the rest of the repository is indexed.
+    fn refuse(&self, _src: &str) -> Option<&'static str> {
+        None
+    }
+
     /// The rules that decide which tokens are formatting.
     fn normalization(&self) -> &'static Normalization;
 
