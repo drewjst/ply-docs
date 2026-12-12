@@ -208,6 +208,11 @@ impl PlyConfig {
             toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
         Ok(cfg)
     }
+
+    /// Parses the text of a `ply.toml`, such as the one at another commit.
+    pub fn parse(raw: &str) -> Result<Self> {
+        Ok(toml::from_str(raw)?)
+    }
 }
 
 impl PlyConfig {

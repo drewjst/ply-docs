@@ -1,4 +1,5 @@
 pub mod config;
+pub mod config_diff;
 pub mod graph;
 pub mod lock;
 pub mod model;

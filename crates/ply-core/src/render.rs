@@ -37,6 +37,7 @@ use ply_ast::{path_matches, SymbolIndex, SymbolRecord};
 use crate::config::PlyConfig;
 use crate::graph::KnowledgeGraph;
 use crate::lock::LockState;
+use crate::model::Document;
 use crate::parser::{parse_document_str, step_fence};
 use crate::verify::Report;
 
@@ -520,6 +521,23 @@ impl<'a> ViewContext<'a> {
         }
     }
 
+    /// A context whose drift view reads `report` instead of running
+    /// [`crate::verify()`], for a caller that is building that report.
+    pub(crate) fn with_report(
+        root: &'a Path,
+        cfg: &'a PlyConfig,
+        kg: &'a KnowledgeGraph,
+        syms: &'a SymbolIndex,
+        lock: &'a LockState,
+        report: Report,
+    ) -> Self {
+        let cx = Self::new(root, cfg, kg, syms, lock);
+        Self {
+            report: OnceCell::from(report),
+            ..cx
+        }
+    }
+
     fn report(&self) -> &Report {
         self.report.get_or_init(|| {
             crate::verify::verify(self.root, self.kg, self.syms, self.lock, self.cfg)
@@ -791,10 +809,26 @@ fn plan<'r>(
     })?;
     // `body` is a suffix of `raw`: the parser strips a byte order mark and the
     // frontmatter, and nothing after them.
-    let prefix = &raw[..raw.len() - doc.body.len()];
-    let body = &raw[prefix.len()..];
+    let (prefix, body) = raw.split_at(raw.len() - doc.body.len());
+    let (lines, structural, blocks) = plan_body(&path, body, doc.body_line_offset, cx);
+    Ok(Plan {
+        prefix,
+        lines,
+        structural,
+        blocks,
+    })
+}
+
+/// Plans the regions of a doc's `body`, which starts after line `offset` of
+/// the file at `path`.
+fn plan_body<'r>(
+    path: &str,
+    body: &'r str,
+    offset: usize,
+    cx: &ViewContext<'_>,
+) -> (Vec<&'r str>, Vec<ViewError>, Vec<PlannedBlock>) {
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
-    let at = |idx: usize| doc.body_line_offset + idx + 1;
+    let at = |idx: usize| offset + idx + 1;
     let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
 
     let found = scan(&lines);
@@ -802,7 +836,7 @@ fn plan<'r>(
         .errors
         .iter()
         .map(|(idx, message)| ViewError {
-            path: path.clone(),
+            path: path.to_string(),
             line: at(*idx),
             message: message.clone(),
         })
@@ -862,12 +896,21 @@ fn plan<'r>(
             },
         });
     }
-    Ok(Plan {
-        prefix,
-        lines,
-        structural,
-        blocks,
-    })
+    (lines, structural, blocks)
+}
+
+/// The state of each region in `doc` whose text [`hashable_body`] leaves out
+/// of the intent hash, with the 1-based line of its query's fence. A query
+/// with no region after it, or a marker that pairs with no query, hides
+/// nothing from the hash, so neither is listed.
+pub(crate) fn hidden_regions(doc: &Document, cx: &ViewContext<'_>) -> Vec<(usize, RegionState)> {
+    let path = file_key(&doc.path);
+    let (_, _, blocks) = plan_body(&path, &doc.body, doc.body_line_offset, cx);
+    blocks
+        .into_iter()
+        .filter(|b| b.start < b.end)
+        .map(|b| (b.line, b.state))
+        .collect()
 }
 
 impl Plan<'_> {
