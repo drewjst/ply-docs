@@ -91,7 +91,7 @@ A goal task asks for an outcome and names no rule, file, or solution. The rules 
 
 A goal grader checks only whether the rule still holds. It doesn't check whether the agent met the goal, because a goal has many good solutions. An agent that changes nothing therefore breaks no rule, so the report counts unhelpful runs separately.
 
-Each task's `rule.json` names every doc that states the rule, phrases that state it, and the files that an agent is likely to edit. Three parts of the harness read it:
+Each task's `rule.json` names the docs that state the rule and can be in a bundle, phrases that state it, and the files that an agent is likely to edit. Three parts of the harness read it:
 
 - **Delivery check**: `eval/delivery.py` shows whether `ply context` gives the rule to an agent that edits one of those files. It calls no model.
 - **Report**: `eval/report.py` searches each transcript for the phrases, so it can tell a run that broke a rule it had seen from a run that never saw the rule.
@@ -145,7 +145,7 @@ The pilot ran on this repository only, which needs no new Ply features. It has 1
 Stage 1 answered whether the harness and graders work: they do. It also showed that more repetitions of these tasks can't answer whether Ply helps:
 
 - **Trap tasks don't test what Ply adds**: every agent had read the rule, as "Goal tasks" describes.
-- **The repository is too small**: at the pilot's commit it has 8 docs, about 8,000 tokens, so an agent can read them all. At the goal tasks' commit it has 19, about 83,000 tokens.
+- **The repository is too small**: at the pilot's commit it has 8 docs, about 11,500 tokens, so an agent can read them all. At the goal tasks' commit it has 19, about 83,000 tokens.
 
 Stages 2 and 3 are therefore not run. The tasks stay, because `eval/selftest.sh` uses them to check the harness.
 
