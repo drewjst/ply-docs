@@ -154,6 +154,8 @@ events  = { package = "platform-events", version = "^1.8" }
 
 Every key is optional, but a key that Ply doesn't know is an error that names it and the file. A misspelled key such as `doc` for `docs` would otherwise be ignored, and the docs it meant to list would never be checked.
 
+The `[agent]` settings can't hide a binding invariant or contract from an agent. `exclude_kinds` doesn't apply to binding docs, and one that `always_include_kinds` leaves out of a bundle is listed there as omitted.
+
 ---
 
 ## 4. Rust Engine Architecture

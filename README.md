@@ -21,7 +21,7 @@ Ply works on both problems with plain Markdown and a CLI. It adds no runtime lib
 - **Anchors**: a doc links to code with `[[sym:BillingService::charge]]`, `[[file:...]]`, and `[[test:...]]` inside ordinary Markdown.
 - **Drift checks**: `ply check` compares formatter-stable Tree-sitter hashes of each anchored symbol's signature and body, and content hashes of anchored files, against `.ply/anchors.lock`. Symbol anchors work in Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL. File anchors work in any language.
 - **Pull request report**: `ply diff` turns the same comparison into a report, and a [GitHub Action](#add-the-pr-report-to-your-repository) posts it on each pull request.
-- **Agent context**: `ply context --for <file>` returns the docs anchored to that file inside a token budget, with active invariants and contracts ranked first. It leaves out superseded, deprecated, and archived docs and scratch notes, and it lists any doc that didn't fit as omitted.
+- **Agent context**: `ply context --for <file>` returns the docs anchored to that file inside a token budget, with active invariants and contracts ranked first. It leaves out superseded, deprecated, and archived docs and scratch notes, and it lists any doc that didn't fit as omitted. No `[agent]` setting removes a binding doc that anchors the file.
 - **Generated views**: `ply render` writes symbol, schema, coverage, and drift inventories into your docs, and `ply render --check` fails when one is stale.
 - **Editor and browser**: `ply lsp` shows hover cards and drift diagnostics in an editor, `ply ui` serves a read-only graph, spec board, and drift heatmap, and `ply build` writes the same views as a static site.
 
@@ -139,6 +139,8 @@ default_token_budget = 6000
 exclude_kinds = ["scratch"]
 always_include_kinds = ["invariant", "contract"]
 ```
+
+`exclude_kinds` leaves docs of those kinds out of `ply context`, except binding docs. If you take `invariant` or `contract` out of `always_include_kinds`, a binding doc of that kind that doesn't anchor the target file is listed as omitted, without its text.
 
 When `code` in `ply.toml` names a folder that doesn't exist, `ply check` reports an `N_MISSING_CODE_ROOT` note for it. A note doesn't fail `--strict`. Without `ply.toml`, or when it doesn't set `code`, Ply reads the default roots that exist and reports nothing about the others.
 

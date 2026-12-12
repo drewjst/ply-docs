@@ -59,7 +59,8 @@ pub struct ContextSlice {
     pub body: String,
 }
 
-/// A relevant doc that did not fit the token budget. The agent is told that it
+/// A relevant doc that did not fit the token budget, or a binding invariant or
+/// contract that `always_include_kinds` leaves out. The agent is told that it
 /// exists, so that a missing doc is never mistaken for an absent rule.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OmittedDoc {
@@ -80,7 +81,10 @@ pub struct CompiledContext {
     /// True when binding docs that govern the target files exceed the budget on their own.
     pub over_budget: bool,
     pub naive_repo_doc_tokens: usize,
+    /// Docs that are superseded, deprecated, or archived.
     pub pruned_inactive_docs: usize,
+    /// Active docs that `exclude_kinds` left out. None of them is binding.
+    pub excluded_docs: usize,
     pub slices: Vec<ContextSlice>,
     pub omitted: Vec<OmittedDoc>,
 }
@@ -272,6 +276,11 @@ impl KnowledgeGraph {
     /// A binding doc that anchors code in the target files is always included,
     /// even when it exceeds the budget. Every other relevant doc that does not
     /// fit is listed in `omitted` instead of being dropped silently.
+    ///
+    /// `exclude_kinds` applies only to docs that aren't binding, and a binding
+    /// invariant or contract that `always_include_kinds` leaves out is listed
+    /// in `omitted`, so a line in `ply.toml` can't hide either without a trace.
+    ///
     /// `repo_root` is where `[[file:...]]` anchors resolve when each slice's
     /// evidence is graded.
     pub fn compile_context(
@@ -311,6 +320,8 @@ impl KnowledgeGraph {
         }
 
         let mut pruned_inactive_docs = 0usize;
+        let mut excluded_docs = 0usize;
+        let mut omitted = Vec::new();
         let mut candidates: Vec<Candidate> = Vec::new();
 
         for doc in self.sorted_docs() {
@@ -318,13 +329,14 @@ impl KnowledgeGraph {
                 pruned_inactive_docs += 1;
                 continue;
             }
-            if cfg
-                .agent
-                .exclude_kinds
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case(doc.kind.as_str()))
+            if !doc.is_binding()
+                && cfg
+                    .agent
+                    .exclude_kinds
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(doc.kind.as_str()))
             {
-                pruned_inactive_docs += 1;
+                excluded_docs += 1;
                 continue;
             }
 
@@ -384,6 +396,13 @@ impl KnowledgeGraph {
                     required: direct && doc.is_binding(),
                     always: always_include,
                 });
+            } else if doc.is_binding() && matches!(doc.kind, DocKind::Invariant | DocKind::Contract)
+            {
+                let reason = format!(
+                    "repo-wide {}; left out by `always_include_kinds`",
+                    doc.kind.as_str()
+                );
+                omitted.push(omitted_doc(doc, reason));
             }
         }
 
@@ -400,22 +419,13 @@ impl KnowledgeGraph {
         });
 
         let mut slices = Vec::new();
-        let mut omitted = Vec::new();
         let mut tokens_used = 0usize;
 
         for candidate in candidates {
             let doc = candidate.doc;
-            let path = doc.path.to_string_lossy().to_string();
             if !candidate.required && tokens_used + doc.approx_tokens > budget {
-                omitted.push(OmittedDoc {
-                    doc_id: doc.id.clone(),
-                    path,
-                    title: doc.title.clone(),
-                    kind: doc.kind,
-                    authority: doc.authority,
-                    approx_tokens: doc.approx_tokens,
-                    reason: format!("{}; over the token budget", candidate.reason),
-                });
+                let reason = format!("{}; over the token budget", candidate.reason);
+                omitted.push(omitted_doc(doc, reason));
                 continue;
             }
             tokens_used += doc.approx_tokens;
@@ -423,7 +433,7 @@ impl KnowledgeGraph {
                 !matches!(doc.kind, DocKind::Invariant | DocKind::Contract) && !doc.is_binding();
             slices.push(ContextSlice {
                 doc_id: doc.id.clone(),
-                path,
+                path: doc.path.to_string_lossy().to_string(),
                 title: doc.title.clone(),
                 kind: doc.kind,
                 authority: doc.authority,
@@ -442,9 +452,22 @@ impl KnowledgeGraph {
             over_budget: tokens_used > budget,
             naive_repo_doc_tokens,
             pruned_inactive_docs,
+            excluded_docs,
             slices,
             omitted,
         }
+    }
+}
+
+fn omitted_doc(doc: &Document, reason: String) -> OmittedDoc {
+    OmittedDoc {
+        doc_id: doc.id.clone(),
+        path: doc.path.to_string_lossy().to_string(),
+        title: doc.title.clone(),
+        kind: doc.kind,
+        authority: doc.authority,
+        approx_tokens: doc.approx_tokens,
+        reason,
     }
 }
 
@@ -468,13 +491,21 @@ mod tests {
     }
 
     fn compile(docs: &[(&str, &str)], budget: usize) -> CompiledContext {
+        compile_with(docs, &PlyConfig::default(), Some(budget))
+    }
+
+    fn compile_with(
+        docs: &[(&str, &str)],
+        cfg: &PlyConfig,
+        budget: Option<usize>,
+    ) -> CompiledContext {
         let syms = SymbolIndex::from_sources(&[("src/billing.rs", CODE)]).unwrap();
         graph(docs).compile_context(
             Path::new("/nonexistent"),
             &["src/billing.rs".to_string()],
             &syms,
-            &PlyConfig::default(),
-            Some(budget),
+            cfg,
+            budget,
         )
     }
 
@@ -526,6 +557,72 @@ mod tests {
         let scratch = doc("scratch/notes", "scratch", "", "[[sym:Billing::charge]]");
         let ctx = compile(&[("docs/scratch/notes.md", &scratch)], 6000);
         assert!(ctx.slices.is_empty());
+    }
+
+    /// `ply check` and `ply diff` don't read `[agent]`, so if `exclude_kinds`
+    /// could drop a binding doc, one line in `ply.toml` would take the rule
+    /// away from every agent and no gate would fail. What binds is the doc's
+    /// authority, not its kind, so an excluded doc of the same kind that isn't
+    /// binding stays out.
+    #[test]
+    fn exclude_kinds_never_drops_a_binding_doc() {
+        let anchored = "[[sym:Billing::charge]]";
+        let inv = doc("inv/charge", "invariant", "", anchored);
+        let wide = doc("contract/wide", "contract", "", "Never log card numbers.");
+        let spec = doc("spec/bound", "spec", "authority: binding\n", anchored);
+        let advisory_inv = doc("inv/hint", "invariant", "authority: advisory\n", anchored);
+        let advisory_spec = doc("spec/hint", "spec", "", anchored);
+        let cfg =
+            PlyConfig::parse("[agent]\nexclude_kinds = [\"Invariant\", \"contract\", \"spec\"]\n")
+                .unwrap();
+        let ctx = compile_with(
+            &[
+                ("docs/a.md", &inv),
+                ("docs/b.md", &wide),
+                ("docs/c.md", &spec),
+                ("docs/d.md", &advisory_inv),
+                ("docs/e.md", &advisory_spec),
+            ],
+            &cfg,
+            None,
+        );
+        assert_eq!(ids(&ctx), vec!["inv/charge", "spec/bound", "contract/wide"]);
+        assert!(ctx.omitted.is_empty());
+        // An excluded doc is active, so counting it as inactive would report
+        // a dead decision that doesn't exist.
+        assert_eq!(ctx.excluded_docs, 2);
+        assert_eq!(ctx.pruned_inactive_docs, 0);
+    }
+
+    /// `always_include_kinds` may keep the text of a repo-wide rule out of the
+    /// bundle, but not the fact that the rule exists: an agent that isn't told
+    /// takes the missing rule for an absent one. Only live, binding rules are
+    /// listed, because an advisory or archived one doesn't bind the agent.
+    #[test]
+    fn repo_wide_rules_that_always_include_kinds_leaves_out_are_listed() {
+        let direct = doc("inv/direct", "invariant", "", "[[sym:Billing::charge]]");
+        let wide = doc("inv/wide", "invariant", "", "Never log card numbers.");
+        let contract = doc("contract/wide", "contract", "", "Amounts are in cents.");
+        let advisory = doc("inv/hint", "invariant", "authority: advisory\n", "text");
+        let archived = doc("inv/old", "invariant", "status: archived\n", "text");
+        let spec = doc("spec/wide", "spec", "", "text");
+        let docs = [
+            ("docs/a.md", direct.as_str()),
+            ("docs/b.md", wide.as_str()),
+            ("docs/c.md", contract.as_str()),
+            ("docs/d.md", advisory.as_str()),
+            ("docs/e.md", archived.as_str()),
+            ("docs/f.md", spec.as_str()),
+        ];
+        let cfg = PlyConfig::parse("[agent]\nalways_include_kinds = []\n").unwrap();
+        let ctx = compile_with(&docs, &cfg, None);
+        assert_eq!(ids(&ctx), vec!["inv/direct"]);
+        let omitted: Vec<&str> = ctx.omitted.iter().map(|o| o.doc_id.as_str()).collect();
+        assert_eq!(omitted, vec!["contract/wide", "inv/wide"]);
+        assert_eq!(
+            ctx.omitted[1].reason,
+            "repo-wide invariant; left out by `always_include_kinds`"
+        );
     }
 
     /// Rule 3 of `inv/agent-authority-boundaries`: invariant and contract
