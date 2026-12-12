@@ -981,9 +981,11 @@ fn drift_diff(
     };
     let record_key = (doc_id.to_string(), key.to_string());
     // The search looks for a version with the recorded hashes, and this build
-    // never computes a hash that other rules wrote. A record that names no
-    // rules is searched for, because this build's rules might have written it,
-    // and a version with the same hashes is the acknowledged one either way.
+    // never computes a hash that other rules wrote. The hash of a symbol's
+    // source text depends on no rules, so a record that has one is searched
+    // for. So is a record that names no rules, because this build's rules might
+    // have written it, and a version with the same hashes is the acknowledged
+    // one either way.
     let other_rules = "other hash rules wrote the lock record, so the acknowledged version can't be found by its hash";
     let by_other_rules = |rules: Option<&HashRules>| {
         rules.is_some() && HashRules::standing(rules) != Standing::Current
@@ -993,7 +995,7 @@ fn drift_diff(
             let Some(record) = lock.binds.get(&record_key) else {
                 return no_diff("the anchor has no lock record".to_string());
             };
-            if by_other_rules(record.rules.as_ref()) {
+            if record.src.is_none() && by_other_rules(record.rules.as_ref()) {
                 return no_diff(other_rules.to_string());
             }
             let Resolution::Unique(symbol) = resolve_anchor(inputs.syms, anchor) else {

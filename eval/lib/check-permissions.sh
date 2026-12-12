@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: check-permissions.sh <arm> <scratch-dir> <pinned-ply>
+# Usage: check-permissions.sh <arm> <scratch-dir> <pinned-ply> [cases-file] [task-id]
 #
 # Checks the tool rules in config.sh with the real `claude` CLI and no model
 # call. stub_api.py stands in for the Messages API and asks for each call in
@@ -20,7 +20,8 @@ evaldir=$(cd "$(dirname "$0")/.." && pwd)
 arm=$1
 dir=$2
 ply=$3
-cases="$evaldir/lib/bash-permission-cases.json"
+cases=${4:-$evaldir/lib/bash-permission-cases.json}
+task=${5:-ori-prune}
 
 command -v claude >/dev/null || { echo "FAIL  permissions: claude is not on PATH"; exit 1; }
 rm -rf "$dir"
@@ -57,7 +58,7 @@ exec "$real_claude" "\$@"
 EOF
 chmod +x "$dir/agent.sh"
 
-sh "$evaldir/lib/run-one.sh" ori-prune "$arm" 1 "$dir/out" "$ply" 0 "$dir/agent.sh" 2>"$dir/run-one.log"
+sh "$evaldir/lib/run-one.sh" "$task" "$arm" 1 "$dir/out" "$ply" 0 "$dir/agent.sh" 2>"$dir/run-one.log"
 
 python3 -I - "$evaldir" "$cases" "$dir/out/transcript.jsonl" "$dir/requests.jsonl" "$arm" <<'PY'
 import json

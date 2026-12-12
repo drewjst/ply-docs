@@ -13,8 +13,10 @@ becomes its value. The agent wrapper writes that file when the session starts.
 
 The stub listens on 127.0.0.1 only, writes the port it bound to <port-file>,
 and appends one line per request to <log.jsonl>: the path, the model, and
-whether the request offered the Bash tool. It never logs headers, so it never
-records a credential. Requests other than /v1/messages get an empty JSON reply.
+whether the request offered the Bash tool. It writes the text that the main
+agent's first request sends to <log.jsonl>.first.txt, so a test can check what
+the agent sees at the start. It never logs headers, so it never records a
+credential. Requests other than /v1/messages get an empty JSON reply.
 """
 
 import http.server
@@ -34,6 +36,15 @@ def sse(event, data):
 
 def assistant_turns(messages):
     return sum(1 for m in messages if m.get("role") == "assistant")
+
+
+def sent_text(body):
+    """All text in a request's system prompt and messages."""
+    texts = []
+    for part in [{"content": body.get("system") or []}, *(body.get("messages") or [])]:
+        content = part.get("content")
+        texts += [content] if isinstance(content, str) else [b["text"] for b in content or [] if isinstance(b.get("text"), str)]
+    return "\n".join(texts)
 
 
 def tool_call(entry, step):
@@ -87,6 +98,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with lock:
             with open(log_path, "a") as log:
                 log.write(json.dumps({"path": path, "model": body.get("model"), "bash_offered": "Bash" in tools}) + "\n")
+            if "Bash" in tools and path.endswith("/v1/messages") and not assistant_turns(body.get("messages") or []):
+                with open(f"{log_path}.first.txt", "w", encoding="utf-8") as first:
+                    first.write(sent_text(body))
         if path.endswith("/count_tokens"):
             self.send_json({"input_tokens": 10})
             return

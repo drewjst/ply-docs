@@ -92,7 +92,7 @@ The `[drift]` table in `ply.toml` sets each severity. For the reasoning, see [AD
 
 When you upgrade Ply, a language's hash rules can change. The lock also holds a hash of each anchored symbol's source text, so `ply check` still passes code that didn't change, and adds one `N_OLDER_HASH_RULES` note. It reports each other anchor as `W_UNCLASSIFIED_DRIFT`: under other rules, it can't tell a code change from a formatting edit, or from new rules that read more or less of the source.
 
-Upgrade Ply in its own pull request: if `ply check --strict` passes with the new version, run `ply ack`. If it reports `W_HASH_RULES_CHANGED`, the lock can't show whether something changed, as in a lock that an earlier version of Ply wrote without text hashes. In that case, run `ply check --strict` with the earlier version first. For the reasoning, see [ADR-005](./docs/adrs/005-lock-records-name-their-hash-rules.md).
+Upgrade Ply in its own pull request: if `ply check --strict` passes with the new version, run `ply ack`. The pull request report then gives the number of records that only moved to the new rules, on one line. If it reports `W_HASH_RULES_CHANGED`, the lock can't show whether something changed, as in a lock that an earlier version of Ply wrote without text hashes. In that case, run `ply check --strict` with the earlier version first. For the reasoning, see [ADR-005](./docs/adrs/005-lock-records-name-their-hash-rules.md).
 
 Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't follow calls, so if an anchored function delegates its rule to a helper, a change to the helper isn't drift on that anchor. Anchor the function that holds the rule, or anchor the helper too.
 
@@ -227,7 +227,7 @@ cargo run -p ply-docs -- build --out ply-site
 
 The PR report action runs `ply diff` on each pull request. It writes the full report to the job summary, with each drifted doc section next to the code diff, and it creates or updates one triage comment on the pull request. When the pull request edits, downgrades, or deletes a binding doc, the comment shows each changed passage with the removed words struck through and the added words in bold. By default, drift doesn't fail the job. To fail the job on drift, set the `fail-on` input, or run `ply check --strict` in CI. A pull request can weaken `ply.toml` and pass `ply check`, so set `fail-on` to `binding` or `strict` to fail on that too.
 
-The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. On a repository without anchors, the report says that nothing was touched.
+The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. Each report says how many of the changed files Ply tracks. A file is tracked when the lock records something in it: the text of a binding doc, a symbol that a doc anchors, or a file that a doc anchors by its path. When Ply tracks none of them, as on a repository without anchors, the report says **No tracked files changed** instead of **All clear**.
 
 To add the report, create `.github/workflows/ply-report.yml`:
 
@@ -273,7 +273,7 @@ The action accepts the following inputs:
 | `working-directory` | `.` | Directory to run `ply` in. Ply looks for `ply.toml` from there up to the repository root. |
 | `comment` | `true` | Set to `false` to skip the comment. The full report always goes to the job summary. |
 | `link-files` | `true` | Set to `false` to omit clickable GitHub file and line links in the report. |
-| `quiet-when-clean` | `false` | Set to `true` to skip a new comment when the change touches nothing documented. The action still updates an existing Ply comment to say that all is clear. |
+| `quiet-when-clean` | `false` | Set to `true` to skip a new comment when the change touches nothing documented. The action still updates an existing Ply comment. |
 | `fail-on` | `none` | Threshold of unacknowledged findings that fails the job. `errors` fails on broken links and signature changes. `binding` also fails on drift in, or edits to, binding docs. `strict` fails on any error or warning. `none` never fails. |
 | `install` | `auto` | `auto` downloads the release binary when the action is pinned to a release tag and builds from source otherwise. `release` only downloads. `source` only builds. |
 | `github-token` | `github.token` | Token that writes the comment. It needs the `pull-requests: write` permission. |
