@@ -224,10 +224,12 @@ ply ui                        # serves the read-only graph, spec board, and drif
 
 You wire agents into Ply in **two ways**:
 
-1. **MCP Server (`ply mcp`)** — Advertised tools today (the stdio server isn't built):
-   - `ply_context(paths, token_budget)` → Returns a ranked, de-duplicated, token-budgeted bundle of **binding invariants → active contracts → relevant specs → non-superseded ADRs**.
-   - `ply_check(strict)` → Verifies anchors and drift before the agent opens a PR or declares done.
-   - `ply_graph()` → Inspects the repository's document-to-symbol knowledge graph without grepping files.
+1. **MCP Server (`ply mcp`)**: Inspect the five planned read-only tools with `ply mcp --manifest` (bare `ply mcp` fails closed until Deliverable 7 ships the stdio server):
+   - `ply_context(paths, token_budget, exclude_doc_hashes, root)`: Returns a ranked, de-duplicated, token-budgeted bundle of binding invariants, active contracts, relevant specs, and active ADRs.
+   - `ply_search(query, kinds, authorities, include_inactive, limit, offset, root)`: Searches active repository docs with authority, kind, and graph-joined code-anchor filters.
+   - `ply_status(docs, work_item, include_inactive, limit, offset, root)`: Returns deterministic spec-status snapshots combining declared status, resolved versus planned anchor progress, evidence tier, and drift state.
+   - `ply_check(strict, collapsed, min_severity, limit, offset, root)`: Verifies anchors and drift before the agent opens a PR or declares done.
+   - `ply_diff(base, fail_on, include_evidence, min_severity, limit, offset, root)`: Compares repository drift, weakened `ply.toml` settings, and lock acknowledgments against a git base ref.
 2. **CLI Fallback + `AGENTS.md` rule** — Works with *any* agent (even shell-only ones):
    ```markdown
    ## Engineering Knowledge (Ply)

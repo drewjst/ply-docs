@@ -206,4 +206,15 @@ impl Document {
     pub fn is_inactive(&self) -> bool {
         self.status.is_inactive() || self.superseded_by.is_some()
     }
+
+    /// True when this doc has standing to retire another doc via `supersedes:`.
+    ///
+    /// Inactive docs, scratch/ephemeral docs, and unaccepted drafts or proposals
+    /// cannot silently retire active docs through a one-way `supersedes:` link.
+    pub fn can_supersede(&self) -> bool {
+        !self.is_inactive()
+            && self.kind != DocKind::Scratch
+            && self.authority != Authority::Ephemeral
+            && !matches!(self.status, DocStatus::Draft | DocStatus::Proposed)
+    }
 }

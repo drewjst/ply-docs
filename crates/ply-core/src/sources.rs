@@ -191,12 +191,18 @@ impl DocRules {
     }
 }
 
+/// Maximum byte length of a `[sources]` path glob in `ply.toml`.
+const MAX_GLOB_LEN: usize = 512;
+
 /// Rejects a glob that the matcher would read differently from its author:
 /// absolute paths and `..` can never match a repository-relative path, and the
 /// matcher has no character classes (`[`) or alternation (`{`).
 fn validate_glob(pattern: &str) -> Result<(), String> {
     if pattern.is_empty() {
         return Err("the path glob is empty".to_string());
+    }
+    if pattern.len() > MAX_GLOB_LEN {
+        return Err(format!("the path glob is longer than {MAX_GLOB_LEN} bytes"));
     }
     if pattern.starts_with('/') || pattern.contains('\\') || pattern.contains(':') {
         return Err(
@@ -226,6 +232,9 @@ fn validate_glob(pattern: &str) -> Result<(), String> {
 /// Matches a `/`-separated path against a glob. `*` matches any run of
 /// characters inside one segment, `?` matches one character, and `**` as a
 /// whole segment matches zero or more segments.
+///
+/// Runs in worst-case polynomial time with no recursive backtracking, so
+/// patterns with many `*` or `**` wildcards cannot stall config evaluation.
 pub fn glob_matches(pattern: &str, path: &str) -> bool {
     let pat: Vec<&str> = pattern.split('/').collect();
     let segs: Vec<&str> = path.split('/').collect();
@@ -233,27 +242,63 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
 }
 
 fn match_segments(pat: &[&str], path: &[&str]) -> bool {
-    match pat.split_first() {
-        None => path.is_empty(),
-        Some((&"**", rest)) => (0..=path.len()).any(|skip| match_segments(rest, &path[skip..])),
-        Some((first, rest)) => match path.split_first() {
-            Some((seg, path_rest)) => {
-                let p: Vec<char> = first.chars().collect();
-                let s: Vec<char> = seg.chars().collect();
-                match_segment(&p, &s) && match_segments(rest, path_rest)
+    let (mut pi, mut si) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_si: usize = 0;
+
+    while si < path.len() {
+        if pi < pat.len() && pat[pi] == "**" {
+            while pi < pat.len() && pat[pi] == "**" {
+                star_pi = Some(pi);
+                pi += 1;
             }
-            None => false,
-        },
+            star_si = si;
+        } else if pi < pat.len() && segment_matches(pat[pi], path[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_si += 1;
+            si = star_si;
+        } else {
+            return false;
+        }
     }
+    while pi < pat.len() && pat[pi] == "**" {
+        pi += 1;
+    }
+    pi == pat.len()
 }
 
-fn match_segment(pat: &[char], seg: &[char]) -> bool {
-    match pat.split_first() {
-        None => seg.is_empty(),
-        Some(('*', rest)) => (0..=seg.len()).any(|skip| match_segment(rest, &seg[skip..])),
-        Some(('?', rest)) => !seg.is_empty() && match_segment(rest, &seg[1..]),
-        Some((c, rest)) => seg.first() == Some(c) && match_segment(rest, &seg[1..]),
+fn segment_matches(pat: &str, seg: &str) -> bool {
+    let pat: Vec<char> = pat.chars().collect();
+    let seg: Vec<char> = seg.chars().collect();
+    let (mut pi, mut si) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_si: usize = 0;
+
+    while si < seg.len() {
+        if pi < pat.len() && pat[pi] == '*' {
+            while pi < pat.len() && pat[pi] == '*' {
+                star_pi = Some(pi);
+                pi += 1;
+            }
+            star_si = si;
+        } else if pi < pat.len() && (pat[pi] == '?' || pat[pi] == seg[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_si += 1;
+            si = star_si;
+        } else {
+            return false;
+        }
     }
+    while pi < pat.len() && pat[pi] == '*' {
+        pi += 1;
+    }
+    pi == pat.len()
 }
 
 #[cfg(test)]
@@ -311,6 +356,14 @@ mod tests {
             assert!(validate_glob(bad).is_err(), "{bad:?} should be rejected");
         }
         assert!(validate_glob("openspec/changes/archive/**").is_ok());
+        assert!(validate_glob(&"a".repeat(MAX_GLOB_LEN)).is_ok());
+        assert!(validate_glob(&"a".repeat(MAX_GLOB_LEN + 1)).is_err());
+
+        // Consecutive wildcards collapse cleanly without backtracking blowups.
+        assert!(glob_matches("**/**/a/**/**/b", "x/a/y/z/b"));
+        assert!(!glob_matches("**/**/a/**/**/b", "x/a/y/z/c"));
+        assert!(glob_matches("a***b**c", "axxxbyyyc"));
+        assert!(!glob_matches("a***b**c", "axxxbyyyd"));
     }
 
     #[test]

@@ -6,8 +6,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
@@ -176,8 +177,12 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect advertised MCP server tools for agent integration.
-    Mcp,
+    /// Run the read-only MCP server over stdio, or print the tool manifest with `--manifest`.
+    Mcp {
+        /// Print the advertised MCP tool manifest as JSON and exit.
+        #[arg(long)]
+        manifest: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -192,12 +197,21 @@ fn main() -> ExitCode {
 
 fn discover_repo_root(start: &Path) -> PathBuf {
     let abs = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    // Stop walking up at the first `.git` entry so a git worktree or checkout
+    // without `ply.toml` never binds to an ancestor directory's `ply.toml`.
+    let mut within_repo: Vec<&Path> = Vec::new();
     for dir in abs.ancestors() {
+        within_repo.push(dir);
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    for &dir in &within_repo {
         if dir.join("ply.toml").is_file() {
             return dir.to_path_buf();
         }
     }
-    for dir in abs.ancestors() {
+    for &dir in &within_repo {
         if dir.join(LOCK_PATH).is_file() || dir.join(".git").exists() {
             return dir.to_path_buf();
         }
@@ -276,7 +290,7 @@ fn run() -> Result<ExitCode> {
         Commands::Build { out } => cmd_build(&root, &out),
         Commands::Render { check } => render_cmd::cmd_render(&root, check),
         Commands::Symbols { paths, json } => cmd_symbols(&root, &paths, json),
-        Commands::Mcp => cmd_mcp(),
+        Commands::Mcp { manifest } => cmd_mcp(manifest),
     }
 }
 
@@ -700,46 +714,93 @@ fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
     }
 }
 
+fn git_command(root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
+/// Validates a user- or CI-provided git revision name before passing it to git,
+/// rejecting option-like flags, range syntax, reflog lookups, and search
+/// expressions.
+fn validate_git_ref(raw: &str) -> Result<()> {
+    if raw.is_empty() {
+        bail!("base ref cannot be empty");
+    }
+    if raw.len() > 256 {
+        bail!("base ref is too long (maximum 256 bytes)");
+    }
+    if raw.starts_with('-') || raw.starts_with('^') || raw.starts_with(':') {
+        bail!("invalid base ref `{raw}`: ref cannot start with `-`, `^`, or `:`");
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("invalid base ref `{raw}`: ref cannot contain whitespace or control characters");
+    }
+    if raw.contains("..") || raw.contains("@{") || raw.contains("^{/") {
+        bail!("invalid base ref `{raw}`: ref cannot contain range, reflog, or search syntax");
+    }
+    Ok(())
+}
+
+fn is_commit_sha(raw: &str) -> bool {
+    matches!(raw.len(), 40 | 64) && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_shallow_repository(root: &Path) -> bool {
+    git_command(root)
+        .args(["rev-parse", "--is-shallow-repository"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true")
+}
+
 /// Resolves `base` to the merge-base commit with `HEAD` so commits landed on
 /// `base` after a branch diverged do not appear as removals or drift in this
-/// branch. Falls back to `base` itself when `HEAD` and `base` have no common
-/// ancestor (or `HEAD` does not exist yet).
+/// branch. Fails closed in a shallow clone when `merge-base` cannot find a
+/// common ancestor, and falls back to the validated `base` commit only in a
+/// full repository when `HEAD` and `base` have no common ancestor (or `HEAD`
+/// does not exist yet).
 fn resolve_base_commit(root: &Path, base: &str) -> Result<String> {
-    let verify_ref = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--verify", "--quiet"])
+    validate_git_ref(base)?;
+    let verify_ref = git_command(root)
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
         .arg(format!("{base}^{{commit}}"))
         .output()
         .context("failed to run git")?;
     if !verify_ref.status.success() {
         bail!("`{base}` is not a commit in this repository");
     }
-    let merge_base = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["merge-base", base, "HEAD"])
+    let base_sha = String::from_utf8_lossy(&verify_ref.stdout)
+        .trim()
+        .to_string();
+    if !is_commit_sha(&base_sha) {
+        bail!("`{base}` did not resolve to a valid commit SHA");
+    }
+    let merge_base = git_command(root)
+        .args(["merge-base", "--end-of-options", &base_sha, "HEAD"])
         .output()
         .context("failed to run git")?;
     if merge_base.status.success() {
         let sha = String::from_utf8_lossy(&merge_base.stdout)
             .trim()
             .to_string();
-        if !sha.is_empty() {
+        if is_commit_sha(&sha) {
             return Ok(sha);
         }
     }
-    Ok(String::from_utf8_lossy(&verify_ref.stdout)
-        .trim()
-        .to_string())
+    if is_shallow_repository(root) {
+        bail!(
+            "cannot find merge-base between `{base}` and HEAD in a shallow clone; fetch full history (for example `git fetch --unshallow` or `fetch-depth: 0`)"
+        );
+    }
+    Ok(base_sha)
 }
 
 /// Reads the lock as it was at a git commit. A commit without a lock file is an empty baseline.
 fn lock_at_ref(root: &Path, commit: &str) -> Result<LockState> {
-    let show = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .arg("show")
+    let show = git_command(root)
+        .args(["show", "--end-of-options"])
         // `./` makes git resolve the path against `root`. Without it, git
         // resolves from the top of the repository, which is a different
         // directory when the Ply root is a subdirectory.
@@ -769,10 +830,8 @@ fn decode_utf8_text(bytes: Vec<u8>) -> Option<String> {
 /// Reads a repository-relative file as it existed at `commit`.
 fn git_show_file(root: &Path, commit: &str, rel_path: &str) -> Result<BaseFile> {
     let normalized = rel_path.replace('\\', "/");
-    let show = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .arg("show")
+    let show = git_command(root)
+        .args(["show", "--end-of-options"])
         .arg(format!("{commit}:./{normalized}"))
         .output()
         .context("failed to run git")?;
@@ -795,10 +854,8 @@ fn git_show_file(root: &Path, commit: &str, rel_path: &str) -> Result<BaseFile> 
 /// partial clone didn't fetch, is an error. Taking it for a missing file would
 /// compare the branch with the defaults and hide a weakened setting.
 fn base_config(root: &Path, commit: &str) -> Result<PlyConfig> {
-    let tree = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-tree", commit, "--", "ply.toml"])
+    let tree = git_command(root)
+        .args(["ls-tree", "--end-of-options", commit, "--", "ply.toml"])
         .output()
         .context("failed to run git")?;
     if !tree.status.success() {
@@ -835,9 +892,7 @@ struct ChangedFile {
 /// that it doesn't track.
 fn changed_files(root: &Path, commit: &str) -> Result<Vec<ChangedFile>> {
     let git = |args: &[&str]| -> Result<String> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(root)
+        let out = git_command(root)
             .args(args)
             .output()
             .context("failed to run git")?;
@@ -1577,45 +1632,169 @@ fn cmd_context(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Normalizes `.` and `..` path components lexically without touching the
+/// filesystem, so containment checks never probe host paths outside the repo.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(comp),
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// True when `rel` enters `.git` or traverses through a nested repository
+/// directory below `canon_root` (one that contains its own `.git` entry).
+fn has_nested_git(canon_root: &Path, rel: &Path) -> bool {
+    let mut cur = canon_root.to_path_buf();
+    for comp in rel.components() {
+        if let Component::Normal(name) = comp {
+            if name == OsStr::new(".git") {
+                return true;
+            }
+            cur.push(name);
+            if cur.join(".git").exists() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Converts path arguments to repo-relative paths. `flag` is what precedes
 /// the path on the command line, such as `--for `, and is empty for a
-/// positional argument; errors quote it with the path. A path that does not
-/// exist or escapes the repository root is an error: it would match no symbol,
-/// and the bundle or the list would look complete while missing everything
-/// under the intended file.
+/// positional argument; errors quote it with the path.
+///
+/// Containment is checked lexically before touching the filesystem so an
+/// out-of-repo path never probes host file existence and never discloses the
+/// host path of the repository root. Relative paths resolve against `cwd` first
+/// when `cwd` is inside `root`, then against `root`. In-repo symlinks emit both
+/// their lexical and canonical repo-relative paths (deduplicated) so anchors on
+/// the link path and symbols in the target file both match.
 fn target_paths(root: &Path, flag: &str, args: &[String]) -> Result<Vec<String>> {
+    let cwd = env::current_dir().ok();
+    target_paths_from(root, cwd.as_deref(), flag, args)
+}
+
+fn target_paths_from(
+    root: &Path,
+    cwd: Option<&Path>,
+    flag: &str,
+    args: &[String],
+) -> Result<Vec<String>> {
     let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    args.iter()
-        .map(|arg| {
-            let p = Path::new(arg);
-            let candidate = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                root.join(p)
+    let lexical_root = if root.is_absolute() {
+        normalize_lexical(root)
+    } else if let Some(c) = cwd {
+        normalize_lexical(&c.join(root))
+    } else {
+        canon_root.clone()
+    };
+    let cwd_in_root = cwd
+        .and_then(|c| c.canonicalize().ok())
+        .filter(|c| c.starts_with(&canon_root) && c != &canon_root);
+
+    let outside_err = |arg: &str| {
+        anyhow::anyhow!(
+            "`{flag}{arg}` is outside the repository; pass a path inside the repository"
+        )
+    };
+    let nested_git_err = |arg: &str| {
+        anyhow::anyhow!(
+            "`{flag}{arg}` crosses a nested `.git` repository boundary; pass a path inside this repository"
+        )
+    };
+    let fmt_rel = |rel: &Path| {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        if s.is_empty() {
+            ".".to_string()
+        } else {
+            s
+        }
+    };
+
+    let mut out = Vec::new();
+    for arg in args {
+        let p = Path::new(arg);
+        let lexical_rel = if p.is_absolute() {
+            let norm = normalize_lexical(p);
+            let Some(rel) = norm
+                .strip_prefix(&canon_root)
+                .or_else(|_| norm.strip_prefix(&lexical_root))
+                .ok()
+                .map(Path::to_path_buf)
+            else {
+                return Err(outside_err(arg));
             };
-            if !candidate.exists() {
-                bail!(
-                    "`{flag}{arg}` does not exist under {}; pass an existing file or directory, relative to the repository root",
-                    root.display()
-                );
-            }
-            let canon_target = candidate
-                .canonicalize()
-                .with_context(|| format!("failed to resolve `{flag}{arg}`"))?;
-            let Ok(stripped) = canon_target.strip_prefix(&canon_root) else {
-                bail!(
-                    "`{flag}{arg}` is outside the repository root {}; pass a path inside the repository",
-                    root.display()
-                );
+            rel
+        } else if let Some(ref canon_cwd) = cwd_in_root {
+            let cwd_norm = normalize_lexical(&canon_cwd.join(p));
+            let Ok(cwd_rel) = cwd_norm.strip_prefix(&canon_root) else {
+                return Err(outside_err(arg));
             };
-            let rel = stripped.to_string_lossy().replace('\\', "/");
-            if rel.is_empty() {
-                Ok(".".to_string())
+            let cwd_rel = cwd_rel.to_path_buf();
+            if canon_root.join(&cwd_rel).symlink_metadata().is_ok() {
+                cwd_rel
             } else {
-                Ok(rel)
+                let root_norm = normalize_lexical(&canon_root.join(p));
+                match root_norm.strip_prefix(&canon_root) {
+                    Ok(root_rel) if canon_root.join(root_rel).symlink_metadata().is_ok() => {
+                        root_rel.to_path_buf()
+                    }
+                    _ => cwd_rel,
+                }
             }
-        })
-        .collect()
+        } else {
+            let root_norm = normalize_lexical(&canon_root.join(p));
+            let Ok(rel) = root_norm.strip_prefix(&canon_root) else {
+                return Err(outside_err(arg));
+            };
+            rel.to_path_buf()
+        };
+
+        if has_nested_git(&canon_root, &lexical_rel) {
+            return Err(nested_git_err(arg));
+        }
+
+        let candidate = canon_root.join(&lexical_rel);
+        let Ok(meta) = candidate.symlink_metadata() else {
+            bail!(
+                "`{flag}{arg}` does not exist; pass an existing file or directory inside the repository"
+            );
+        };
+        let canon_target = match candidate.canonicalize() {
+            Ok(t) => t,
+            Err(_) if meta.file_type().is_symlink() => return Err(outside_err(arg)),
+            Err(err) => {
+                return Err(err).with_context(|| format!("failed to resolve `{flag}{arg}`"));
+            }
+        };
+        let Ok(canon_rel) = canon_target.strip_prefix(&canon_root) else {
+            return Err(outside_err(arg));
+        };
+        if has_nested_git(&canon_root, canon_rel) {
+            return Err(nested_git_err(arg));
+        }
+
+        let lex_str = fmt_rel(&lexical_rel);
+        let can_str = fmt_rel(canon_rel);
+        if !out.contains(&lex_str) {
+            out.push(lex_str);
+        }
+        if !out.contains(&can_str) {
+            out.push(can_str);
+        }
+    }
+    Ok(out)
 }
 
 fn cmd_graph(root: &Path, json_out: bool) -> Result<ExitCode> {
@@ -1778,10 +1957,15 @@ fn cmd_build(root: &Path, out: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_mcp() -> Result<ExitCode> {
-    let tools = ply_mcp::advertised_tools();
-    println!("{}", serde_json::to_string_pretty(&tools)?);
-    Ok(ExitCode::SUCCESS)
+fn cmd_mcp(manifest: bool) -> Result<ExitCode> {
+    if manifest {
+        let tools = ply_mcp::advertised_tools();
+        println!("{}", serde_json::to_string_pretty(&tools)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    bail!(
+        "the stdio MCP server is not implemented yet (planned for Deliverable 7); pass `--manifest` to inspect the advertised tool schemas"
+    );
 }
 
 #[cfg(test)]
@@ -2830,9 +3014,137 @@ mod tests {
         assert_eq!(abs_res, vec!["src/graph.rs"]);
 
         let esc = target_paths(&repo, "--for ", &["../outside.rs".to_string()]);
+        let esc_missing = target_paths(&repo, "--for ", &["../does-not-exist.rs".to_string()]);
         fs::remove_dir_all(&base).unwrap();
-        assert!(esc.is_err());
-        assert!(esc.unwrap_err().to_string().contains("outside"));
+        let err_exists = esc.unwrap_err().to_string();
+        let err_missing = esc_missing.unwrap_err().to_string();
+        assert!(err_exists.contains("outside"), "{err_exists}");
+        assert!(err_missing.contains("outside"), "{err_missing}");
+        assert!(
+            !err_exists.contains(&repo.to_string_lossy().to_string()),
+            "error must not leak host repo root path: {err_exists}"
+        );
+    }
+
+    /// A git worktree or nested checkout without `ply.toml` must stop root
+    /// discovery at its `.git` boundary instead of climbing into a parent
+    /// directory's `ply.toml`.
+    #[test]
+    fn discover_repo_root_stops_at_git_boundary() {
+        let base = env::temp_dir().join(format!("ply-cli-worktree-root-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let wt = base.join("worktrees/wt");
+        let sub = wt.join("crates/sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(base.join("ply.toml"), "[project]\nname = \"parent\"\n").unwrap();
+        fs::write(wt.join(".git"), "gitdir: ../../.git/worktrees/wt\n").unwrap();
+
+        let found = discover_repo_root(&sub);
+        let expected = wt.canonicalize().unwrap();
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(found, expected);
+    }
+
+    /// `target_paths` resolves relative paths against `cwd` inside the repo,
+    /// rejects nested `.git` boundaries, and preserves both lexical and
+    /// canonical paths for in-repo symlinks.
+    #[cfg(unix)]
+    #[test]
+    fn target_paths_handles_cwd_nested_git_and_in_repo_symlinks() {
+        let base = env::temp_dir().join(format!("ply-cli-target-hard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        fs::create_dir_all(repo.join("crates/sub/src")).unwrap();
+        fs::create_dir_all(repo.join("scripts")).unwrap();
+        fs::create_dir_all(repo.join("nested/src")).unwrap();
+        fs::write(repo.join("crates/sub/src/lib.rs"), "").unwrap();
+        fs::write(repo.join("scripts/real.sh"), "").unwrap();
+        fs::write(repo.join("nested/.git"), "gitdir: ../other\n").unwrap();
+        fs::write(repo.join("nested/src/lib.rs"), "").unwrap();
+        std::os::unix::fs::symlink("real.sh", repo.join("scripts/link.sh")).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", repo.join("scripts/escape.sh")).unwrap();
+
+        let cwd = repo.join("crates/sub");
+        let from_cwd =
+            target_paths_from(&repo, Some(&cwd), "--for ", &["src/lib.rs".into()]).unwrap();
+        assert_eq!(from_cwd, vec!["crates/sub/src/lib.rs"]);
+
+        let from_root = target_paths_from(
+            &repo,
+            Some(&cwd),
+            "--for ",
+            &["crates/sub/src/lib.rs".into()],
+        )
+        .unwrap();
+        assert_eq!(from_root, vec!["crates/sub/src/lib.rs"]);
+
+        let linked = target_paths_from(&repo, None, "--for ", &["scripts/link.sh".into()]).unwrap();
+        assert_eq!(linked, vec!["scripts/link.sh", "scripts/real.sh"]);
+
+        let escaped_link = target_paths_from(&repo, None, "--for ", &["scripts/escape.sh".into()]);
+        assert!(escaped_link.unwrap_err().to_string().contains("outside"));
+
+        let nested = target_paths_from(&repo, None, "--for ", &["nested/src/lib.rs".into()]);
+        assert!(nested.unwrap_err().to_string().contains(".git"));
+
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Invalid git ref syntax is rejected before invoking git, and a shallow
+    /// clone with no common ancestor fails closed instead of silently comparing
+    /// against `base` tip.
+    #[test]
+    fn resolve_base_commit_rejects_bad_refs_and_fails_closed_on_shallow_clones() {
+        let origin = init_fixture_repo("base-ref-origin");
+        for bad in [
+            "",
+            "-n1",
+            "--all",
+            "^HEAD",
+            ":0:ply.toml",
+            "main..HEAD",
+            "HEAD@{0}",
+            "HEAD^{/init}",
+            "main foo",
+            "main\nfoo",
+        ] {
+            assert!(
+                resolve_base_commit(&origin, bad).is_err(),
+                "{bad:?} must be rejected"
+            );
+        }
+
+        // Create a diverged branch and shallow-clone only the feature tip plus
+        // depth-1 main so there is no merge-base in the shallow repo.
+        git(&origin, &["checkout", "-b", "feature"]);
+        fs::write(
+            origin.join("src/lib.rs"),
+            "pub fn charge(a: u64) -> u64 { a + 2 }\n",
+        )
+        .unwrap();
+        git(&origin, &["commit", "-am", "feature change"]);
+        git(&origin, &["checkout", "main"]);
+        fs::write(origin.join("README.md"), "# Main\n").unwrap();
+        git(&origin, &["add", "README.md"]);
+        git(&origin, &["commit", "-m", "main diverged"]);
+
+        let shallow = env::temp_dir().join(format!("ply-cli-shallow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&shallow);
+        let url = format!("file://{}", origin.display());
+        let cloned = Command::new("git")
+            .args(["clone", "--depth", "1", "--branch", "feature", &url])
+            .arg(&shallow)
+            .output()
+            .unwrap();
+        assert!(cloned.status.success(), "{cloned:?}");
+        git(&shallow, &["fetch", "--depth", "1", "origin", "main"]);
+
+        let err = resolve_base_commit(&shallow, "FETCH_HEAD")
+            .unwrap_err()
+            .to_string();
+        fs::remove_dir_all(&origin).unwrap();
+        fs::remove_dir_all(&shallow).unwrap();
+        assert!(err.contains("shallow"), "{err}");
     }
 
     #[test]
@@ -4119,5 +4431,14 @@ mod tests {
             (rerendered, restored),
             (ExitCode::SUCCESS, ExitCode::SUCCESS)
         );
+    }
+
+    /// Bare `ply mcp` must fail closed until Deliverable 7 ships the stdio
+    /// JSON-RPC server, while `ply mcp --manifest` prints the tool manifest.
+    #[test]
+    fn bare_ply_mcp_fails_closed_and_manifest_flag_succeeds() {
+        let err = cmd_mcp(false).unwrap_err().to_string();
+        assert!(err.contains("--manifest"), "{err}");
+        assert_eq!(cmd_mcp(true).unwrap(), ExitCode::SUCCESS);
     }
 }

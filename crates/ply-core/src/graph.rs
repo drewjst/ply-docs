@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -25,7 +25,7 @@ use walkdir::WalkDir;
 
 use crate::config::PlyConfig;
 use crate::lock::{anchor_key, resolve_anchor, resolved_evidence};
-use crate::model::{AnchorKind, Authority, DocKind, Document, Evidence};
+use crate::model::{AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 use crate::parser::parse_document_with;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,6 +205,98 @@ impl KnowledgeGraph {
         docs
     }
 
+    /// Every doc ID that is inactive: either marked inactive in its own
+    /// frontmatter or path rule, or retired by an authorized `supersedes:`
+    /// chain rooted at a doc with [`Document::can_supersede`] standing.
+    ///
+    /// Non-binding docs cannot retire binding docs, self-supersession is
+    /// ignored, and chains traverse `superseded` intermediates so `v3 -> v2 ->
+    /// v1` does not resurrect `v1` without letting orphaned archived, scratch,
+    /// ephemeral, draft, or proposed docs retire active docs.
+    pub fn effective_inactive_docs(&self) -> HashSet<&str> {
+        let mut inactive: HashSet<&str> = self
+            .docs
+            .values()
+            .filter(|d| d.is_inactive())
+            .map(|d| d.id.as_str())
+            .collect();
+
+        // Reverse index for two-way `superseded_by` links so an active root `v3`
+        // reaches an intermediate `v2` even when only `v2` wrote `superseded_by: v3`.
+        let mut superseded_by_map: HashMap<&str, Vec<&str>> = HashMap::new();
+        for doc in self.docs.values() {
+            if let Some(successor) = doc.superseded_by.as_deref() {
+                if successor != doc.id.as_str() {
+                    superseded_by_map
+                        .entry(successor)
+                        .or_default()
+                        .push(doc.id.as_str());
+                }
+            }
+        }
+
+        let may_relay = |doc: &Document| {
+            doc.kind != DocKind::Scratch
+                && doc.authority != Authority::Ephemeral
+                && !matches!(
+                    doc.status,
+                    DocStatus::Draft
+                        | DocStatus::Proposed
+                        | DocStatus::Deprecated
+                        | DocStatus::Archived
+                )
+        };
+
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut queue: VecDeque<&str> = VecDeque::new();
+        for doc in self.docs.values() {
+            if doc.can_supersede() && visited.insert(doc.id.as_str()) {
+                queue.push_back(doc.id.as_str());
+            }
+        }
+
+        while let Some(curr_id) = queue.pop_front() {
+            let Some(curr) = self.docs.get(curr_id) else {
+                continue;
+            };
+            for target_id in &curr.supersedes {
+                let Some(target) = self.docs.get(target_id) else {
+                    continue;
+                };
+                if target.id == curr.id {
+                    continue;
+                }
+                if target.is_binding() && !curr.is_binding() {
+                    continue;
+                }
+                inactive.insert(target.id.as_str());
+                if may_relay(target) && visited.insert(target.id.as_str()) {
+                    queue.push_back(target.id.as_str());
+                }
+            }
+            if let Some(predecessors) = superseded_by_map.get(curr_id) {
+                for &pred_id in predecessors {
+                    let Some(pred) = self.docs.get(pred_id) else {
+                        continue;
+                    };
+                    if pred.is_binding() && !curr.is_binding() {
+                        continue;
+                    }
+                    if may_relay(pred) && visited.insert(pred.id.as_str()) {
+                        queue.push_back(pred.id.as_str());
+                    }
+                }
+            }
+        }
+
+        inactive
+    }
+
+    /// True when `id` is effectively inactive under [`Self::effective_inactive_docs`].
+    pub fn is_doc_inactive(&self, id: &str) -> bool {
+        self.effective_inactive_docs().contains(id)
+    }
+
     fn intern(&mut self, key: String, node: GraphNode) -> NodeIndex {
         if let Some(&idx) = self.node_map.get(&key) {
             return idx;
@@ -307,17 +399,7 @@ impl KnowledgeGraph {
             always: bool,
         }
 
-        let mut superseded_by_other: HashSet<&str> = HashSet::new();
-        for other in self.docs.values() {
-            for target_id in &other.supersedes {
-                if let Some(target_doc) = self.docs.get(target_id) {
-                    if target_doc.is_binding() && !other.is_binding() {
-                        continue;
-                    }
-                }
-                superseded_by_other.insert(target_id.as_str());
-            }
-        }
+        let inactive_docs = self.effective_inactive_docs();
 
         let mut pruned_inactive_docs = 0usize;
         let mut excluded_docs = 0usize;
@@ -325,7 +407,7 @@ impl KnowledgeGraph {
         let mut candidates: Vec<Candidate> = Vec::new();
 
         for doc in self.sorted_docs() {
-            if doc.is_inactive() || superseded_by_other.contains(doc.id.as_str()) {
+            if inactive_docs.contains(doc.id.as_str()) {
                 pruned_inactive_docs += 1;
                 continue;
             }
@@ -940,6 +1022,115 @@ mod tests {
         // so non-binding `adr/new` cannot silently suppress it.
         assert_eq!(ids(&ctx), vec!["inv/live", "adr/new"]);
         assert_eq!(ctx.pruned_inactive_docs, 1);
+    }
+
+    /// Drafts, proposals, scratch notes, ephemeral views, archived/deprecated
+    /// docs, and self-supersession must not retire an active doc.
+    #[test]
+    fn unauthorized_or_inactive_docs_cannot_supersede_active_docs() {
+        let live = doc("spec/live", "spec", "", "[[sym:Billing::charge]]");
+        for (name, kind, extra) in [
+            ("draft", "spec", "status: draft\nsupersedes: [spec/live]\n"),
+            (
+                "proposed",
+                "spec",
+                "status: proposed\nsupersedes: [spec/live]\n",
+            ),
+            ("scratch", "scratch", "supersedes: [spec/live]\n"),
+            ("view", "view", "supersedes: [spec/live]\n"),
+            (
+                "archived",
+                "adr",
+                "status: archived\nsupersedes: [spec/live]\n",
+            ),
+            (
+                "deprecated",
+                "adr",
+                "status: deprecated\nsupersedes: [spec/live]\n",
+            ),
+            (
+                "orphaned-superseded",
+                "adr",
+                "status: superseded\nsupersedes: [spec/live]\n",
+            ),
+        ] {
+            let other = doc("other/x", kind, extra, "[[sym:Billing::charge]]");
+            let kg = graph(&[("docs/specs/live.md", &live), ("docs/other.md", &other)]);
+            assert!(
+                !kg.is_doc_inactive("spec/live"),
+                "{name} must not retire spec/live"
+            );
+        }
+
+        // Self-supersession does not retire the doc itself.
+        let self_sup = doc(
+            "spec/self",
+            "spec",
+            "supersedes: [spec/self]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let kg = graph(&[("docs/specs/self.md", &self_sup)]);
+        assert!(!kg.is_doc_inactive("spec/self"));
+    }
+
+    /// A valid supersession chain `v3 -> v2 (superseded) -> v1` keeps `v1`
+    /// retired, while a non-binding intermediate cannot escalate privilege to
+    /// retire a binding doc.
+    #[test]
+    fn supersession_chains_preserve_history_without_privilege_escalation() {
+        let v1 = doc("adr/v1", "adr", "", "[[sym:Billing::charge]]");
+        let v2 = doc(
+            "adr/v2",
+            "adr",
+            "status: superseded\nsuperseded_by: adr/v3\nsupersedes: [adr/v1]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let v3 = doc(
+            "adr/v3",
+            "adr",
+            "supersedes: [adr/v2]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let kg = graph(&[
+            ("docs/adrs/v1.md", &v1),
+            ("docs/adrs/v2.md", &v2),
+            ("docs/adrs/v3.md", &v3),
+        ]);
+        assert!(kg.is_doc_inactive("adr/v1"));
+        assert!(kg.is_doc_inactive("adr/v2"));
+        assert!(!kg.is_doc_inactive("adr/v3"));
+
+        // Even when `v3` only appears in `v2`'s `superseded_by`, `v1` stays retired.
+        let v3_two_way = doc("adr/v3", "adr", "", "[[sym:Billing::charge]]");
+        let kg = graph(&[
+            ("docs/adrs/v1.md", &v1),
+            ("docs/adrs/v2.md", &v2),
+            ("docs/adrs/v3.md", &v3_two_way),
+        ]);
+        assert!(kg.is_doc_inactive("adr/v1"));
+
+        // A binding doc superseding a non-binding doc that points at another
+        // binding doc must not transitively retire the target binding doc.
+        let inv_target = doc("inv/live", "invariant", "", "[[sym:Billing::charge]]");
+        let mid_spec = doc(
+            "spec/mid",
+            "spec",
+            "supersedes: [inv/live]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let inv_top = doc(
+            "inv/top",
+            "invariant",
+            "supersedes: [spec/mid]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let kg = graph(&[
+            ("docs/invariants/live.md", &inv_target),
+            ("docs/specs/mid.md", &mid_spec),
+            ("docs/invariants/top.md", &inv_top),
+        ]);
+        assert!(kg.is_doc_inactive("spec/mid"));
+        assert!(!kg.is_doc_inactive("inv/live"));
     }
 
     #[test]

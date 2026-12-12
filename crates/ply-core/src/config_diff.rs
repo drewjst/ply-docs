@@ -6,19 +6,24 @@
 //! the base and reports each one that checks less. `ply ack` writes only the
 //! lock, so it never clears one of these: a person decides.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::Path;
 
 use ply_ast::{count_source_files, path_matches};
 
 use crate::config::{DriftConfig, PlyConfig};
 use crate::graph::doc_files;
+use crate::model::DocStatus;
+use crate::parser::parse_document_str_with;
 use crate::verify::{configured, Diagnostic, Severity};
 
 /// A `[drift]` setting reports less than it does at the base.
 pub const SETTING_WEAKENED: &str = "W_DRIFT_SETTING_WEAKENED";
 /// A doc or code root at the base is no longer read.
 pub const ROOT_REMOVED: &str = "W_ROOT_REMOVED";
+/// A `[sources]` path rule makes docs unlocked or inactive compared to the base.
+pub const SOURCE_RULE_WEAKENED: &str = "W_SOURCE_RULE_WEAKENED";
 /// The `ply.toml` at the base can't be read or doesn't parse, so nothing was
 /// compared.
 pub const CONFIG_NOT_COMPARED: &str = "W_CONFIG_NOT_COMPARED";
@@ -31,7 +36,10 @@ const HELP: &str =
 /// checks and not about one doc, so no `ply ack` clears them, and the
 /// `binding` gate fails on each.
 pub fn is_config_code(code: &str) -> bool {
-    matches!(code, SETTING_WEAKENED | ROOT_REMOVED | CONFIG_NOT_COMPARED)
+    matches!(
+        code,
+        SETTING_WEAKENED | ROOT_REMOVED | SOURCE_RULE_WEAKENED | CONFIG_NOT_COMPARED
+    )
 }
 
 fn warning(code: &'static str, message: String, help: &str) -> Diagnostic {
@@ -121,6 +129,120 @@ pub fn weakened_settings(repo_root: &Path, base: &PlyConfig, head: &PlyConfig) -
             format!("code root `{root}` is no longer read, so `ply check` doesn't index all of the code in it"),
             HELP,
         ));
+    }
+
+    let base_rules = base.sources.doc_rules();
+    let head_rules = head.sources.doc_rules();
+    if base_rules != head_rules {
+        out.extend(weakened_source_rules(
+            repo_root,
+            &after,
+            &base_rules,
+            &head_rules,
+        ));
+    }
+
+    out
+}
+
+/// Reports `[sources]` rule changes that make active docs inactive or make
+/// locked active docs unlocked under `head`'s doc roots. Fails closed when doc
+/// folders or files cannot be read so an unreadable change cannot pass quietly.
+fn weakened_source_rules(
+    repo_root: &Path,
+    head_doc_roots: &[String],
+    base_rules: &crate::sources::DocRules,
+    head_rules: &crate::sources::DocRules,
+) -> Vec<Diagnostic> {
+    let Ok(files) = doc_files(repo_root, head_doc_roots) else {
+        return vec![warning(
+            SOURCE_RULE_WEAKENED,
+            "`[sources]` rules changed, and Ply couldn't read the doc folders to check whether any doc became unlocked or inactive".to_string(),
+            HELP,
+        )];
+    };
+
+    let unique: BTreeSet<_> = files.into_iter().collect();
+    // Map rule glob -> (newly inactivated docs, newly unlocked docs).
+    let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+
+    for abs_path in unique {
+        let rel_path = abs_path.strip_prefix(repo_root).unwrap_or(&abs_path);
+        let before_rule = base_rules.matching(rel_path);
+        let after_rule = head_rules.matching(rel_path);
+        if before_rule == after_rule {
+            continue;
+        }
+        let parsed = fs::read_to_string(&abs_path).ok().and_then(|raw| {
+            let b = parse_document_str_with(rel_path, &raw, base_rules).ok()?;
+            let h = parse_document_str_with(rel_path, &raw, head_rules).ok()?;
+            Some((b, h))
+        });
+
+        match parsed {
+            Some((base_doc, head_doc)) => {
+                let rule_name = head_doc.rule.as_deref().unwrap_or("[sources]").to_string();
+                if !base_doc.is_inactive() && head_doc.is_inactive() {
+                    counts.entry(rule_name).or_default().0 += 1;
+                } else if !base_doc.is_inactive() && base_doc.locked && !head_doc.locked {
+                    counts.entry(rule_name).or_default().1 += 1;
+                }
+            }
+            None => {
+                // Fail closed when the file itself can't be read or parsed:
+                // inspect the rule flags directly so a broken file under a
+                // weakening rule doesn't hide the rule change.
+                let rule_name = after_rule
+                    .map_or("[sources]", |r| r.path.as_str())
+                    .to_string();
+                let base_inactive = before_rule
+                    .and_then(|r| r.status)
+                    .is_some_and(DocStatus::is_inactive);
+                let head_inactive = after_rule
+                    .and_then(|r| r.status)
+                    .is_some_and(DocStatus::is_inactive);
+                let base_locked = before_rule.and_then(|r| r.lock).unwrap_or(true);
+                let head_locked = after_rule.and_then(|r| r.lock).unwrap_or(true);
+                if !base_inactive && head_inactive {
+                    counts.entry(rule_name).or_default().0 += 1;
+                } else if !base_inactive && base_locked && !head_locked {
+                    counts.entry(rule_name).or_default().1 += 1;
+                }
+            }
+        }
+    }
+
+    let plural = |n: usize| {
+        if n == 1 {
+            "1 doc".to_string()
+        } else {
+            format!("{n} docs")
+        }
+    };
+    let mut out = Vec::new();
+    for (rule, (inactivated, unlocked)) in counts {
+        if inactivated > 0 {
+            out.push(warning(
+                SOURCE_RULE_WEAKENED,
+                format!(
+                    "path rule `{rule}` marks {} inactive, so `ply check` skips {} anchors",
+                    plural(inactivated),
+                    if inactivated == 1 { "its" } else { "their" }
+                ),
+                HELP,
+            ));
+        }
+        if unlocked > 0 {
+            out.push(warning(
+                SOURCE_RULE_WEAKENED,
+                format!(
+                    "path rule `{rule}` sets `lock = false` on {}, so `ply check` no longer tracks drift on {}",
+                    plural(unlocked),
+                    if unlocked == 1 { "it" } else { "them" }
+                ),
+                HELP,
+            ));
+        }
     }
     out
 }
@@ -373,5 +495,65 @@ mod tests {
         fs::remove_dir_all(&outside).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("doc root `linked`"), "{found:?}");
+    }
+
+    /// Adding a `[[sources.rules]]` entry that unlocks or retires advisory docs
+    /// weakens what `ply check` checks, so `ply diff` must report it as a
+    /// non-ackable config warning. Rules that leave docs active and locked, or
+    /// that match only binding docs (which refuse path-rule retirement and
+    /// unlocking), must not produce noise.
+    #[test]
+    fn weakening_source_rules_are_reported_and_strengthening_ones_are_not() {
+        let root = repo("source-rules", &[]);
+        fs::create_dir_all(root.join("docs/specs")).unwrap();
+        fs::create_dir_all(root.join("docs/invariants")).unwrap();
+        fs::write(root.join("docs/specs/pay.md"), "# Pay\n\n[[sym:charge]]\n").unwrap();
+        fs::write(
+            root.join("docs/specs/explicit.md"),
+            "---\nstatus: active\n---\n# Explicit\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/invariants/rule.md"),
+            "---\nid: inv/rule\nkind: invariant\n---\n# Rule\n",
+        )
+        .unwrap();
+
+        let unlock_all = "[[sources.rules]]\npath = \"docs/**\"\nlock = false\n";
+        let found = weakened_settings(&root, &cfg(""), &cfg(unlock_all));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, SOURCE_RULE_WEAKENED);
+        assert!(
+            found[0].message.contains("`docs/**`"),
+            "{}",
+            found[0].message
+        );
+        assert!(found[0].message.contains("2 docs"), "{}", found[0].message);
+
+        // Removing the unlock rule strengthens checking, so no warning.
+        assert!(weakened_settings(&root, &cfg(unlock_all), &cfg("")).is_empty());
+
+        let archive_specs = "[[sources.rules]]\npath = \"docs/specs/**\"\nstatus = \"archived\"\n";
+        let found = weakened_settings(&root, &cfg(""), &cfg(archive_specs));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, SOURCE_RULE_WEAKENED);
+        // `explicit.md` sets `status: active` in frontmatter, so only `pay.md` becomes inactive.
+        assert!(found[0].message.contains("1 doc"), "{}", found[0].message);
+
+        // A rule targeting only binding docs cannot unlock or retire them, so
+        // nothing became weaker.
+        let hit_binding =
+            "[[sources.rules]]\npath = \"docs/invariants/**\"\nstatus = \"archived\"\nlock = false\n";
+        assert!(weakened_settings(&root, &cfg(""), &cfg(hit_binding)).is_empty());
+
+        // A rule that matches no docs leaves nothing unchecked.
+        let no_match = "[[sources.rules]]\npath = \"notes/**\"\nlock = false\n";
+        assert!(weakened_settings(&root, &cfg(""), &cfg(no_match)).is_empty());
+
+        // Changing kind without unlocking or retiring does not weaken checking.
+        let kind_only = "[[sources.rules]]\npath = \"docs/specs/**\"\nkind = \"runbook\"\n";
+        assert!(weakened_settings(&root, &cfg(""), &cfg(kind_only)).is_empty());
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

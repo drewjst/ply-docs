@@ -8,7 +8,9 @@ use std::fmt::Write as _;
 use ply_ast::{Resolution, SymbolIndex};
 use serde::Serialize;
 
-use crate::config_diff::{is_config_code, CONFIG_NOT_COMPARED, ROOT_REMOVED, SETTING_WEAKENED};
+use crate::config_diff::{
+    is_config_code, CONFIG_NOT_COMPARED, ROOT_REMOVED, SETTING_WEAKENED, SOURCE_RULE_WEAKENED,
+};
 use crate::graph::KnowledgeGraph;
 use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
@@ -928,6 +930,7 @@ fn unack_issue_label(code: &str) -> &'static str {
         "W_INTENT_CHANGED" => "Rule edited",
         "W_BINDING_DOC_REMOVED" => "Rule removed",
         "W_UNAPPROVED_SUPERSESSION" => "Unapproved supersession",
+        "W_INVALID_SUPERSESSION" => "Invalid supersession",
         "W_BODY_DRIFT" => "Unchecked code",
         "W_FILE_DRIFT" => "File changed",
         "W_ANCHOR_RETARGETED" => "Symbol moved",
@@ -939,6 +942,7 @@ fn unack_issue_label(code: &str) -> &'static str {
         STALE_REGION => "Generated text differs",
         SETTING_WEAKENED => "Check weakened",
         ROOT_REMOVED => "Folder not read",
+        SOURCE_RULE_WEAKENED => "Path rule weakened",
         CONFIG_NOT_COMPARED => "Can't compare settings",
         _ => "Needs review",
     }
@@ -968,6 +972,7 @@ fn unack_what_happened(
             | "E_BROKEN_DOC_LINK"
             | "W_STALE_LOCK_ENTRY"
             | "W_UNAPPROVED_SUPERSESSION"
+            | "W_INVALID_SUPERSESSION"
     );
     let anchor_fmt = item
         .anchor
@@ -1047,6 +1052,10 @@ fn unack_next_step(item: &UnacknowledgedItem) -> String {
         }
         "W_UNAPPROVED_SUPERSESSION" => {
             "Remove `supersedes`, or get human approval to mark the binding rule `superseded_by` (cannot be cleared with `ply ack`)"
+                .to_string()
+        }
+        "W_INVALID_SUPERSESSION" => {
+            "Remove `supersedes` from the inactive, ephemeral, or self-referencing doc (cannot be cleared with `ply ack`)"
                 .to_string()
         }
         "W_UNLOCKED_DOC" | "W_UNLOCKED_ANCHOR" => format!("Run {ack_cmd} to start tracking drift"),
@@ -1725,7 +1734,10 @@ fn render_unacknowledged_section(
         } else if is_config_code(item.code) || item.code == STALE_REGION {
             // An ack writes only the lock, so it clears neither a setting nor
             // a generated region.
-        } else if item.code != "W_UNAPPROVED_SUPERSESSION" {
+        } else if !matches!(
+            item.code,
+            "W_UNAPPROVED_SUPERSESSION" | "W_INVALID_SUPERSESSION"
+        ) {
             has_ackable = true;
             if let Some(doc_id) = item.doc.as_deref() {
                 ack_doc_ids.insert(doc_id);

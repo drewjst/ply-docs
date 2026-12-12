@@ -86,7 +86,7 @@ window.Ply = (function () {
     for (const s of f.slices) {
       const r = reachOf(s.doc_id);
       r.gets.push(f.path);
-      if (s.reason === 'repo-wide invariant') r.repoWide = true;
+      if (s.reason.startsWith('repo-wide ')) r.repoWide = true;
     }
     for (const o of f.omitted) reachOf(o.doc_id).tooLarge.push(f.path);
   }

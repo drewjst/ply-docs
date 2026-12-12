@@ -160,8 +160,10 @@ function main() {
     '',
     '## Docs',
     '',
-    ...snap.docs.map((d) => `- [${d.title}](https://raw.githubusercontent.com/drewjst/ply-docs/${snap.commit}/${d.path}): ` +
-      `${d.kind}, ${d.authority}, ${d.status}`),
+    ...snap.docs
+      .filter((d) => !d.inactive && d.kind !== 'scratch')
+      .map((d) => `- [${d.title}](https://raw.githubusercontent.com/drewjst/ply-docs/${snap.commit}/${d.path}): ` +
+        `${d.kind}, ${d.authority}, ${d.status}`),
     '',
     '## Context bundles',
     '',
