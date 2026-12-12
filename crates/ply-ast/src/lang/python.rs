@@ -44,6 +44,7 @@
 //! never reach a hash.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::Path;
 
 use tree_sitter::Node;
@@ -87,6 +88,10 @@ impl Language for Python {
         tree_sitter_python::LANGUAGE.into()
     }
 
+    fn refuse(&self, src: &str) -> Option<&'static str> {
+        (indent_widths(src).len() >= TOO_MANY_WIDTHS).then_some(TOO_MANY_INDENTS)
+    }
+
     fn normalization(&self) -> &'static Normalization {
         &NORMALIZATION
     }
@@ -115,6 +120,49 @@ impl Language for Python {
         statements(root, cx, scope, &context, &mut pending);
         flush(cx, pending);
     }
+}
+
+const TOO_MANY_INDENTS: &str = "lines are indented to 384 or more different widths, \
+     which is too deep for the Python parser; Ply skipped this file";
+
+/// The fewest levels of indentation that could stop the process.
+///
+/// Between tokens, the scanner of tree-sitter-python 0.25.0 saves its state in
+/// a 1,024-byte buffer: 2 bytes, one byte for each open string up to 255, and
+/// 2 bytes for each level of indentation. It writes a level whenever any space
+/// is left, so when only 1 byte is, it writes past the end. That fails an
+/// assertion, in C, which Rust can't catch. With one open string, it takes 511
+/// levels, and with 255, it takes 384. Python itself refuses more than 100.
+const TOO_MANY_WIDTHS: usize = 384;
+
+/// The different widths, other than 0, that the lines of `src` are indented
+/// to, as the scanner counts them.
+///
+/// Each level of indentation that the scanner holds is wider than the one
+/// before it, so it never holds more levels than this, even in a file with
+/// syntax errors.
+fn indent_widths(src: &str) -> HashSet<u16> {
+    let mut widths = HashSet::new();
+    let mut width = 0u16;
+    for line in src.split('\n').skip(1) {
+        let text = line.trim_start_matches([' ', '\t', '\r', '\x0c']);
+        for byte in line[..line.len() - text.len()].bytes() {
+            width = match byte {
+                b' ' => width.wrapping_add(1),
+                b'\t' => width.wrapping_add(8),
+                _ => 0,
+            };
+        }
+        // After a `\` at the end of a line, the scanner counts on.
+        if matches!(text, "\\" | "\\\r") {
+            continue;
+        }
+        if width > 0 {
+            widths.insert(width);
+        }
+        width = 0;
+    }
+    widths
 }
 
 /// Where a statement is.
@@ -943,6 +991,61 @@ mod tests {
         let idx = index(src);
         let sym = unique(&idx, target);
         (sym.sig_hash.clone(), sym.body_hash.clone())
+    }
+
+    /// `levels` nested `if` blocks, each with the whitespace that `indent`
+    /// gives for its width, around `body`, and then a function.
+    fn nested(levels: usize, indent: impl Fn(usize) -> String, body: &str) -> String {
+        let blocks: String = (0..levels).map(|i| indent(i) + "if x:\n").collect();
+        format!("{blocks}{}{body}\ndef foo():\n    pass\n", indent(levels))
+    }
+
+    fn refused(src: &str) -> bool {
+        match SymbolIndex::from_sources(&[("a.py", src)]) {
+            Ok(_) => false,
+            Err(err) => {
+                assert_eq!(err.to_string(), super::TOO_MANY_INDENTS);
+                true
+            }
+        }
+    }
+
+    /// The scanner's buffer holds 383 levels whatever else it holds. With one
+    /// more, and 255 open strings, a C assertion stopped the process, so
+    /// without the check this test doesn't fail: the test binary aborts.
+    #[test]
+    fn python_indentation_that_the_scanner_cannot_save_is_refused() {
+        let spaces = |width: usize| " ".repeat(width);
+        let strings = format!("y = {}1{}", "f'{".repeat(255), "}'".repeat(255));
+        // Python's own limit is 100.
+        for levels in [100, 383] {
+            let idx = index(&nested(levels, spaces, "y = 'a'"));
+            assert!(idx.files_with_syntax_errors().is_empty(), "{levels}");
+            unique(&idx, "foo");
+            assert!(!refused(&nested(levels, spaces, &strings)), "{levels}");
+        }
+        assert!(refused(&nested(384, spaces, &strings)));
+        assert!(refused(&nested(511, spaces, "y = 'a'")));
+    }
+
+    /// The check counts a line's width as the scanner does. If it counted
+    /// fewer different widths, a file could get past it and stop the process.
+    #[test]
+    fn python_indentation_is_counted_as_the_scanner_counts_it() {
+        let mixed = |width: usize| " ".repeat(width % 8) + &"\t".repeat(width / 8);
+        let restarted = |width: usize| " ".repeat(600 - width) + "\x0c" + &" ".repeat(width);
+        let continued = |width: usize| {
+            let (first, rest) = (width % 24, width - width % 24);
+            " ".repeat(first) + "\\\n" + &" ".repeat(rest)
+        };
+        let continued_crlf = |width: usize| continued(width).replace('\n', "\r\n");
+        assert!(refused(&nested(520, mixed, "y = 'a'")), "tabs");
+        assert!(refused(&nested(520, restarted, "y = 'a'")), "form feeds");
+        assert!(refused(&nested(520, continued, "y = 'a'")), "backslashes");
+        assert!(refused(&nested(520, continued_crlf, "y = 'a'")), "CRLF");
+        // The same width on many lines is one level.
+        let long = "if x:\n    y = 'a'\n\tz = 1\n".repeat(1_000);
+        assert_eq!(super::indent_widths(&long).len(), 2);
     }
 
     const BASE: &str = r#"

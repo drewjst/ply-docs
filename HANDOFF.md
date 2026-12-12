@@ -7,7 +7,8 @@ Decisions (2026-12-11, Ruby scanner abort, branch `claude/epic-nightingale-444e5
 - A second parse clears a `<<` inside a string or a comment — the text check alone skips 88 of 20,088 healthy files, because `"<<"` looks like a half-typed heredoc.
 - Names that are each short enough can still overrun the buffer together, with another assertion, so the check also limits their total.
 - Ruby hashes don't change: 381,438 symbols are the same on `main` and on this branch, so the rules stay `ruby-1`.
-- Checked the other scanners: Go and proto have none, TypeScript's and TSX's keep no state, and Rust's and SQL's can't overrun. Python's can: about 510 levels of indentation with a string inside stop the process. Not fixed. An `impl` of `Language::refuse` in the Python adapter would cover it.
+- The Python adapter refuses a file whose lines are indented to 384 or more different widths, at the owner's request after the first review: the scanner of tree-sitter-python 0.25.0 writes one byte past the same kind of buffer, and upstream has no fix — rejected: following the nesting as the scanner does, because it depends on brackets and on error recovery, and counting widths bounds it in every file.
+- Checked the other scanners: Go and proto have none, TypeScript's and TSX's keep no state, and Rust's and SQL's can't overrun.
 Decisions (2026-12-11, eval tasks and decision rule, branch `claude/youthful-newton-c33c73`, PR #47):
 - The stdio MCP server isn't built now, and the eval gets a decision rule first — the roadmap's kill-switch said "beats the plain reminder" with no number — rejected: building the server ahead of its gate.
 - Stages 2 and 3 of `pilot-1` aren't run — every agent had read the rule in all 16 trap runs of stage 1, so those tasks test obedience and not what Ply adds, and at `04c131a` the repository has only 8 docs — rejected: more repetitions of the same tasks.
