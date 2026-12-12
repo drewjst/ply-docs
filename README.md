@@ -150,6 +150,8 @@ When `code` in `ply.toml` names a folder that doesn't exist, `ply check` reports
 
 A `[sources]` table sets `kind`, `status`, and locking for docs by path, which suits tools that keep docs in folders without frontmatter. Ply tests a doc's path against your rules in order, then against the rules of each preset, and the first match wins. Frontmatter in a file overrides a rule field by field. A rule can't set `authority`, or the kind `invariant` or `contract`.
 
+Rules are also how you tell Ply to ignore an area: `lock = false` stops drift checks for the docs in a folder, and `status = "archived"` also leaves them out of agent context. Neither applies to a binding doc. To retire a binding doc, set `status` in its own frontmatter.
+
 ```toml
 [sources]
 presets = ["openspec"]      # the default; set presets = [] to turn it off
@@ -168,7 +170,9 @@ The `openspec` preset reads an [OpenSpec](https://github.com/Fission-AI/OpenSpec
 | `openspec/changes/**` | Proposed and unlocked: in agent context, with anchors resolved but not locked. |
 | `openspec/specs/**/spec.md` | An active, advisory spec. |
 
-When `openspec/specs` or `openspec/changes` exists, Ply adds `openspec` to the doc roots, even if `ply.toml` lists its own roots. OpenSpec files carry no anchors, so the preset gives you lifecycle and context pruning, not drift checks. Drift checks start when you add anchors to a living spec. For details, see the [doc sources spec](./docs/specs/v0.4.x-doc-sources.md).
+If `openspec/specs` or `openspec/changes` exists, Ply reads `openspec` along with the default doc roots. If `ply.toml` lists `docs`, Ply reads only what you list: `ply init` adds `openspec` to the list, and `ply check` prints an `N_PRESET_ROOT_NOT_LISTED` note if the list leaves it out. OpenSpec files carry no anchors, so the preset gives you lifecycle and context pruning, not drift checks. Drift checks start when you add anchors to a living spec.
+
+Other spec-driven tools have no preset yet. To use one with Ply, add its folder to `docs`, and describe its layout with rules. For details, see the [doc sources spec](./docs/specs/v0.4.x-doc-sources.md).
 
 ---
 

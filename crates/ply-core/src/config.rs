@@ -3,8 +3,10 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use ply_ast::path_matches;
 use serde::{Deserialize, Serialize};
 
+use crate::config_diff::plain_root;
 use crate::sources::SourcesConfig;
 
 // Every section rejects keys it doesn't know. A misspelled key such as
@@ -32,6 +34,10 @@ pub struct PlyConfig {
 pub struct ProjectConfig {
     pub name: String,
     pub docs: Vec<String>,
+    /// Whether `ply.toml` lists `docs` itself. A listed `docs` is exact, so a
+    /// preset adds its root only to the default roots.
+    #[serde(skip_serializing)]
+    pub docs_is_explicit: bool,
     pub code: Vec<String>,
     /// Whether `ply.toml` lists `code` itself. When it doesn't, `code` holds
     /// the default roots, which are a guess about the layout, so `ply check`
@@ -45,22 +51,23 @@ impl Default for ProjectConfig {
         Self {
             name: default_project_name(),
             docs: default_doc_roots(),
+            docs_is_explicit: false,
             code: default_code_roots(),
             code_is_explicit: false,
         }
     }
 }
 
-/// `[project]` as `ply.toml` spells it. `code` stays optional here so that
-/// [`ProjectConfig::code_is_explicit`] can tell a listed `code` from the
+/// `[project]` as `ply.toml` spells it. `docs` and `code` stay optional here
+/// so that [`ProjectConfig::docs_is_explicit`] and
+/// [`ProjectConfig::code_is_explicit`] can tell a listed value from the
 /// default one.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawProjectConfig {
     #[serde(default = "default_project_name")]
     name: String,
-    #[serde(default = "default_doc_roots")]
-    docs: Vec<String>,
+    docs: Option<Vec<String>>,
     code: Option<Vec<String>>,
 }
 
@@ -68,7 +75,8 @@ impl From<RawProjectConfig> for ProjectConfig {
     fn from(raw: RawProjectConfig) -> Self {
         Self {
             name: raw.name,
-            docs: raw.docs,
+            docs_is_explicit: raw.docs.is_some(),
+            docs: raw.docs.unwrap_or_else(default_doc_roots),
             code_is_explicit: raw.code.is_some(),
             code: raw.code.unwrap_or_else(default_code_roots),
         }
@@ -216,26 +224,37 @@ impl PlyConfig {
 }
 
 impl PlyConfig {
-    /// The doc roots to walk: the configured roots, plus each enabled preset's
-    /// root when one of its marker folders exists and no listed root already
-    /// covers it. A repository with no preset folder gets exactly the
-    /// configured roots.
+    /// The doc roots to walk. A `docs` that `ply.toml` lists is exact. The
+    /// default roots also get the root of each enabled preset whose folders
+    /// exist, so a repository with no preset folder gets exactly the defaults.
     pub fn doc_roots(&self, repo_root: &Path) -> Vec<String> {
         let mut roots = self.project.docs.clone();
+        if !self.project.docs_is_explicit {
+            roots.extend(self.unlisted_preset_roots(repo_root));
+        }
+        roots
+    }
+
+    /// The root of each enabled preset whose folders exist, when no entry of
+    /// `docs` covers it or names a folder inside it. An entry inside it, such
+    /// as `openspec/specs`, means that the author chose which part to read.
+    pub fn unlisted_preset_roots(&self, repo_root: &Path) -> Vec<String> {
+        let mut unlisted: Vec<String> = Vec::new();
         for preset in &self.sources.presets {
             let root = preset.root();
             let present = preset
                 .markers()
                 .iter()
                 .any(|marker| repo_root.join(marker).is_dir());
-            let covered = roots
-                .iter()
-                .any(|r| ply_ast::path_matches(Path::new(root), r));
-            if present && !covered {
-                roots.push(root.to_string());
+            let listed = self.project.docs.iter().any(|r| {
+                let listed = plain_root(r);
+                path_matches(Path::new(root), &listed) || path_matches(Path::new(&listed), root)
+            });
+            if present && !listed && !unlisted.iter().any(|r| r == root) {
+                unlisted.push(root.to_string());
             }
         }
-        roots
+        unlisted
     }
 }
 
@@ -291,6 +310,24 @@ mod tests {
     /// lists it, so the config must tell a listed `code` from the defaults,
     /// even when the list equals them. The flag is never written: `ply init`
     /// serializes the config, and an unknown key would fail the next load.
+    #[test]
+    fn docs_is_explicit_only_when_ply_toml_lists_docs() {
+        let parsed = |raw: &str| PlyConfig::parse(raw).unwrap();
+        assert!(!PlyConfig::default().project.docs_is_explicit);
+        for raw in ["", "[project]\n", "[project]\ncode = [\"src\"]\n"] {
+            let cfg = parsed(raw);
+            assert!(!cfg.project.docs_is_explicit, "{raw:?}");
+            assert_eq!(cfg.project.docs, default_doc_roots(), "{raw:?}");
+        }
+        let listed = parsed("[project]\ndocs = [\"docs\", \"rfcs\", \"adrs\"]\n");
+        assert!(listed.project.docs_is_explicit);
+
+        // `ply init` writes the config out, and what it writes must load.
+        let written = toml::to_string_pretty(&PlyConfig::default()).unwrap();
+        assert!(!written.contains("docs_is_explicit"), "{written}");
+        assert!(parsed(&written).project.docs_is_explicit);
+    }
+
     #[test]
     fn code_is_explicit_only_when_ply_toml_lists_code() {
         let parsed = |raw: &str| -> PlyConfig { toml::from_str(raw).unwrap() };
