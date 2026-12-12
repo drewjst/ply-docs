@@ -48,10 +48,11 @@ pub struct Diagnostic {
 /// warning at most, and never more severe than the drift that it might be.
 pub const HASH_RULES_CHANGED: &str = "W_HASH_RULES_CHANGED";
 
-/// The code of an anchor whose source text changed, when other hash rules wrote
-/// its lock record. The change is certain. Whether it's a signature, a body,
-/// or only formatting isn't, so it's a warning at most, and never more severe
-/// than the drift that it might be.
+/// The code of an anchor whose source text isn't what was acknowledged, when
+/// other hash rules wrote its lock record. It might be a signature, a body, or
+/// only formatting that changed, or only how much text the rules read for the
+/// symbol. So it's a warning at most, and never more severe than the drift
+/// that it might be.
 pub const UNCLASSIFIED_DRIFT: &str = "W_UNCLASSIFIED_DRIFT";
 
 /// The code of the one note on lock records that pass only because the source
@@ -461,7 +462,7 @@ pub fn verify(
                                                 anchor.line,
                                                 Some(key.clone()),
                                                 format!(
-                                                    "the source of `{}` changed since it was acknowledged, and Ply can't tell a signature or body change from formatting: {}",
+                                                    "the source text that Ply reads for `{}` isn't what was acknowledged, and Ply can't tell a code change from formatting or from rules that read other text: {}",
                                                     anchor.target,
                                                     HashRules::mismatch(rules)
                                                 ),
@@ -1317,6 +1318,28 @@ mod tests {
         let formatted = SCOPES.replace("{ 2 }", "{  2  }");
         let report = run(SCOPE_DOCS, &formatted, &acked);
         assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+    }
+
+    /// New rules can read more text for a symbol than the rules that wrote its
+    /// record, as when they began to cover the header of an `impl`. Nobody
+    /// touched the code then. Its anchors need a review, and a message that
+    /// calls the code changed sends the reviewer to look for an edit that
+    /// doesn't exist.
+    #[test]
+    fn rules_that_read_other_text_are_not_reported_as_a_code_change() {
+        let LockState::Loaded(mut lock) = rehashed_by(&acked(SCOPE_DOCS, SCOPES), 0) else {
+            panic!("no lock to rewrite");
+        };
+        for record in lock.binds.values_mut() {
+            record.src = Some("the hash of less text".into());
+        }
+        let report = run(SCOPE_DOCS, SCOPES, &LockState::Loaded(lock));
+        assert_eq!(report.diagnostics.len(), 3, "{:#?}", report.diagnostics);
+        for found in &report.diagnostics {
+            assert_eq!(found.code, UNCLASSIFIED_DRIFT);
+            assert!(!found.message.contains("changed"), "{}", found.message);
+            assert!(found.message.contains("rules that read other text"));
+        }
     }
 
     /// Ply can't say which kind of drift this is, so it can't matter more than

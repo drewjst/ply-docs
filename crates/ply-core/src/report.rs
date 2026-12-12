@@ -878,7 +878,7 @@ fn unack_issue_label(code: &str) -> &'static str {
         "W_UNLOCKED_DOC" | "W_UNLOCKED_ANCHOR" => "Not tracked yet",
         "W_STALE_LOCK_ENTRY" => "Link removed",
         "W_NO_LOCK" | "W_LEGACY_LOCK" => "Lock missing",
-        UNCLASSIFIED_DRIFT => "Code changed",
+        UNCLASSIFIED_DRIFT => "Source text differs",
         HASH_RULES_CHANGED => "Can't compare",
         STALE_REGION => "Generated text differs",
         SETTING_WEAKENED => "Check weakened",
@@ -931,7 +931,7 @@ fn unack_what_happened(
         ("W_BODY_DRIFT", Some(a)) => format!("Body of {a} changed since last check"),
         ("W_FILE_DRIFT", Some(a)) => format!("Content of {a} changed since last check"),
         (UNCLASSIFIED_DRIFT, Some(a)) => format!(
-            "Source of {a} changed since last check; another version of Ply wrote the lock, so this can be a formatting change"
+            "The source text of {a} isn't what was last checked; another version of Ply wrote the lock, so this can be formatting, or a change in what Ply reads"
         ),
         ("W_ANCHOR_RETARGETED", Some(a)) => format!("{a} resolved to a moved symbol"),
         ("W_UNLOCKED_ANCHOR", Some(a)) => format!("{a} has no lock record yet"),
@@ -3237,8 +3237,9 @@ mod tests {
         assert!(!md.contains("Signature changed"), "{md}");
     }
 
-    /// The code under this anchor did change, so it's an item of its own and
-    /// not part of the summary of records that Ply can't compare. `ply ack`
+    /// The text under this anchor isn't what was acknowledged, so it's an item
+    /// of its own and not part of the summary of records that Ply can't
+    /// compare. Ply can't prove a code change, so the item doesn't claim one. `ply ack`
     /// refuses a lock that a newer build wrote, so it's only the next step when
     /// an older build wrote it.
     #[test]
@@ -3269,8 +3270,9 @@ mod tests {
             render_pr_markdown(&report, &kg)
         };
         let older = render("review section (top) of `inv/a`, then run `ply ack`");
-        assert!(older.contains("**Code changed**"), "{older}");
-        assert!(older.contains("can be a formatting change"), "{older}");
+        assert!(older.contains("**Source text differs**"), "{older}");
+        assert!(older.contains("can be formatting, or"), "{older}");
+        assert!(!older.contains("Code changed"), "{older}");
         assert!(older.contains("then run `ply ack inv/a`"), "{older}");
         let newer = render(NEWER_RULES_HELP);
         assert!(newer.contains("upgrade this one"), "{newer}");
