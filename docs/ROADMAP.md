@@ -15,7 +15,7 @@ The [Roadmap tab](https://drewjst.github.io/ply-docs/docs/#/roadmap) of the docs
 
 ## Steps by spec
 
-Six specs divide their work into steps, and each step heading ends with its state. `scripts/check.sh` fails when a step heading has no state, and when the following table differs from the headings or from a spec's `status`.
+Seven specs divide their work into steps, and each step heading ends with its state. `scripts/check.sh` fails when a step heading has no state, and when the following table differs from the headings or from a spec's `status`.
 
 Each state has one meaning:
 
@@ -29,6 +29,7 @@ Each state has one meaning:
 | [[spec/v0.1-drift-engine]] | implemented | | | | |
 | [[spec/v0.2-verified-foundation]] | implemented | | | | |
 | [[spec/v0.2.x-languages]] | active | | | | |
+| [[spec/v0.2.x-lock-engine-versions]] | proposed | | 1, 2, 3 | | |
 | [[spec/v0.3-first-run-and-review-loop]] | accepted | 0, 2, 3, 4 | 5 | | 1 |
 | [[spec/v0.3.x-section-level-context]] | proposed | | 1, 2, 3 | | |
 | [[spec/v0.4-editor-server-and-local-ui]] | accepted | 1, 2, 4, 5, 6 | | 3, 7 | |
