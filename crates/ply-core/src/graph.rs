@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -91,6 +91,62 @@ pub struct KnowledgeGraph {
     node_map: HashMap<String, NodeIndex>,
 }
 
+/// The `.md` files under `doc_roots`, in walk order. A root that doesn't exist
+/// holds none.
+///
+/// # Errors
+///
+/// A root or a linked `.md` file that resolves outside `repo_root`, and a
+/// folder that can't be read, are errors.
+pub(crate) fn doc_files(repo_root: &Path, doc_roots: &[String]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let canonical_root = repo_root.canonicalize().ok();
+    let inside = |path: &Path| {
+        canonical_root
+            .as_deref()
+            .is_some_and(|root| is_within(root, path))
+    };
+
+    for doc_root in doc_roots {
+        let abs_root = repo_root.join(doc_root);
+        if !abs_root.exists() {
+            continue;
+        }
+        if !inside(&abs_root) {
+            bail!(
+                "doc root `{doc_root}` in ply.toml resolves outside the repository; list only folders inside it"
+            );
+        }
+        for entry in WalkDir::new(&abs_root)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(|e| {
+                e.depth() == 0
+                    || !e.file_type().is_dir()
+                    || !DOC_SKIPPED_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
+            })
+        {
+            // A folder that can't be read would drop its docs, binding
+            // ones included, and every error they would report.
+            let entry =
+                entry.context("could not read a doc folder, so its docs can't be checked")?;
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
+                // Links to directories are not followed, so only a linked
+                // file can lead out of a root that is inside the repository.
+                if entry.path_is_symlink() && !inside(path) {
+                    bail!(
+                        "{} links to a file outside the repository; Ply reads only docs inside it",
+                        path.strip_prefix(repo_root).unwrap_or(path).display()
+                    );
+                }
+                files.push(path.to_path_buf());
+            }
+        }
+    }
+    Ok(files)
+}
+
 impl KnowledgeGraph {
     /// Walks configured documentation directories and compiles the in-memory knowledge graph.
     ///
@@ -100,52 +156,11 @@ impl KnowledgeGraph {
     /// an error. A repository under review must not pull a file from outside
     /// itself into a check, a context bundle, or a published `ply build`.
     pub fn build_from_repo(repo_root: &Path, cfg: &PlyConfig) -> Result<Self> {
-        let mut docs = Vec::new();
         let rules = cfg.sources.doc_rules();
-        let canonical_root = repo_root.canonicalize().ok();
-        let inside = |path: &Path| {
-            canonical_root
-                .as_deref()
-                .is_some_and(|root| is_within(root, path))
-        };
-
-        for doc_root in &cfg.doc_roots(repo_root) {
-            let abs_root = repo_root.join(doc_root);
-            if !abs_root.exists() {
-                continue;
-            }
-            if !inside(&abs_root) {
-                bail!(
-                    "doc root `{doc_root}` in ply.toml resolves outside the repository; list only folders inside it"
-                );
-            }
-            for entry in WalkDir::new(&abs_root)
-                .sort_by_file_name()
-                .into_iter()
-                .filter_entry(|e| {
-                    e.depth() == 0
-                        || !e.file_type().is_dir()
-                        || !DOC_SKIPPED_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
-                })
-            {
-                // A folder that can't be read would drop its docs, binding
-                // ones included, and every error they would report.
-                let entry =
-                    entry.context("could not read a doc folder, so its docs can't be checked")?;
-                let path = entry.path();
-                if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
-                    // Links to directories are not followed, so only a linked
-                    // file can lead out of a root that is inside the repository.
-                    if entry.path_is_symlink() && !inside(path) {
-                        bail!(
-                            "{} links to a file outside the repository; Ply reads only docs inside it",
-                            path.strip_prefix(repo_root).unwrap_or(path).display()
-                        );
-                    }
-                    docs.push(parse_document_with(repo_root, path, &rules)?);
-                }
-            }
-        }
+        let docs = doc_files(repo_root, &cfg.doc_roots(repo_root))?
+            .iter()
+            .map(|path| parse_document_with(repo_root, path, &rules))
+            .collect::<Result<Vec<_>>>()?;
 
         Self::from_documents(docs)
     }
