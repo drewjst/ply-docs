@@ -1,0 +1,26 @@
+version: 2
+
+# Keeps the commit SHA pins in .github/workflows/ and action.yml current.
+# Dependabot rewrites each SHA and the version comment after it.
+#
+# One grouped pull request a month keeps the review small. A release must be
+# 7 days old before Dependabot proposes it, so a compromised tag has time to be
+# found and pulled first.
+#
+# spec/v0.3-first-run-and-review-loop anchors action.yml, ply-report.yml, and
+# release.yml, so a bump to any of them fails `ply check --strict` in CI with
+# W_FILE_DRIFT. That is intended: check the spec still holds, then run
+# `cargo run -q -p ply-docs -- ack spec/v0.3-first-run-and-review-loop` and
+# push the lock to the Dependabot branch.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
