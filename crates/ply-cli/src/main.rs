@@ -1684,10 +1684,11 @@ fn has_nested_git(canon_root: &Path, code_roots: &[String], rel: &Path) -> bool 
 /// Containment is checked lexically first. An absolute path that fails that
 /// check is inside only when a link leads it into the repository. The error for
 /// any other path is the same whether or not the path exists, and it never
-/// discloses the host path of the repository root. Relative paths resolve against `cwd` first
-/// when `cwd` is inside `root`, then against `root`. In-repo symlinks emit both
-/// their lexical and canonical repo-relative paths (deduplicated) so anchors on
-/// the link path and symbols in the target file both match.
+/// discloses the host path of the repository root. Relative paths resolve
+/// against `cwd` first when `cwd` is inside `root` and in the same checkout,
+/// then against `root`. In-repo symlinks emit both their lexical and canonical
+/// repo-relative paths (deduplicated) so anchors on the link path and symbols
+/// in the target file both match.
 fn target_paths(
     root: &Path,
     code_roots: &[String],
@@ -1713,9 +1714,13 @@ fn target_paths_from(
     } else {
         canon_root.clone()
     };
-    let cwd_in_root = cwd
-        .and_then(|c| c.canonicalize().ok())
-        .filter(|c| c.starts_with(&canon_root) && c != &canon_root);
+    let cwd_in_root = cwd.and_then(|c| c.canonicalize().ok()).filter(|c| {
+        // A working directory in another checkout, such as a worktree
+        // below the root, isn't in this repository.
+        c.strip_prefix(&canon_root).is_ok_and(|rel| {
+            !rel.as_os_str().is_empty() && !has_nested_git(&canon_root, code_roots, rel)
+        })
+    });
 
     let outside_err = |arg: &str| {
         anyhow::anyhow!(
@@ -3125,6 +3130,24 @@ mod tests {
         assert!(nested.unwrap_err().to_string().contains(".git"));
 
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// `ply --root <repo> symbols src/lib.rs` names the repository's file, also
+    /// when the shell is in a worktree that lies below the repository.
+    #[test]
+    fn a_relative_target_resolves_against_the_root_from_a_worktree_below_it() {
+        let root = init_fixture_repo("target-from-worktree");
+        let worktree = root.join(".claude/worktrees/wt");
+        fs::create_dir_all(worktree.join("src")).unwrap();
+        fs::write(worktree.join(".git"), "gitdir: ../x\n").unwrap();
+        fs::write(worktree.join("src/lib.rs"), "").unwrap();
+        let from =
+            |cwd: &Path| target_paths_from(&root, &[], Some(cwd), "", &["src/lib.rs".to_string()]);
+        let at_top = from(&worktree);
+        let below_top = from(&worktree.join("src"));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(at_top.unwrap(), ["src/lib.rs"]);
+        assert_eq!(below_top.unwrap(), ["src/lib.rs"]);
     }
 
     /// A code root that names a nested checkout, such as a submodule, is
