@@ -410,6 +410,6 @@
 {"bind":"adr/004-apache-2-license","anchor":"file:LICENSING.md","content":"549a752c28776bdc","rules":"file-1"}
 {"bind":"adr/004-apache-2-license","anchor":"file:NOTICE","content":"1cf76378d9e311a2","rules":"file-1"}
 {"bind":"adr/004-apache-2-license","anchor":"file:deny.toml","content":"47a5f7e728376a22","rules":"file-1"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"a1ed0393c42c741e","rules":"file-1"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"7707c9759c9acd3e","rules":"file-1"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"e00d79ea45b7439e","rules":"file-1"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"a83b960fa6487683","rules":"file-1"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"fe2b2e7fc97c2ddb","rules":"file-1"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"9e7417b89efeaab0","rules":"file-1"}
