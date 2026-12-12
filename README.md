@@ -115,7 +115,7 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 | `ply build --out <dir>` | Writes the same views to a directory that opens from disk or publishes as a static site. The default directory is `ply-site`. |
 | `ply render` | Writes the result of each `ply-graph` query into its doc. `--check` writes nothing and fails if any result is stale. |
 | `ply manifest` | Prints `ply-manifest.json`, the contracts that this repository exports. |
-| `ply mcp` | Prints the MCP tools that the planned server offers. The server isn't built. |
+| `ply mcp --manifest` | Prints the MCP tools that the planned server offers. The server isn't built, so `ply mcp` without the flag fails. |
 
 Every command takes `--root <dir>` to run on another repository.
 
@@ -305,7 +305,7 @@ ply-docs/
 │   ├── ply-core/         # Markdown parser, anchors, doc-source rules, lock, verifier, context compiler, generated views
 │   ├── ply-ast/          # Tree-sitter symbol index for eight languages, signature and body hashes, incremental cache
 │   ├── ply-federation/   # ply-manifest.json export
-│   ├── ply-mcp/          # MCP tool manifest that `ply mcp` prints
+│   ├── ply-mcp/          # MCP tool manifest that `ply mcp --manifest` prints
 │   ├── ply-lsp/          # Editor server (`ply lsp`)
 │   ├── ply-ui/           # Local UI (`ply ui`) and static export (`ply build`)
 │   └── ply-cli/          # `ply-docs` package that ships the `ply` binary
