@@ -14,16 +14,18 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
+use ply_core::config_diff::{config_not_compared, weakened_settings};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
-use ply_core::report::{advisory_drift_line, clean_summary};
+use ply_core::report::{clean_summary, noted_drift_line};
+use ply_core::verify::HASH_RULES_CHANGED;
 mod render_cmd;
 
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
-    parse_lock, render_job_summary_markdown, render_pr_markdown_with, unified_diff,
-    unified_diff_paths, verify, write_lock_atomic, AnchorKind, Diagnostic, DriftEvidence,
-    DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport,
-    RenderOptions, Severity, LOCK_PATH,
+    parse_document_str, parse_lock, render_job_summary_markdown, render_pr_markdown_with,
+    unified_diff, unified_diff_paths, verify, write_lock_atomic, AnchorKind, Diagnostic,
+    DriftEvidence, DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState,
+    PlyConfig, PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
 };
 
 /// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
@@ -748,6 +750,42 @@ fn git_show_file(root: &Path, commit: &str, rel_path: &str) -> Result<BaseFile> 
     }
 }
 
+/// The settings that `ply.toml` held at `commit`, or the defaults when the
+/// commit has no `ply.toml`. A `ply.toml` that is a symbolic link is read
+/// through the link, as it is on disk.
+///
+/// # Errors
+///
+/// A file that the commit has and that git can't read, such as one that a
+/// partial clone didn't fetch, is an error. Taking it for a missing file would
+/// compare the branch with the defaults and hide a weakened setting.
+fn base_config(root: &Path, commit: &str) -> Result<PlyConfig> {
+    let tree = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-tree", commit, "--", "ply.toml"])
+        .output()
+        .context("failed to run git")?;
+    if !tree.status.success() {
+        bail!("git can't list the files at the base");
+    }
+    if tree.stdout.is_empty() {
+        return Ok(PlyConfig::default());
+    }
+    let mut file = git_show_file(root, commit, "ply.toml")?;
+    // Git stores a link as a file that holds the target's path.
+    if tree.stdout.starts_with(b"120000 ") {
+        if let BaseFile::Text(target) = &file {
+            file = git_show_file(root, commit, target)?;
+        }
+    }
+    match file {
+        BaseFile::Missing => bail!("git can't read the file at the base"),
+        BaseFile::Binary => bail!("the file at the base isn't text"),
+        BaseFile::Text(raw) => PlyConfig::parse(&raw).context("the file at the base doesn't parse"),
+    }
+}
+
 /// Lists repository-relative paths at `commit` that were deleted, renamed, or
 /// modified relative to the working tree, used to locate symbols that moved
 /// across files.
@@ -849,6 +887,13 @@ fn build_diff_report_with_syms(
             anchor: None,
         });
     }
+    // `verify` reads the branch's own `ply.toml`, so a branch that weakens it
+    // passes the check that it weakened.
+    let weakened = match base_config(root, &resolved_base) {
+        Ok(base_cfg) => weakened_settings(root, &base_cfg, &cfg),
+        Err(err) => vec![config_not_compared(&format!("{err:#}"))],
+    };
+    verify_report.diagnostics.extend(weakened);
     let lock_diff = diff_locks(&old, &new);
     let base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
     let evidence = if include_evidence {
@@ -865,7 +910,7 @@ fn build_diff_report_with_syms(
         Vec::new()
     };
 
-    let pr_report = build_pr_report(
+    let mut pr_report = build_pr_report(
         base,
         &kg,
         &verify_report,
@@ -873,7 +918,99 @@ fn build_diff_report_with_syms(
         &base_binding_docs,
         evidence,
     );
+    pr_report.rule_edits = collect_rule_edits(
+        root,
+        &resolved_base,
+        &kg,
+        &docs_with_altered_text(&pr_report, &verify_report),
+    )?;
     Ok((kg, syms, pr_report))
+}
+
+/// The binding docs whose text was edited, or might have been: the ones that
+/// the lock diff or `ply check` reports as edited, removed, or hashed under
+/// other rules.
+fn docs_with_altered_text(report: &PrReport, verify_report: &ply_core::Report) -> BTreeSet<String> {
+    let acknowledged = &report.acknowledged;
+    let unacknowledged = verify_report.diagnostics.iter().filter(|d| {
+        matches!(d.code, "W_INTENT_CHANGED" | "W_BINDING_DOC_REMOVED")
+            // Without an anchor, the record holds the text of a binding doc.
+            || (d.code == HASH_RULES_CHANGED && d.anchor.is_none())
+    });
+    let rehashed = acknowledged.rehashed.iter().filter(|r| r.anchor.is_none());
+    (acknowledged.intent_changed.iter())
+        .chain(&acknowledged.binding_removed)
+        .chain(&report.binding_removed)
+        .chain(rehashed.map(|r| &r.doc))
+        .chain(unacknowledged.filter_map(|d| d.doc.as_ref()))
+        .cloned()
+        .collect()
+}
+
+/// Compares the text of each doc in `doc_ids` at `base` with its text on disk.
+fn collect_rule_edits(
+    root: &Path,
+    base: &str,
+    kg: &KnowledgeGraph,
+    doc_ids: &BTreeSet<String>,
+) -> Result<Vec<RuleEdit>> {
+    // The docs that moved or were deleted, by ID. Read only when a doc isn't
+    // at the same path on the base.
+    let mut elsewhere: Option<HashMap<String, (String, String)>> = None;
+    let mut out = Vec::with_capacity(doc_ids.len());
+    for id in doc_ids {
+        let head = match kg.docs.get(id) {
+            Some(doc) => {
+                let text = fs::read_to_string(root.join(&doc.path))
+                    .with_context(|| format!("failed to read doc {}", doc.path.display()))?;
+                Some((doc.path.to_string_lossy().replace('\\', "/"), text))
+            }
+            None => None,
+        };
+        let same_path = match &head {
+            Some((path, _)) => base_doc(root, base, path)?
+                .filter(|(base_id, _)| base_id == id)
+                .map(|(_, text)| (path.clone(), text)),
+            None => None,
+        };
+        let old = match same_path {
+            Some(found) => Some(found),
+            None => {
+                if elsewhere.is_none() {
+                    let mut docs = HashMap::new();
+                    for path in changed_base_paths(root, base) {
+                        if !path.ends_with(".md") {
+                            continue;
+                        }
+                        if let Some((base_id, text)) = base_doc(root, base, &path)? {
+                            docs.insert(base_id, (path, text));
+                        }
+                    }
+                    elsewhere = Some(docs);
+                }
+                elsewhere.as_ref().and_then(|docs| docs.get(id)).cloned()
+            }
+        };
+        let path = (head.as_ref().or(old.as_ref())).map_or(id.as_str(), |(path, _)| path.as_str());
+        out.push(RuleEdit::between(
+            id,
+            path,
+            old.as_ref().map(|(_, text)| text.as_str()),
+            head.as_ref().map(|(_, text)| text.as_str()),
+        ));
+    }
+    Ok(out)
+}
+
+/// The ID and text of the doc at `path` on `base`, or `None` when the file
+/// isn't there or Ply can't read it as a doc.
+fn base_doc(root: &Path, base: &str, path: &str) -> Result<Option<(String, String)>> {
+    let BaseFile::Text(text) = git_show_file(root, base, path)? else {
+        return Ok(None);
+    };
+    Ok(parse_document_str(Path::new(path), &text)
+        .ok()
+        .map(|doc| (doc.id, text)))
 }
 
 #[cfg(test)]
@@ -1217,7 +1354,7 @@ fn cmd_diff(root: &Path, base: &str, opts: DiffOptions) -> Result<ExitCode> {
                     report.counts.binding_added,
                     report.counts.binding_removed
                 );
-                if let Some(line) = advisory_drift_line(&report) {
+                if let Some(line) = noted_drift_line(&report) {
                     println!("{line}");
                 }
                 if !report.unacknowledged.is_empty() {
@@ -1685,16 +1822,119 @@ mod tests {
         .map(|(base, head)| report(base, head, &edited))
         .to_vec();
         let upgrade_only = report(None, current, &original);
+        // The edit without an ack, under a lock that other rules wrote.
+        fs::write(&doc, &edited).unwrap();
+        name_rules(Some("doc-0"));
+        let (kg, unacked) = build_diff_report(&root, "HEAD", false).unwrap();
+        let unacked = render_pr_markdown(&unacked, &kg);
         fs::remove_dir_all(&root).unwrap();
+        // The hashes can't be compared. The text in git can.
+        let words = "<del>must always add</del> <ins><b>may skip</b></ins> the flat fee.";
+        assert!(unacked.contains("Can't compare"), "{unacked}");
+        assert!(unacked.contains(words), "{unacked}");
 
         for md in edits {
             assert!(md.starts_with("> [!CAUTION]"), "{md}");
             assert!(!md.contains("no rule edits"), "{md}");
             assert!(md.contains("might have been altered"), "{md}");
             assert!(md.contains("text Ply can't compare"), "{md}");
+            assert!(md.contains(words), "{md}");
             assert!(md.contains("<sub>binding</sub>"), "{md}");
         }
         assert!(!upgrade_only.contains("CAUTION"), "{upgrade_only}");
+    }
+
+    /// The comment is where a reviewer decides. It once said only that the
+    /// wording was edited, and its job summary link led to the same sentence,
+    /// so the reviewer had to find the weakened word in another tab.
+    #[test]
+    fn an_edited_rule_shows_its_changed_words_before_and_after_the_ack() {
+        let root = init_fixture_repo("rule-wording");
+        let doc = root.join("docs/invariants/charge.md");
+        let edited = fs::read_to_string(&doc)
+            .unwrap()
+            .replace("must always add", "should usually add");
+        fs::write(&doc, edited).unwrap();
+
+        let (kg, unacked) = build_diff_report(&root, "main", false).unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let (_, acked) = build_diff_report(&root, "main", false).unwrap();
+        let comments = [&unacked, &acked].map(|report| render_pr_markdown(report, &kg));
+        let summary = render_job_summary_markdown(&acked, &kg, &RenderOptions::default());
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(unacked.counts.unacknowledged, 1, "{unacked:?}");
+        assert_eq!(acked.acknowledged.intent_changed, ["inv/charge"]);
+        let words = "<del>must always</del> <ins><b>should usually</b></ins> add the flat fee.";
+        for md in comments.iter().chain([&summary]) {
+            assert!(md.contains(words), "{md}");
+            assert!(md.contains("<sub>Line 12</sub>"), "{md}");
+        }
+    }
+
+    /// Moving a rule while weakening it, and deleting it, are the two edits
+    /// that leave nothing to compare at the doc's own path. Here the rule moves
+    /// over another doc, so its path on the base holds the wrong text.
+    #[test]
+    fn a_rule_that_moved_or_was_deleted_is_compared_with_its_earlier_file() {
+        let root = init_fixture_repo("rule-moved");
+        fs::write(
+            root.join("docs/billing.md"),
+            "---\nid: spec/billing\nkind: spec\n---\n\n# Billing\n\nAnother doc.\n",
+        )
+        .unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "another doc"]);
+        let old = root.join("docs/invariants/charge.md");
+        let text = fs::read_to_string(&old).unwrap();
+        fs::write(
+            root.join("docs/billing.md"),
+            text.replace("must always", "may"),
+        )
+        .unwrap();
+        fs::remove_file(&old).unwrap();
+        git(&root, &["add", "."]);
+        let (_, moved) = build_diff_report(&root, "main", false).unwrap();
+
+        fs::remove_file(root.join("docs/billing.md")).unwrap();
+        let (kg, deleted) = build_diff_report(&root, "main", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(moved.rule_edits.len(), 1);
+        assert_eq!(moved.rule_edits[0].doc_path, "docs/billing.md");
+        assert_eq!(moved.rule_edits[0].passages.len(), 1);
+        assert!(moved.rule_edits[0].passages[0]
+            .before
+            .contains("must always"));
+        assert!(moved.rule_edits[0].passages[0].after.contains("may"));
+
+        let md = render_pr_markdown(&deleted, &kg);
+        assert!(md.contains("`docs/invariants/charge.md` (deleted)"), "{md}");
+        assert!(md.contains("must always add the flat fee.</del>"), "{md}");
+    }
+
+    /// An edit that reached the base without an ack is acknowledged by the
+    /// next `ply ack`, in a pull request that never touched the rule. Its
+    /// reviewer must not look for an edit that isn't there.
+    #[test]
+    fn acknowledging_an_edit_that_is_already_on_the_base_says_so() {
+        let root = init_fixture_repo("rule-late-ack");
+        let doc = root.join("docs/invariants/charge.md");
+        let edited = fs::read_to_string(&doc).unwrap().replace("must", "may");
+        fs::write(&doc, edited).unwrap();
+        git(&root, &["commit", "-am", "edit without an ack"]);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+
+        let (kg, report) = build_diff_report(&root, "main", false).unwrap();
+        let md = render_pr_markdown(&report, &kg);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.acknowledged.intent_changed, ["inv/charge"]);
+        assert!(
+            md.contains("doesn't change the wording of **Charge invariant**: the text is the same as on `main`"),
+            "{md}"
+        );
+        assert!(!md.contains("before and after"), "{md}");
     }
 
     /// A name that matches two symbols has no single card. Printing a merged
@@ -2916,5 +3156,298 @@ mod tests {
         assert_eq!(code_deleted_lock, ExitCode::from(DIFF_GATE_EXIT_CODE));
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn diff_gate(root: &Path, fail_on: FailOn) -> ExitCode {
+        let opts = DiffOptions {
+            format: DiffFormat::Text,
+            link_base: None,
+            link_prefix: None,
+            summary_url: None,
+            summary_out: None,
+            fail_on,
+        };
+        cmd_diff(root, "main", opts).unwrap()
+    }
+
+    /// `ply check` reads the branch's own `ply.toml`, so a branch can silence
+    /// the drift that it causes. The base still holds the stronger setting, so
+    /// `ply diff` must fail the gates that guard binding docs. A `ply ack`
+    /// must not clear it, and the report must not say that no binding doc
+    /// drifted.
+    #[test]
+    fn a_branch_that_weakens_ply_toml_fails_the_binding_and_strict_gates() {
+        let root = init_fixture_repo("weakened-drift");
+        git(&root, &["checkout", "-b", "feature"]);
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        fs::write(
+            root.join("ply.toml"),
+            format!("{config}\n[drift]\nsignature_drift = \"note\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u32) -> u64 {\n    amount + 1\n}\n",
+        )
+        .unwrap();
+
+        let strict = cmd_check(&root, true, false).unwrap();
+        let gates = [FailOn::Errors, FailOn::Binding, FailOn::Strict].map(|g| diff_gate(&root, g));
+        let (kg, report) = build_diff_report(&root, "main", false).unwrap();
+        let md = render_pr_markdown(&report, &kg);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let acked = diff_gate(&root, FailOn::Binding);
+        fs::remove_dir_all(&root).unwrap();
+
+        // The hole that the gates close: the check itself passes.
+        assert_eq!(strict, ExitCode::SUCCESS);
+        let failed = ExitCode::from(DIFF_GATE_EXIT_CODE);
+        assert_eq!(gates, [ExitCode::SUCCESS, failed, failed]);
+        assert_eq!(acked, failed);
+
+        assert_eq!(report.counts.unacknowledged, 1);
+        assert_eq!(report.unacknowledged[0].code, "W_DRIFT_SETTING_WEAKENED");
+        assert_eq!(report.counts.binding_notes, 1);
+        assert_eq!(report.counts.advisory_drift, 0);
+        assert!(md.starts_with("> [!CAUTION]\n"), "{md}");
+        assert!(md.contains("1 setting weakened in `ply.toml`"), "{md}");
+        assert!(
+            md.contains("code under 1 anchor in binding docs changed"),
+            "{md}"
+        );
+        assert!(!md.contains("advisory docs"), "{md}");
+        // An ack doesn't clear the item, so the comment must not offer one.
+        assert!(!md.contains("```bash"), "{md}");
+    }
+
+    /// A setting that `main` already holds isn't this branch's doing, so it
+    /// isn't an item. The drift that it turns into a note is still on a
+    /// binding doc, and calling it advisory would tell the reviewer that no
+    /// rule is affected.
+    #[test]
+    fn drift_that_is_a_note_on_a_binding_doc_is_never_called_advisory() {
+        let root = init_fixture_repo("binding-note");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        fs::write(
+            root.join("ply.toml"),
+            format!("{config}\n[drift]\nsignature_drift = \"note\"\n"),
+        )
+        .unwrap();
+        git(&root, &["commit", "-am", "note"]);
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u32) -> u64 {\n    amount + 1\n}\n",
+        )
+        .unwrap();
+        let (kg, report) = build_diff_report(&root, "main", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(report.is_clean(), "{report:?}");
+        for text in [render_pr_markdown(&report, &kg), clean_summary(&report)] {
+            assert!(
+                text.contains("code under 1 anchor in binding docs changed"),
+                "{text}"
+            );
+            for claim in ["advisory", "No binding", "no binding", "All clear"] {
+                assert!(!text.contains(claim), "{claim}: {text}");
+            }
+        }
+    }
+
+    /// Removing a root stops the check from reading everything under it. The
+    /// comparison is with the merge base, so a `ply.toml` that doesn't parse
+    /// there can't be compared, and the report must say so instead of passing.
+    #[test]
+    fn a_dropped_root_and_an_unreadable_base_config_fail_the_binding_gate() {
+        let root = init_fixture_repo("dropped-root");
+        fs::create_dir_all(root.join("design")).unwrap();
+        fs::write(root.join("design/notes.md"), "# Notes\n").unwrap();
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        let wide = config.replace("[\"docs\"]", "[\"docs\", \"design\"]");
+        fs::write(root.join("ply.toml"), &wide).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "two doc roots"]);
+        assert_eq!(diff_gate(&root, FailOn::Strict), ExitCode::SUCCESS);
+
+        fs::write(root.join("ply.toml"), &config).unwrap();
+        let (_, dropped) = build_diff_report(&root, "main", false).unwrap();
+        let dropped_gate = diff_gate(&root, FailOn::Binding);
+
+        fs::write(root.join("ply.toml"), "[project]\ndoc = [\"docs\"]\n").unwrap();
+        git(&root, &["commit", "-am", "broken config"]);
+        fs::write(root.join("ply.toml"), &config).unwrap();
+        let (_, unreadable) = build_diff_report(&root, "main", false).unwrap();
+        let unreadable_gate = diff_gate(&root, FailOn::Binding);
+        fs::remove_dir_all(&root).unwrap();
+
+        let failed = ExitCode::from(DIFF_GATE_EXIT_CODE);
+        assert_eq!((dropped_gate, unreadable_gate), (failed, failed));
+        let codes = |r: &PrReport| r.unacknowledged.iter().map(|i| i.code).collect::<Vec<_>>();
+        assert_eq!(codes(&dropped), ["W_ROOT_REMOVED"]);
+        assert!(dropped.unacknowledged[0].message.contains("`design`"));
+        assert_eq!(codes(&unreadable), ["W_CONFIG_NOT_COMPARED"]);
+    }
+
+    /// A partial clone can hold the base commit without the blob of its
+    /// `ply.toml`. Comparing with the defaults instead would pass a branch that
+    /// removed a stricter setting, so the report must say that it can't tell.
+    #[test]
+    fn a_base_config_that_git_cannot_read_is_not_taken_for_the_defaults() {
+        let root = init_fixture_repo("missing-blob");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        fs::write(
+            root.join("ply.toml"),
+            format!("{config}\n[drift]\nbody_drift = \"error\"\n"),
+        )
+        .unwrap();
+        git(&root, &["commit", "-am", "stricter than the defaults"]);
+        fs::write(root.join("ply.toml"), &config).unwrap();
+        let codes = || {
+            let (_, report) = build_diff_report(&root, "main", false).unwrap();
+            let codes = report.unacknowledged.iter().map(|i| i.code);
+            codes.collect::<Vec<_>>()
+        };
+        let readable = codes();
+
+        let blob = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "main:ply.toml"])
+            .output()
+            .unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap();
+        let (dir, file) = blob.trim().split_at(2);
+        fs::remove_file(root.join(".git/objects").join(dir).join(file)).unwrap();
+        let unreadable = codes();
+        let gate = diff_gate(&root, FailOn::Binding);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(readable, ["W_DRIFT_SETTING_WEAKENED"]);
+        assert_eq!(unreadable, ["W_CONFIG_NOT_COMPARED"]);
+        assert_eq!(gate, ExitCode::from(DIFF_GATE_EXIT_CODE));
+    }
+
+    /// A repository that adopts `ply.toml` was checked with the defaults, so a
+    /// first file is compared with them. A git failure must not look like that
+    /// case, because the defaults can be weaker than the file at the base.
+    #[test]
+    fn a_base_without_ply_toml_is_compared_with_the_defaults() {
+        let root = init_fixture_repo("first-config");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        git(&root, &["rm", "-q", "--cached", "ply.toml"]);
+        git(&root, &["commit", "-m", "no config"]);
+        let adopted = diff_gate(&root, FailOn::Strict);
+        fs::write(
+            root.join("ply.toml"),
+            format!("{config}\n[drift]\nbody_drift = \"off\"\n"),
+        )
+        .unwrap();
+        let (_, weaker) = build_diff_report(&root, "main", false).unwrap();
+        let git_failed = base_config(&root, "no-such-commit").is_err();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(adopted, ExitCode::SUCCESS);
+        let codes: Vec<_> = weaker.unacknowledged.iter().map(|i| i.code).collect();
+        assert_eq!(codes, ["W_DRIFT_SETTING_WEAKENED"]);
+        assert!(git_failed);
+    }
+
+    /// When `main` raises a setting after the branch starts, the branch didn't
+    /// lower it. Comparing with the tip of `main` would fail the gate on every
+    /// open pull request.
+    #[test]
+    fn a_setting_that_main_raised_later_is_not_this_branch_weakening_it() {
+        let root = init_fixture_repo("raised-on-main");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        git(&root, &["branch", "feature"]);
+        fs::write(
+            root.join("ply.toml"),
+            format!("{config}\n[drift]\nbody_drift = \"error\"\n"),
+        )
+        .unwrap();
+        git(&root, &["commit", "-am", "raise body_drift"]);
+        git(&root, &["checkout", "feature"]);
+        let gate = diff_gate(&root, FailOn::Strict);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(gate, ExitCode::SUCCESS);
+    }
+
+    /// Git stores a symbolic link as its target's path, which isn't TOML. If
+    /// `ply diff` parsed that path, every pull request of a repository that
+    /// links its `ply.toml` would fail the gate, and no one could clear it.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_ply_toml_is_compared_through_the_link() {
+        let root = init_fixture_repo("linked-config");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        fs::create_dir_all(root.join("conf")).unwrap();
+        fs::rename(root.join("ply.toml"), root.join("conf/ply.toml")).unwrap();
+        std::os::unix::fs::symlink("conf/ply.toml", root.join("ply.toml")).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "link the config"]);
+        let unchanged = diff_gate(&root, FailOn::Strict);
+
+        fs::write(
+            root.join("conf/ply.toml"),
+            format!("{config}\n[drift]\nbody_drift = \"off\"\n"),
+        )
+        .unwrap();
+        let (_, weakened) = build_diff_report(&root, "main", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(unchanged, ExitCode::SUCCESS);
+        let codes: Vec<_> = weakened.unacknowledged.iter().map(|i| i.code).collect();
+        assert_eq!(codes, ["W_DRIFT_SETTING_WEAKENED"]);
+    }
+
+    /// The repro from 2026-12-11: after `ply ack`, a hand edit inside a
+    /// generated region of a binding doc passed `ply check --strict`, and
+    /// `ply context` gave the edited name to the agent as part of the rule.
+    #[test]
+    fn a_hand_edited_region_in_a_binding_doc_fails_strict_and_the_binding_gate() {
+        let root = init_fixture_repo("edited-region");
+        let doc = root.join("docs/invariants/charge.md");
+        let text = fs::read_to_string(&doc).unwrap();
+        fs::write(
+            &doc,
+            format!("{text}\n```ply-graph\nsymbols(path=\"src/lib.rs\")\n```\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            render_cmd::cmd_render(&root, false).unwrap(),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        git(&root, &["commit", "-am", "add a view"]);
+        let rendered = cmd_check(&root, true, false).unwrap();
+
+        let text = fs::read_to_string(&doc).unwrap();
+        let edited = text.replace("| `charge` |", "| `refund` |");
+        let edited = edited.replace("::charge` |", "::refund` |");
+        assert_ne!(text, edited, "the region doesn't list `charge`:\n{text}");
+        fs::write(&doc, edited).unwrap();
+        let strict = cmd_check(&root, true, false).unwrap();
+        // The text hash leaves the region out, so an ack can't accept the edit.
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let codes = check_codes(&root);
+        let gate = diff_gate(&root, FailOn::Binding);
+        let (kg, report) = build_diff_report(&root, "main", false).unwrap();
+        let md = render_pr_markdown(&report, &kg);
+        let rerendered = render_cmd::cmd_render(&root, false).unwrap();
+        let restored = cmd_check(&root, true, false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(rendered, ExitCode::SUCCESS);
+        assert_eq!(strict, ExitCode::FAILURE);
+        assert_eq!(codes, ["W_STALE_REGION"]);
+        assert_eq!(gate, ExitCode::from(DIFF_GATE_EXIT_CODE));
+        assert!(
+            md.contains("run \\`ply render\\`") && !md.contains("```bash"),
+            "{md}"
+        );
+        assert_eq!(
+            (rerendered, restored),
+            (ExitCode::SUCCESS, ExitCode::SUCCESS)
+        );
     }
 }
