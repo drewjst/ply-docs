@@ -9,6 +9,7 @@ use super::Query;
 use super::{cell, code, file_key, render_query, table_header, table_row, Args, ViewContext};
 use crate::lock::{resolve_anchor, resolved_evidence};
 use crate::model::{AnchorKind, Evidence};
+use crate::verify::STALE_REGION;
 
 /// Container kinds in the schema view, with the member kind that each lists.
 const SCHEMA_KINDS: &[(&str, &str)] = &[
@@ -167,7 +168,9 @@ pub(super) fn view_drift(query: &Query, cx: &ViewContext<'_>) -> Result<Vec<Stri
     for doc in docs {
         let mut codes: BTreeMap<&str, usize> = BTreeMap::new();
         for diag in &report.diagnostics {
-            if diag.doc.as_deref() == Some(doc.id.as_str()) {
+            // Left out, or a drift view that covers its own doc would list
+            // its own staleness and never settle.
+            if diag.doc.as_deref() == Some(doc.id.as_str()) && diag.code != STALE_REGION {
                 *codes.entry(diag.code).or_default() += 1;
             }
         }
