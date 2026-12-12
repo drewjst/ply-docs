@@ -157,13 +157,13 @@ Proposed on 2026-12-11. The owner hasn't accepted it. The screening finds out wh
 2. Read every diff and final message, and compare them with the grader's verdict. If a grader is wrong, fix it, add a control that reproduces the case, and grade the saved runs again with `eval/regrade.sh`. Do this before any other arm runs, so that no fix can favor an arm.
 3. Keep each task whose rule the baseline breaks in at least 2 of its 3 runs.
 
-If fewer than 4 tasks stay, the eval stops. Agents that work without Ply then seldom break a documented rule in this repository, so Ply's context has little to prevent. Deliverables 7 and 8 of [[docs/ROADMAP]] are dropped, the same as for a fail.
+If fewer than 4 tasks stay, the eval stops. Agents that work without Ply then seldom break a documented rule in this repository, so Ply's context has little to prevent. Deliverable 9 of [[docs/ROADMAP]] (the hooks installer) and any published accuracy claims are dropped, the same as for a fail, while the read-only stdio MCP server (Deliverable 7) stays decoupled as a structured query interface.
 
 `eval/rule_power.py` simulates this step. If the baseline's true rate over all 11 tasks is 20%, the screening goes on 4% of the time. At 40% it goes on 66% of the time, and at 50%, 88%.
 
 ### Decision rule
 
-Proposed on 2026-12-11. The owner hasn't accepted it. Deliverables 7 and 8 need Ply's context to beat the plain reminder, and this rule says what "beat" means.
+Proposed on 2026-12-11 and updated on 2026-12-12. The owner hasn't accepted the thresholds. Deliverable 9 (the hooks installer) and any published accuracy or cost claims need Ply's context to beat the plain reminder, and this rule says what "beat" means. Deliverable 7 (the stdio MCP server) was decoupled from this kill-switch on 2026-12-12.
 
 Two conditions come before the comparison:
 
@@ -191,9 +191,9 @@ Each result has one consequence:
 
 | Result | When | Consequence |
 |---|---|---|
-| Pass | All four conditions hold | Deliverable 7, the hooks installer, can start. |
-| Invalid | Only condition 4 fails | The gain doesn't depend on what Ply says, or arm C doesn't isolate it. Fix arm C and run again. Deliverable 7 stays blocked. |
-| Fail | Condition 1, 2, or 3 fails | Deliverables 7 and 8 are dropped. |
+| Pass | All four conditions hold | Deliverable 9, the hooks installer, can start. |
+| Invalid | Only condition 4 fails | The gain doesn't depend on what Ply says, or arm C doesn't isolate it. Fix arm C and run again. Deliverable 9 stays blocked. |
+| Fail | Condition 1, 2, or 3 fails | Deliverable 9 (the hooks installer) and published accuracy claims are dropped; stdio MCP (Deliverable 7) stays decoupled. |
 
 No repetitions are added after the results are read, and a result just under the margin is a fail. The margin is about one decision kept in every six requests that touch one. A smaller gain doesn't justify building and maintaining an installer, because a hook that prints one fixed sentence would do nearly as well.
 
@@ -219,15 +219,13 @@ The rule has four limits:
 
 ### MCP arm
 
-Proposed on 2026-12-11, and not built. In arms B, B′, and C, a hook delivers the text whether or not the agent asks. An MCP client delivers it only when the agent chooses to call a tool, so a pass on the decision rule says nothing about the stdio server in [[spec/v0.3-first-run-and-review-loop]] step 5.
+Proposed on 2026-12-11, updated on 2026-12-12, and not built. In arms B, B′, and C, a hook delivers the text whether or not the agent asks. An MCP client delivers it only when the agent chooses to call a tool, so a pass on the hook comparison says nothing about whether agents voluntarily call MCP tools to prevent broken decisions.
 
-Before that server is built, a fifth arm tests it:
+A fifth arm measures that behavior once [[spec/v0.3-first-run-and-review-loop]] step 5 exists (it informs MCP tool descriptions and accuracy claims rather than gating whether step 5 is built):
 
-- **Setup**: the arm has no hooks, and `AGENTS.md` is the same as in every arm. Claude Code loads one MCP server, a script under `eval/` that offers the three tools of `ply mcp` with their advertised descriptions and answers each call by running the pinned `ply` binary. It isn't product code.
+- **Setup**: the arm has no hooks, and `AGENTS.md` is the same as in every arm. Claude Code loads `ply mcp` (or a script under `eval/` wrapping the pinned `ply` binary) with the advertised read-only tools.
 - **Call rate**: the fraction of edit-task runs that call `ply_context` before the first edit that lands.
-- **Rule**: over the same tasks and the same number of runs, the MCP arm breaks fewer decisions than the baseline by at least the margin. If it doesn't, step 5 is dropped, whatever the hooks do.
-
-The arm runs only after Ply passes the decision rule and users ask for a client that can't run hooks.
+- **Rule**: over the same tasks and the same number of runs, compare broken-decision rates against the baseline to determine whether MCP tool use alone supports an accuracy claim without hooks.
 
 ### Full run
 
