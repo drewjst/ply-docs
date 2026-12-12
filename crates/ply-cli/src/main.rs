@@ -751,7 +751,8 @@ fn git_show_file(root: &Path, commit: &str, rel_path: &str) -> Result<BaseFile> 
 }
 
 /// The settings that `ply.toml` held at `commit`, or the defaults when the
-/// commit has no `ply.toml`.
+/// commit has no `ply.toml`. A `ply.toml` that is a symbolic link is read
+/// through the link, as it is on disk.
 ///
 /// # Errors
 ///
@@ -771,7 +772,14 @@ fn base_config(root: &Path, commit: &str) -> Result<PlyConfig> {
     if tree.stdout.is_empty() {
         return Ok(PlyConfig::default());
     }
-    match git_show_file(root, commit, "ply.toml")? {
+    let mut file = git_show_file(root, commit, "ply.toml")?;
+    // Git stores a link as a file that holds the target's path.
+    if tree.stdout.starts_with(b"120000 ") {
+        if let BaseFile::Text(target) = &file {
+            file = git_show_file(root, commit, target)?;
+        }
+    }
+    match file {
         BaseFile::Missing => bail!("git can't read the file at the base"),
         BaseFile::Binary => bail!("the file at the base isn't text"),
         BaseFile::Text(raw) => PlyConfig::parse(&raw).context("the file at the base doesn't parse"),
@@ -3317,6 +3325,34 @@ mod tests {
         assert_eq!(readable, ["W_DRIFT_SETTING_WEAKENED"]);
         assert_eq!(unreadable, ["W_CONFIG_NOT_COMPARED"]);
         assert_eq!(gate, ExitCode::from(DIFF_GATE_EXIT_CODE));
+    }
+
+    /// Git stores a symbolic link as its target's path, which isn't TOML. If
+    /// `ply diff` parsed that path, every pull request of a repository that
+    /// links its `ply.toml` would fail the gate, and no one could clear it.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_ply_toml_is_compared_through_the_link() {
+        let root = init_fixture_repo("linked-config");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        fs::create_dir_all(root.join("conf")).unwrap();
+        fs::rename(root.join("ply.toml"), root.join("conf/ply.toml")).unwrap();
+        std::os::unix::fs::symlink("conf/ply.toml", root.join("ply.toml")).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "link the config"]);
+        let unchanged = diff_gate(&root, FailOn::Strict);
+
+        fs::write(
+            root.join("conf/ply.toml"),
+            format!("{config}\n[drift]\nbody_drift = \"off\"\n"),
+        )
+        .unwrap();
+        let (_, weakened) = build_diff_report(&root, "main", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(unchanged, ExitCode::SUCCESS);
+        let codes: Vec<_> = weakened.unacknowledged.iter().map(|i| i.code).collect();
+        assert_eq!(codes, ["W_DRIFT_SETTING_WEAKENED"]);
     }
 
     /// The repro from 2026-12-11: after `ply ack`, a hand edit inside a
