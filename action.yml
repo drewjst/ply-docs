@@ -23,7 +23,7 @@ inputs:
     required: false
     default: 'true'
   quiet-when-clean:
-    description: Set to true to skip creating a new comment when nothing documented was touched (still updates an existing Ply comment to all clear).
+    description: Set to true to skip creating a new comment when nothing documented was touched (still updates an existing Ply comment).
     required: false
     default: 'false'
   fail-on:
