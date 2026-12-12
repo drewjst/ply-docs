@@ -15,6 +15,7 @@ use crate::lock::{
 };
 use crate::model::{Anchor, AnchorKind, Document, Evidence};
 use crate::render::{generated_line_ranges, hidden_regions, RegionState, ViewContext};
+use crate::report::join_english;
 use crate::rules::{HashRules, Standing};
 
 /// Declared, and so ordered, from the most severe to the least.
@@ -302,6 +303,21 @@ pub fn verify(
                     Some(format!(
                         "to retire the doc, set `status: {status}` in its own frontmatter"
                     )),
+                );
+            }
+
+            if let Some(reason) = &doc.unread_frontmatter {
+                emit(
+                    &mut report,
+                    Some(Severity::Note),
+                    "N_FRONTMATTER_NOT_READ",
+                    1,
+                    None,
+                    format!("Ply can't read this file's frontmatter, so it took the kind and status from the path: {reason}"),
+                    Some(
+                        "if the frontmatter is for another tool, there is nothing to do; if it's for Ply, correct it"
+                            .to_string(),
+                    ),
                 );
             }
 
@@ -1010,24 +1026,47 @@ fn push_code_root_notes(report: &mut Report, repo_root: &Path, cfg: &PlyConfig) 
     }
 }
 
-/// Notes each preset folder that a listed `docs` leaves out. The list is
-/// exact, so Ply reads none of those docs, and a team that uses OpenSpec
-/// would otherwise see a clean check and never learn why its specs are absent.
+/// Notes each preset whose folders a listed `docs` leaves out. The list is
+/// exact, so Ply reads none of those docs, and a team that uses the preset's
+/// tool would otherwise see a clean check and never learn why its specs are
+/// absent.
 fn push_preset_root_notes(report: &mut Report, repo_root: &Path, cfg: &PlyConfig) {
     if !cfg.project.docs_is_explicit {
         return;
     }
-    for root in cfg.unlisted_preset_roots(repo_root) {
+    for (preset, roots) in cfg.unlisted_presets(repo_root) {
+        let list = |quote: char| {
+            let quoted: Vec<String> = roots.iter().map(|r| format!("{quote}{r}{quote}")).collect();
+            join_english(&quoted)
+        };
+        let (exist, them) = if roots.len() == 1 {
+            ("exists", "it")
+        } else {
+            ("exist", "them")
+        };
+        // `presets = []` would turn off the presets of the tools that the team
+        // does want Ply to read.
+        let others: Vec<String> = cfg
+            .sources
+            .presets
+            .iter()
+            .filter(|p| **p != preset)
+            .map(|p| format!("\"{}\"", p.name()))
+            .collect();
         report.diagnostics.push(Diagnostic {
             severity: Severity::Note,
             code: "N_PRESET_ROOT_NOT_LISTED",
             message: format!(
-                "`{root}` exists and `docs` doesn't list it, so Ply reads no docs in it"
+                "{} {exist} and `docs` doesn't list {them}, so Ply reads no docs in {them}",
+                list('`')
             ),
             path: "ply.toml".to_string(),
             line: 0,
             help: Some(format!(
-                "add \"{root}\" to `docs` in `[project]`, or set `presets = []` in `[sources]` to leave it out without this note"
+                "add {} to `docs` in `[project]`, or turn off only the `{}` preset with `presets = [{}]` in `[sources]` to leave {them} out without this note",
+                list('"'),
+                preset.name(),
+                others.join(", ")
             )),
             doc: None,
             anchor: None,

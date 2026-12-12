@@ -160,7 +160,7 @@ impl KnowledgeGraph {
     /// an error. A repository under review must not pull a file from outside
     /// itself into a check, a context bundle, or a published `ply build`.
     pub fn build_from_repo(repo_root: &Path, cfg: &PlyConfig) -> Result<Self> {
-        let rules = cfg.sources.doc_rules();
+        let rules = cfg.sources.doc_rules(repo_root);
         let docs = doc_files(repo_root, &cfg.doc_roots(repo_root))?
             .iter()
             .map(|path| parse_document_with(repo_root, path, &rules))

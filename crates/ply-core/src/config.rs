@@ -7,7 +7,7 @@ use ply_ast::path_matches;
 use serde::{Deserialize, Serialize};
 
 use crate::config_diff::plain_root;
-use crate::sources::SourcesConfig;
+use crate::sources::{Preset, SourcesConfig};
 
 // Every section rejects keys it doesn't know. A misspelled key such as
 // `doc = ["design"]` would otherwise be ignored, the default doc roots would
@@ -225,8 +225,9 @@ impl PlyConfig {
 
 impl PlyConfig {
     /// The doc roots to walk. A `docs` that `ply.toml` lists is exact. The
-    /// default roots also get the root of each enabled preset whose folders
-    /// exist, so a repository with no preset folder gets exactly the defaults.
+    /// default roots also get the folders of each enabled preset whose tool the
+    /// repository uses, so a repository that uses none gets exactly the
+    /// defaults.
     pub fn doc_roots(&self, repo_root: &Path) -> Vec<String> {
         let mut roots = self.project.docs.clone();
         if !self.project.docs_is_explicit {
@@ -235,23 +236,32 @@ impl PlyConfig {
         roots
     }
 
-    /// The root of each enabled preset whose folders exist, when no entry of
-    /// `docs` covers it or names a folder inside it. An entry inside it, such
-    /// as `openspec/specs`, means that the author chose which part to read.
+    /// The folders of [`PlyConfig::unlisted_presets`], in one list.
     pub fn unlisted_preset_roots(&self, repo_root: &Path) -> Vec<String> {
-        let mut unlisted: Vec<String> = Vec::new();
-        for preset in &self.sources.presets {
-            let root = preset.root();
-            let present = preset
-                .markers()
-                .iter()
-                .any(|marker| repo_root.join(marker).is_dir());
-            let listed = self.project.docs.iter().any(|r| {
+        self.unlisted_presets(repo_root)
+            .into_iter()
+            .flat_map(|(_, roots)| roots)
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Each enabled preset that `docs` leaves out, with its folders that exist.
+    /// An entry of `docs` that covers one of a preset's folders, or names a
+    /// folder inside one, such as `openspec/specs`, means that the author chose
+    /// which part to read.
+    pub fn unlisted_presets(&self, repo_root: &Path) -> Vec<(Preset, Vec<&'static str>)> {
+        let listed = |root: &&str| {
+            self.project.docs.iter().any(|r| {
                 let listed = plain_root(r);
                 path_matches(Path::new(root), &listed) || path_matches(Path::new(&listed), root)
-            });
-            if present && !listed && !unlisted.iter().any(|r| r == root) {
-                unlisted.push(root.to_string());
+            })
+        };
+        let mut unlisted: Vec<(Preset, Vec<&'static str>)> = Vec::new();
+        for preset in &self.sources.presets {
+            let roots = preset.roots_in(repo_root);
+            let seen = unlisted.iter().any(|(p, _)| p == preset);
+            if !roots.is_empty() && !seen && !roots.iter().any(listed) {
+                unlisted.push((*preset, roots));
             }
         }
         unlisted

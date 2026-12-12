@@ -2853,30 +2853,42 @@ mod tests {
     }
 
     /// `ply init` lists the doc roots in `ply.toml`, and a listed `docs` is
-    /// exact. Without the OpenSpec folder in that list, running `ply init`
+    /// exact. Without a preset's folders in that list, running `ply init`
     /// would take the specs that Ply read a moment before out of every check.
     #[test]
-    fn cmd_init_keeps_reading_the_openspec_folder() {
-        for (name, spec, expected) in [
-            ("with", Some("openspec/specs/pay/spec.md"), true),
-            ("unrelated", Some("openspec/notes.md"), false),
-            ("without", None, false),
-        ] {
-            let root = env::temp_dir().join(format!(
-                "ply-cli-init-openspec-{name}-{}",
-                std::process::id()
-            ));
+    fn cmd_init_keeps_reading_a_presets_folders() {
+        let cases: [(&str, &[&str], &[&str]); 6] = [
+            ("openspec", &["openspec/specs/pay/spec.md"], &["openspec"]),
+            ("unrelated", &["openspec/notes.md"], &[]),
+            ("without", &[], &[]),
+            (
+                "speckit",
+                &["specs/001-pay/spec.md", ".specify/memory/constitution.md"],
+                &["specs", ".specify/memory"],
+            ),
+            (
+                "kiro",
+                &[".kiro/specs/pay/requirements.md", ".kiro/steering/tech.md"],
+                &[".kiro/specs", ".kiro/steering"],
+            ),
+            ("own-specs", &["specs/001-pay/spec.md"], &[]),
+        ];
+        for (name, specs, expected) in cases {
+            let root =
+                env::temp_dir().join(format!("ply-cli-init-preset-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(root.join("src")).unwrap();
             fs::write(root.join("src/lib.rs"), "pub fn pay() {}\n").unwrap();
-            if let Some(spec) = spec {
+            for spec in specs {
                 let path = root.join(spec);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, "# Pay\n\n[[sym:pay]] pays.\n").unwrap();
             }
             let docs = |cfg: &PlyConfig| {
                 let kg = KnowledgeGraph::build_from_repo(&root, cfg).unwrap();
-                kg.docs.keys().cloned().collect::<Vec<_>>()
+                let mut ids = kg.docs.keys().cloned().collect::<Vec<_>>();
+                ids.sort();
+                ids
             };
             let before = docs(&PlyConfig::load_or_default(&root).unwrap());
             assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
@@ -2885,12 +2897,28 @@ mod tests {
             let codes = check_codes(&root);
             fs::remove_dir_all(&root).unwrap();
 
-            assert_eq!(before.len(), usize::from(expected), "{name}");
+            assert_eq!(before.len(), expected.len(), "{name}");
             assert_eq!(after, before, "{name}");
-            let listed = cfg.project.docs.iter().any(|r| r == "openspec");
-            assert_eq!(listed, expected, "{name}: {:?}", cfg.project.docs);
+            assert_eq!(cfg.project.docs[3..], *expected, "{name}");
             assert!(!codes.contains(&"N_PRESET_ROOT_NOT_LISTED"), "{codes:?}");
         }
+    }
+
+    /// A `presets` list is exact, so a `ply.toml` that listed today's presets
+    /// would turn off each one that a later version of Ply adds, and the team
+    /// never chose that.
+    #[test]
+    fn cmd_init_leaves_presets_to_the_default() {
+        let root = env::temp_dir().join(format!("ply-cli-init-presets-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(cmd_init(&root).unwrap(), ExitCode::SUCCESS);
+        let written = fs::read_to_string(root.join("ply.toml")).unwrap();
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(!written.contains("presets ="), "{written}");
+        assert_eq!(cfg.sources, PlyConfig::default().sources);
     }
 
     /// The first-run gap: `ply init` in a Go module with its code at the

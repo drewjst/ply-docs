@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::model::{
     Anchor, AnchorKind, Authority, DocFrontmatter, DocKind, DocStatus, Document, GraphQueryBlock,
 };
-use crate::sources::DocRules;
+use crate::sources::{DocRules, Preset};
 
 /// Parses a Markdown document (with optional YAML frontmatter) into a typed Ply `Document`.
 pub fn parse_document(repo_root: &Path, abs_path: &Path) -> Result<Document> {
@@ -40,9 +40,32 @@ pub fn parse_document_str(rel_path: &Path, raw: &str) -> Result<Document> {
 /// Parses Markdown text. Frontmatter wins over the matching rule field by
 /// field, and a field that neither sets takes the default: the kind from the
 /// folder names, and the status `active`.
+///
+/// # Errors
+///
+/// Frontmatter that Ply can't read is an error, except in a folder that a
+/// preset reads. The frontmatter there can be another tool's, such as one with
+/// `kind: Flow`, and one such file must not stop every check. Ply then reads
+/// the file as if it had no frontmatter, and `ply check` says so in a note. If
+/// the frontmatter declares a binding doc, it's an error there too, because a
+/// misspelled field must not make the doc advisory.
 pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> Result<Document> {
-    let (frontmatter, body, body_line_offset) = split_frontmatter(raw)
-        .with_context(|| format!("could not read the frontmatter of {}", rel_path.display()))?;
+    let preset = rules.preset_of(rel_path);
+    let mut unread_frontmatter = None;
+    let (frontmatter, body, body_line_offset) = match split_frontmatter(raw) {
+        Ok(parts) => parts,
+        Err(err) => {
+            let (yaml, body, offset) = frontmatter_block(raw);
+            if preset.is_none() || declares_binding(yaml.unwrap_or_default()) {
+                return Err(err.context(format!(
+                    "could not read the frontmatter of {}",
+                    rel_path.display()
+                )));
+            }
+            unread_frontmatter = Some(format!("{err:#}"));
+            (DocFrontmatter::default(), body, offset)
+        }
+    };
     let rule = rules.matching(rel_path);
 
     let fallback_id = rel_path
@@ -89,7 +112,7 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
         }
     }
 
-    let (title, inline_anchors, query_blocks) = scan_markdown_body(body, body_line_offset);
+    let (title, inline_anchors, query_blocks) = scan_markdown_body(body, body_line_offset, preset);
     anchors.extend(inline_anchors);
 
     let title = title.unwrap_or_else(|| id.clone());
@@ -121,6 +144,8 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
         locked,
         rule: rule.map(|r| r.path.clone()),
         refused_status,
+        preset,
+        unread_frontmatter,
     })
 }
 
@@ -132,12 +157,53 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
 const MAX_FLOW_OPENERS: usize = 1024;
 
 fn split_frontmatter(raw: &str) -> Result<(DocFrontmatter, &str, usize)> {
+    let (yaml, body, offset) = frontmatter_block(raw);
+    let yaml_str = yaml.unwrap_or_default();
+    let openers = yaml_str
+        .bytes()
+        .filter(|b| matches!(b, b'[' | b'{'))
+        .count();
+    if openers > MAX_FLOW_OPENERS {
+        bail!(
+            "the frontmatter has {openers} `[` and `{{` characters, and Ply reads at most \
+             {MAX_FLOW_OPENERS}: the YAML parser's time grows with the square of their nesting"
+        );
+    }
+    let fm = if yaml_str.trim().is_empty() {
+        DocFrontmatter::default()
+    } else {
+        // The opening `---` is line 1 of the file. A newline before the YAML
+        // makes the line in an error match the file's.
+        serde_yaml::from_str(&format!("\n{yaml_str}")).context("invalid YAML frontmatter")?
+    };
+    Ok((fm, body, offset))
+}
+
+/// True when the text of a frontmatter block declares a binding doc, with
+/// `kind: invariant`, `kind: contract`, or `authority: binding`. It reads
+/// words and not YAML, because it answers for blocks that don't parse.
+fn declares_binding(yaml: &str) -> bool {
+    let words: Vec<&str> = yaml
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.windows(2).any(|pair| {
+        matches!(
+            pair,
+            ["kind", "invariant" | "contract"] | ["authority", "binding"]
+        )
+    })
+}
+
+/// The text of a doc's YAML block, if it has one, the body after it, and the
+/// number of lines before the body.
+fn frontmatter_block(raw: &str) -> (Option<&str>, &str, usize) {
     let normalized = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let Some(rest) = normalized
         .strip_prefix("---\n")
         .or_else(|| normalized.strip_prefix("---\r\n"))
     else {
-        return Ok((DocFrontmatter::default(), normalized, 0));
+        return (None, normalized, 0);
     };
 
     let mut pos = 0usize;
@@ -156,32 +222,13 @@ fn split_frontmatter(raw: &str) -> Result<(DocFrontmatter, &str, usize)> {
             } else {
                 ""
             };
-            let offset = 1 + yaml_lines + 1;
-            let openers = yaml_str
-                .bytes()
-                .filter(|b| matches!(b, b'[' | b'{'))
-                .count();
-            if openers > MAX_FLOW_OPENERS {
-                bail!(
-                    "the frontmatter has {openers} `[` and `{{` characters, and Ply reads at most \
-                     {MAX_FLOW_OPENERS}: the YAML parser's time grows with the square of their nesting"
-                );
-            }
-            let fm = if yaml_str.trim().is_empty() {
-                DocFrontmatter::default()
-            } else {
-                // The opening `---` is line 1 of the file. A newline before
-                // the YAML makes the line in an error match the file's.
-                serde_yaml::from_str(&format!("\n{yaml_str}"))
-                    .context("invalid YAML frontmatter")?
-            };
-            return Ok((fm, body, offset));
+            return (Some(yaml_str), body, 1 + yaml_lines + 1);
         }
         yaml_lines += 1;
         pos = next_pos;
     }
 
-    Ok((DocFrontmatter::default(), normalized, 0))
+    (None, normalized, 0)
 }
 
 /// Infers a doc kind from the names of the directories that contain the file.
@@ -247,6 +294,7 @@ pub(crate) fn heading_level(trimmed: &str) -> Option<usize> {
 fn scan_markdown_body(
     body: &str,
     line_offset: usize,
+    preset: Option<Preset>,
 ) -> (Option<String>, Vec<Anchor>, Vec<GraphQueryBlock>) {
     let mut title = None;
     let mut current_section: Option<String> = None;
@@ -263,7 +311,9 @@ fn scan_markdown_body(
         .into_iter()
         .peekable();
     let layout = Layout::of(body);
-    let mut spans = spans_in(body, &layout.literal).into_iter().peekable();
+    let mut spans = spans_in(body, &layout.literal, preset)
+        .into_iter()
+        .peekable();
     let mut headings = layout.headings.into_iter().peekable();
     let mut line_spans = Vec::new();
     let mut line_end = 0;
@@ -356,12 +406,23 @@ pub const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
 ///   opening pair belong to the target, as in `[[[x]y]]`.
 /// - The text between the brackets must be an anchor token: see
 ///   [`parse_anchor_token`].
-pub fn anchor_spans(body: &str) -> Vec<Range<usize>> {
-    spans_in(body, &Layout::of(body).literal)
+/// - In a doc that the Kiro preset reads, `#[[file:x]]` and `#[[folder:x]]`
+///   are Kiro's references. Kiro gives the agent the file's text as it is, so
+///   there is nothing for the doc to drift from, and Kiro resolves the path.
+///
+/// `preset` is [`Document::preset`] of the doc that holds `body`.
+pub fn anchor_spans(body: &str, preset: Option<Preset>) -> Vec<Range<usize>> {
+    spans_in(body, &Layout::of(body).literal, preset)
+}
+
+/// True when the brackets in `span` are a reference that Kiro resolves.
+fn is_kiro_reference(body: &str, span: &Range<usize>) -> bool {
+    let text = span_text(body, span);
+    body[..span.start].ends_with('#') && (text.starts_with("file:") || text.starts_with("folder:"))
 }
 
 /// The anchor spans of `body`, given its literal ranges.
-fn spans_in(body: &str, literal: &[Range<usize>]) -> Vec<Range<usize>> {
+fn spans_in(body: &str, literal: &[Range<usize>], preset: Option<Preset>) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut line_start = 0;
     for line in body.split_inclusive('\n') {
@@ -398,6 +459,9 @@ fn spans_in(body: &str, literal: &[Range<usize>]) -> Vec<Range<usize>> {
             let span = at..line_start + end;
             from = end;
             if overlaps(literal, &span) {
+                continue;
+            }
+            if preset == Some(Preset::Kiro) && is_kiro_reference(body, &span) {
                 continue;
             }
             if parse_anchor_token(span_text(body, &span), 0, None).is_some() {

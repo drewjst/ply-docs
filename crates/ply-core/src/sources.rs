@@ -6,19 +6,31 @@
 //! folder to the fields that frontmatter would set. Frontmatter still wins
 //! field by field. No rule can make a doc binding (ADR-002, decision 6), and
 //! none can unlock or retire a binding doc.
+//!
+//! A preset is the built-in rules for one tool. It applies only in a
+//! repository that uses the tool, which Ply tells from the tool's folders.
 
+use std::fs;
 use std::path::Path;
 
+use ply_ast::path_matches;
 use serde::{Deserialize, Serialize};
 
+use crate::config_diff::plain_root;
 use crate::model::{Authority, DocKind, DocStatus};
 
 /// The `[sources]` table of `ply.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourcesConfig {
-    /// Built-in rule sets, tested after `rules`, in this order.
-    #[serde(default = "default_presets")]
+    /// Built-in rule sets, tested after `rules`, in this order. `ply init`
+    /// leaves the default out of the `ply.toml` that it writes: a file that
+    /// listed today's presets would turn off each one that a later version of
+    /// Ply adds.
+    #[serde(
+        default = "default_presets",
+        skip_serializing_if = "is_default_presets"
+    )]
     pub presets: Vec<Preset>,
     /// The repository's own rules, tested first, in file order.
     #[serde(default)]
@@ -35,17 +47,34 @@ impl Default for SourcesConfig {
 }
 
 fn default_presets() -> Vec<Preset> {
-    vec![Preset::OpenSpec]
+    vec![Preset::OpenSpec, Preset::SpecKit, Preset::Kiro]
+}
+
+fn is_default_presets(presets: &[Preset]) -> bool {
+    presets == default_presets()
 }
 
 impl SourcesConfig {
-    /// Every rule in match order: the repository's rules, then each preset's.
-    pub fn doc_rules(&self) -> DocRules {
+    /// Every rule in match order: the repository's rules, then each preset's
+    /// rules for the folders that `repo_root` has. A preset's rules are left
+    /// out elsewhere, because a folder such as `specs/` can belong to a
+    /// repository that doesn't use the preset's tool.
+    pub fn doc_rules(&self, repo_root: &Path) -> DocRules {
         let mut rules = self.rules.clone();
+        let mut preset_roots = Vec::new();
         for preset in &self.presets {
-            rules.extend(preset.rules());
+            let roots = preset.roots_in(repo_root);
+            rules.extend(preset.rules().into_iter().filter(|rule| {
+                roots
+                    .iter()
+                    .any(|root| path_matches(Path::new(&rule.path), root))
+            }));
+            preset_roots.extend(roots.into_iter().map(|root| (*preset, root)));
         }
-        DocRules { rules }
+        DocRules {
+            rules,
+            preset_roots,
+        }
     }
 }
 
@@ -57,50 +86,119 @@ pub enum Preset {
     /// holds in-flight changes, and `openspec/changes/archive/` holds changes
     /// that shipped.
     OpenSpec,
+    /// GitHub Spec Kit: each folder in `specs/` holds one feature's `spec.md`,
+    /// plan, and tasks, and `.specify/memory/` holds the constitution.
+    SpecKit,
+    /// Kiro: each folder in `.kiro/specs/` holds one spec, and
+    /// `.kiro/steering/` holds guidance for the agent.
+    Kiro,
 }
 
 impl Preset {
-    /// The doc root that this preset's rules match under.
-    pub fn root(self) -> &'static str {
+    /// The name that `presets` in `ply.toml` lists.
+    pub fn name(self) -> &'static str {
         match self {
             Preset::OpenSpec => "openspec",
+            Preset::SpecKit => "speckit",
+            Preset::Kiro => "kiro",
         }
     }
 
-    /// Folders whose presence adds [`Preset::root`] to the doc roots.
-    pub fn markers(self) -> &'static [&'static str] {
+    /// The preset's folders that `repo_root` has, each a doc root. The list is
+    /// empty in a repository that doesn't use the tool.
+    ///
+    /// Only Spec Kit keeps docs in a folder whose name says nothing about the
+    /// tool. `.specify/` shows that a repository uses Spec Kit, and not that
+    /// its `specs/` is Spec Kit's, so one feature folder must hold a `spec.md`.
+    pub fn roots_in(self, repo_root: &Path) -> Vec<&'static str> {
+        let is_dir = |path: &&str| repo_root.join(path).is_dir();
         match self {
-            Preset::OpenSpec => &["openspec/specs", "openspec/changes"],
+            Preset::OpenSpec => {
+                let used = ["openspec/specs", "openspec/changes"].iter().any(is_dir);
+                used.then_some("openspec").into_iter().collect()
+            }
+            Preset::SpecKit => {
+                let features = repo_root.join(".specify").is_dir()
+                    && holds_feature_specs(&repo_root.join("specs"));
+                let mut roots: Vec<&'static str> =
+                    features.then_some("specs").into_iter().collect();
+                // Spec Kit's README once drew the feature folders in here.
+                roots.extend(
+                    [".specify/specs", ".specify/memory"]
+                        .iter()
+                        .filter(|p| is_dir(p)),
+                );
+                roots
+            }
+            Preset::Kiro => [".kiro/specs", ".kiro/steering"]
+                .into_iter()
+                .filter(|p| is_dir(p))
+                .collect(),
         }
     }
 
-    /// The preset's rules, in match order. No rule names `proposal.md`,
-    /// `design.md`, or `tasks.md`, because an OpenSpec custom schema can
-    /// rename them. Folder positions are the same in every schema.
+    /// The preset's rules, in match order. Each path starts with one of the
+    /// folders that [`Preset::roots_in`] returns.
+    ///
+    /// Spec Kit and Kiro record nowhere that a spec is finished, so their
+    /// rules leave every spec active. The file that states what a feature must
+    /// do is the spec, and every other file is a plain doc. Without that rule,
+    /// the folder names would decide: each plan and task list in `specs/` would
+    /// be a spec, and a file in `.kiro/steering/contracts/` would be a contract,
+    /// which `ply context` gives an agent whatever file it edits.
     pub fn rules(self) -> Vec<DocRule> {
+        let rule = |path: &str, kind, status, lock| DocRule {
+            path: path.to_string(),
+            kind,
+            status,
+            lock,
+        };
+        let doc = |path| rule(path, Some(DocKind::Doc), Some(DocStatus::Active), None);
+        let spec = |path| rule(path, Some(DocKind::Spec), Some(DocStatus::Active), None);
         match self {
+            // No rule names `proposal.md`, `design.md`, or `tasks.md`, because
+            // an OpenSpec custom schema can rename them. Folder positions are
+            // the same in every schema.
             Preset::OpenSpec => vec![
-                DocRule {
-                    path: "openspec/changes/archive/**".to_string(),
-                    kind: None,
-                    status: Some(DocStatus::Archived),
-                    lock: None,
-                },
-                DocRule {
-                    path: "openspec/changes/**".to_string(),
-                    kind: None,
-                    status: Some(DocStatus::Proposed),
-                    lock: Some(false),
-                },
-                DocRule {
-                    path: "openspec/specs/**/spec.md".to_string(),
-                    kind: Some(DocKind::Spec),
-                    status: Some(DocStatus::Active),
-                    lock: None,
-                },
+                rule(
+                    "openspec/changes/archive/**",
+                    None,
+                    Some(DocStatus::Archived),
+                    None,
+                ),
+                rule(
+                    "openspec/changes/**",
+                    None,
+                    Some(DocStatus::Proposed),
+                    Some(false),
+                ),
+                spec("openspec/specs/**/spec.md"),
+            ],
+            Preset::SpecKit => vec![
+                spec("specs/**/spec.md"),
+                doc("specs/**"),
+                spec(".specify/specs/**/spec.md"),
+                doc(".specify/specs/**"),
+                doc(".specify/memory/**"),
+            ],
+            Preset::Kiro => vec![
+                spec(".kiro/specs/**/requirements.md"),
+                // A bugfix spec has this file in place of `requirements.md`.
+                spec(".kiro/specs/**/bugfix.md"),
+                doc(".kiro/specs/**"),
+                doc(".kiro/steering/**"),
             ],
         }
     }
+}
+
+/// True when a folder directly in `specs` holds a `spec.md`.
+fn holds_feature_specs(specs: &Path) -> bool {
+    fs::read_dir(specs).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().join("spec.md").is_file())
+    })
 }
 
 /// One validated rule. Build one from `ply.toml`, where validation rejects a
@@ -171,6 +269,8 @@ impl TryFrom<RawDocRule> for DocRule {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocRules {
     rules: Vec<DocRule>,
+    /// Each folder that a preset reads in this repository.
+    preset_roots: Vec<(Preset, &'static str)>,
 }
 
 impl DocRules {
@@ -182,12 +282,18 @@ impl DocRules {
     /// The first rule that matches `rel_path`, a path relative to the
     /// repository root.
     pub fn matching(&self, rel_path: &Path) -> Option<&DocRule> {
-        let path = rel_path.to_string_lossy().replace('\\', "/");
-        let mut path = path.as_str();
-        while let Some(rest) = path.strip_prefix("./") {
-            path = rest;
-        }
-        self.rules.iter().find(|r| glob_matches(&r.path, path))
+        let path = plain_root(&rel_path.to_string_lossy());
+        self.rules.iter().find(|r| glob_matches(&r.path, &path))
+    }
+
+    /// The preset whose folder holds `rel_path`, whether or not one of the
+    /// repository's own rules matches the file first.
+    pub fn preset_of(&self, rel_path: &Path) -> Option<Preset> {
+        let path = plain_root(&rel_path.to_string_lossy());
+        self.preset_roots
+            .iter()
+            .find(|(_, root)| path_matches(Path::new(&path), root))
+            .map(|(preset, _)| *preset)
     }
 }
 
@@ -313,37 +419,27 @@ mod tests {
         assert!(validate_glob("openspec/changes/archive/**").is_ok());
     }
 
+    /// Only the default is left out of a written `ply.toml`. A list that a team
+    /// chose, such as none, must survive being written and read again.
     #[test]
-    fn repository_rules_come_before_preset_rules() {
-        let cfg: SourcesConfig =
-            toml::from_str("[[rules]]\npath = \"openspec/changes/keep/**\"\nstatus = \"active\"\n")
-                .unwrap();
-        let rules = cfg.doc_rules();
-        let rule = |p: &str| rules.matching(Path::new(p)).map(|r| r.path.as_str());
-        assert_eq!(
-            rule("openspec/changes/keep/proposal.md"),
-            Some("openspec/changes/keep/**")
-        );
-        assert_eq!(
-            rule("openspec/changes/archive/2025-01-01-x/proposal.md"),
-            Some("openspec/changes/archive/**")
-        );
-        assert_eq!(
-            rule("openspec/changes/x/tasks.md"),
-            Some("openspec/changes/**")
-        );
-        assert_eq!(
-            rule("./openspec/specs/a/spec.md"),
-            Some("openspec/specs/**/spec.md")
-        );
-        assert_eq!(rule("docs/guide.md"), None);
+    fn a_chosen_presets_list_is_written_out() {
+        for raw in ["presets = []\n", "presets = [\"kiro\"]\n"] {
+            let cfg: SourcesConfig = toml::from_str(raw).unwrap();
+            let written = toml::to_string(&cfg).unwrap();
+            assert!(written.contains(raw.trim()), "{written}");
+            assert_eq!(toml::from_str::<SourcesConfig>(&written).unwrap(), cfg);
+        }
+    }
 
-        let off: SourcesConfig = toml::from_str("presets = []\n").unwrap();
-        assert_eq!(
-            off.doc_rules()
-                .matching(Path::new("openspec/changes/x/tasks.md")),
-            None
-        );
+    /// `ply check` tells a team to write a preset's name in `ply.toml`, so the
+    /// name that it prints must be the one that loads.
+    #[test]
+    fn each_presets_name_is_the_one_that_ply_toml_reads() {
+        for preset in default_presets() {
+            let raw = format!("presets = [\"{}\"]\n", preset.name());
+            let cfg: SourcesConfig = toml::from_str(&raw).unwrap();
+            assert_eq!(cfg.presets, [preset]);
+        }
     }
 
     #[test]
@@ -365,6 +461,7 @@ mod tests {
 /// the lock, and the check, as `ply check` and `ply ack` run them.
 #[cfg(test)]
 mod repo_tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -437,7 +534,7 @@ mod repo_tests {
         }
     }
 
-    /// The same config with the OpenSpec preset off, which is how Ply read
+    /// The same config with every preset off, which is how Ply read
     /// every doc before path rules existed.
     fn without_rules(cfg: &PlyConfig) -> PlyConfig {
         let mut off = cfg.clone();
@@ -460,14 +557,14 @@ mod repo_tests {
         assert_eq!(before.status, DocStatus::Active);
         assert!(!before.is_inactive());
 
-        let rules = SourcesConfig::default().doc_rules();
+        let repo = Repo::new("archived");
+        repo.write(&path.to_string_lossy(), raw);
+        let rules = SourcesConfig::default().doc_rules(&repo.root);
         let doc = parse_document_str_with(path, raw, &rules).unwrap();
         assert_eq!(doc.status, DocStatus::Archived);
         assert!(doc.is_inactive());
 
         // The same through discovery, in a repository with no `ply.toml`.
-        let repo = Repo::new("archived");
-        repo.write(&path.to_string_lossy(), raw);
         let cfg = repo.cfg();
         let kg = repo.graph(&cfg);
         let doc = &kg.docs["openspec/changes/archive/2025-01-01-add-refunds/proposal"];
@@ -563,7 +660,9 @@ mod repo_tests {
     /// in what the file leaves unsaid.
     #[test]
     fn frontmatter_overrides_the_matching_rule() {
-        let rules = SourcesConfig::default().doc_rules();
+        let repo = Repo::new("frontmatter");
+        repo.write("openspec/specs/billing/spec.md", "# Billing\n");
+        let rules = SourcesConfig::default().doc_rules(&repo.root);
         let parse =
             |path: &str, raw: &str| parse_document_str_with(Path::new(path), raw, &rules).unwrap();
 
@@ -601,13 +700,56 @@ mod repo_tests {
         assert_eq!(binding.status, DocStatus::Proposed);
     }
 
-    /// `inv/zero-ceremony`: a repository that never heard of path rules must
-    /// see no difference. The decoy folder `docs/changes/archive/` catches a
-    /// rule that matches a folder name anywhere instead of from the root.
     #[test]
-    fn repo_without_ply_toml_or_openspec_is_unchanged() {
+    fn repository_rules_come_before_preset_rules() {
+        let repo = Repo::new("rule-order");
+        repo.write("openspec/specs/a/spec.md", "# A\n");
+        let cfg: SourcesConfig =
+            toml::from_str("[[rules]]\npath = \"openspec/changes/keep/**\"\nstatus = \"active\"\n")
+                .unwrap();
+        let rules = cfg.doc_rules(&repo.root);
+        let rule = |p: &str| rules.matching(Path::new(p)).map(|r| r.path.as_str());
+        assert_eq!(
+            rule("openspec/changes/keep/proposal.md"),
+            Some("openspec/changes/keep/**")
+        );
+        assert_eq!(
+            rule("openspec/changes/archive/2025-01-01-x/proposal.md"),
+            Some("openspec/changes/archive/**")
+        );
+        assert_eq!(
+            rule("openspec/changes/x/tasks.md"),
+            Some("openspec/changes/**")
+        );
+        assert_eq!(
+            rule("./openspec/specs/a/spec.md"),
+            Some("openspec/specs/**/spec.md")
+        );
+        assert_eq!(rule("docs/guide.md"), None);
+
+        let off: SourcesConfig = toml::from_str("presets = []\n").unwrap();
+        assert_eq!(
+            off.doc_rules(&repo.root)
+                .matching(Path::new("openspec/changes/x/tasks.md")),
+            None
+        );
+    }
+
+    /// `inv/zero-ceremony`: a repository that uses none of the presets' tools
+    /// must see no difference. Each decoy catches a preset that claims too
+    /// much: `docs/changes/archive/` a rule that matches a folder name
+    /// anywhere instead of from the root, `docs/.kiro/` the same for discovery,
+    /// `specs/` at the root a Spec Kit preset that goes by the folder's name,
+    /// and `#[[sym:...]]` and `#[[file:...]]` Kiro's syntax read everywhere.
+    #[test]
+    fn repo_that_uses_no_presets_tool_is_unchanged() {
         let repo = Repo::new("unchanged");
         repo.write("docs/guide.md", "# Guide\n\nPlain Markdown.\n");
+        repo.write("docs/.kiro/specs/a/requirements.md", "# A\n");
+        repo.write("docs/refs.md", "# Refs\n\n#[[file:src/lib.rs]]\n");
+        repo.write("specs/001-login/spec.md", "# Login\n");
+        repo.write("specs/001-login/plan.md", "# Plan\n");
+        repo.write("specs/001-login/contracts/api.md", "# API\n");
         repo.write(
             "docs/changes/archive/old.md",
             "# Old change\n\nUses [[sym:charge]].\n",
@@ -617,36 +759,258 @@ mod repo_tests {
             "---\nid: inv/charge\nkind: invariant\n---\n# Charge\n\n[[sym:charge]] never goes negative.\n",
         );
         repo.write("docs/specs/refunds.md", "# Refunds\n");
-        let cfg = repo.cfg();
-        let off = without_rules(&cfg);
+        assert_eq!(repo.cfg().doc_roots(&repo.root), ["docs", "rfcs", "adrs"]);
 
-        assert_eq!(cfg.doc_roots(&repo.root), ["docs", "rfcs", "adrs"]);
-        assert_eq!(cfg.doc_roots(&repo.root), off.doc_roots(&repo.root));
+        // With no `ply.toml`, and with one that lists the team's own `specs/`.
+        for (ply_toml, docs) in [(None, 6), (Some("docs = [\"docs\", \"specs\"]"), 9)] {
+            if let Some(line) = ply_toml {
+                repo.write("ply.toml", &format!("[project]\n{line}\n"));
+            }
+            let cfg = repo.cfg();
+            let off = without_rules(&cfg);
+            assert_eq!(cfg.doc_roots(&repo.root), off.doc_roots(&repo.root));
 
-        let as_json = |kg: &KnowledgeGraph| {
-            kg.sorted_docs()
-                .iter()
-                .map(|d| serde_json::to_value(d).unwrap())
-                .collect::<Vec<_>>()
+            let as_json = |kg: &KnowledgeGraph| {
+                kg.sorted_docs()
+                    .iter()
+                    .map(|d| serde_json::to_value(d).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let (on_kg, off_kg) = (repo.graph(&cfg), repo.graph(&off));
+            assert_eq!(as_json(&on_kg), as_json(&off_kg));
+            assert_eq!(on_kg.docs.len(), docs);
+            for doc in on_kg.docs.values() {
+                assert!(doc.locked && doc.rule.is_none(), "{}", doc.id);
+                assert!(!doc.is_inactive(), "{}", doc.id);
+            }
+
+            let lock = repo.lock(&cfg);
+            assert_eq!(lock, repo.lock(&off));
+            assert_eq!(lock.binds.len(), 2);
+            assert_eq!(lock.files.len(), 1);
+            assert_eq!(lock.docs.len(), 1);
+
+            let state = LockState::Loaded(lock);
+            let (on, off_report) = (repo.check(&cfg, &state), repo.check(&off, &state));
+            assert_eq!(codes(&on), codes(&off_report));
+            assert!(on.diagnostics.is_empty(), "{:?}", codes(&on));
+            assert_eq!(on.verified_anchors, off_report.verified_anchors);
+        }
+    }
+
+    /// What Ply must make of one file in a tool's folders.
+    type Expected = (&'static str, DocKind);
+
+    /// A repository of each tool, as the tool lays it out, with no `ply.toml`.
+    /// Read by folder name alone, each task list would be a card on the spec
+    /// board, and a file in `steering/contracts/` would be in every bundle.
+    #[test]
+    fn spec_kit_and_kiro_specs_are_read_with_no_ply_toml() {
+        let spec_kit: &[Expected] = &[
+            ("specs/001-refunds/spec.md", DocKind::Spec),
+            ("specs/001-refunds/plan.md", DocKind::Doc),
+            ("specs/001-refunds/tasks.md", DocKind::Doc),
+            ("specs/001-refunds/contracts/api.md", DocKind::Doc),
+            ("specs/001-refunds/checklists/requirements.md", DocKind::Doc),
+            ("specs/billing/002-invoices/spec.md", DocKind::Spec),
+            (".specify/specs/003-old/spec.md", DocKind::Spec),
+            (".specify/specs/003-old/contracts/api.md", DocKind::Doc),
+            (".specify/memory/constitution.md", DocKind::Doc),
+            (".specify/memory/contracts/a.md", DocKind::Doc),
+        ];
+        let kiro: &[Expected] = &[
+            (".kiro/specs/refunds/requirements.md", DocKind::Spec),
+            (".kiro/specs/refunds/design.md", DocKind::Doc),
+            (".kiro/specs/refunds/tasks.md", DocKind::Doc),
+            (".kiro/specs/refunds/contracts/api.md", DocKind::Doc),
+            (".kiro/specs/double-charge/bugfix.md", DocKind::Spec),
+            (".kiro/steering/product.md", DocKind::Doc),
+            (".kiro/steering/contracts/a.md", DocKind::Doc),
+        ];
+        // Templates and agent instructions aren't docs about the code.
+        let unread = [
+            ".specify/templates/spec-template.md",
+            ".kiro/settings/templates/specs/requirements.md",
+            ".kiro/skills/deploy/SKILL.md",
+        ];
+        for (name, files) in [("spec-kit", spec_kit), ("kiro", kiro)] {
+            let repo = Repo::new(name);
+            for (path, _) in files {
+                repo.write(path, "# Title\n\n[[sym:charge]]\n");
+            }
+            for path in unread {
+                // `.specify/` is in both, as in a repository that tried both.
+                repo.write(path, "# [TITLE]\n\n[[sym:gone]]\n");
+            }
+
+            let cfg = repo.cfg();
+            let kg = repo.graph(&cfg);
+            let got: BTreeMap<String, DocKind> = kg
+                .docs
+                .values()
+                .map(|d| (d.path.to_string_lossy().replace('\\', "/"), d.kind))
+                .collect();
+            let want: BTreeMap<String, DocKind> =
+                files.iter().map(|(p, k)| ((*p).to_string(), *k)).collect();
+            assert_eq!(got, want, "{name}");
+            for doc in kg.docs.values() {
+                assert_eq!(doc.status, DocStatus::Active, "{}", doc.id);
+                assert_eq!(doc.authority, Authority::Advisory, "{}", doc.id);
+                assert!(doc.locked, "{}", doc.id);
+            }
+
+            // Drift on an anchor that a team adds is reported.
+            let lock = repo.lock(&cfg);
+            let state = LockState::Loaded(lock);
+            let clean = repo.check(&cfg, &state);
+            assert!(clean.diagnostics.is_empty(), "{:?}", codes(&clean));
+            repo.write(
+                "src/lib.rs",
+                "pub fn charge(amount: i64) -> i64 { amount }\n",
+            );
+            let drifted = repo.check(&cfg, &state);
+            assert_eq!(drifted.diagnostics.len(), files.len(), "{name}");
+            assert!(drifted.has("E_SIGNATURE_DRIFT"), "{:?}", codes(&drifted));
+
+            // A change to a file that no doc names brings in none of them.
+            repo.write("src/other.rs", "pub fn other() {}\n");
+            let context = kg.compile_context(
+                &repo.root,
+                &["src/other.rs".to_string()],
+                &repo.syms(&cfg),
+                &cfg,
+                None,
+            );
+            let given: Vec<&str> = context.slices.iter().map(|s| s.doc_id.as_str()).collect();
+            assert!(given.is_empty(), "{name}: {given:?}");
+        }
+    }
+
+    /// `specs/` is a common name. `.specify/` shows that a repository uses Spec
+    /// Kit, and `21-DOT-DEV/swift-tor` has one next to a `specs/` folder of
+    /// notes, so a feature folder has to show that `specs/` is Spec Kit's.
+    #[test]
+    fn specs_is_spec_kits_only_with_its_folder_and_a_feature() {
+        let repo = Repo::new("specs-folder");
+        let roots = || repo.cfg().doc_roots(&repo.root)[3..].to_vec();
+        let kind = |id: &str| {
+            let mut cfg = repo.cfg();
+            cfg.project.docs = vec!["specs".to_string()];
+            repo.graph(&cfg).docs[id].kind
         };
-        let (on_kg, off_kg) = (repo.graph(&cfg), repo.graph(&off));
-        assert_eq!(as_json(&on_kg), as_json(&off_kg));
-        assert_eq!(on_kg.docs.len(), 4);
-        for doc in on_kg.docs.values() {
-            assert!(doc.locked && doc.rule.is_none(), "{}", doc.id);
-            assert!(!doc.is_inactive(), "{}", doc.id);
+
+        repo.write("specs/relay/notes.md", "# Relay\n");
+        repo.write("specs/spec.md", "# Everything\n");
+        assert!(roots().is_empty());
+
+        // The tool is there, and the folder isn't the tool's.
+        repo.write(".specify/memory/constitution.md", "# Constitution\n");
+        assert_eq!(roots(), [".specify/memory"]);
+        // A team that lists the folder gets the kind from the folder's name,
+        // as without the preset.
+        assert_eq!(kind("specs/relay/notes"), DocKind::Spec);
+
+        repo.write("specs/001-login/spec.md", "# Login\n");
+        assert_eq!(roots(), ["specs", ".specify/memory"]);
+        assert_eq!(kind("specs/relay/notes"), DocKind::Doc);
+
+        // The feature is there, and the tool isn't.
+        fs::remove_dir_all(repo.root.join(".specify")).unwrap();
+        assert!(roots().is_empty());
+        assert_eq!(kind("specs/relay/notes"), DocKind::Spec);
+    }
+
+    /// A repository with no `ply.toml` passed until Ply read the tool's folder,
+    /// and one example file with `kind: Flow` then stopped every check. The
+    /// frontmatter is the other tool's, so it can't be the team's mistake. If
+    /// it declares a binding doc, it's Ply's, and reading past the mistake
+    /// would make the doc advisory.
+    #[test]
+    fn another_tools_frontmatter_is_a_note_unless_it_declares_a_binding_doc() {
+        let repo = Repo::new("foreign");
+        repo.write(".kiro/specs/pay/requirements.md", "# Pay\n");
+        let build = |path: &str, yaml: &str| {
+            repo.write(path, &format!("---\n{yaml}\n---\n# T\n\n[[sym:charge]]\n"));
+            let cfg = repo.cfg();
+            let built = KnowledgeGraph::build_from_repo(&repo.root, &cfg);
+            let report = built.map(|kg| {
+                let lock = LockState::Loaded(build_lock(&repo.root, &kg, &repo.syms(&cfg)));
+                let report = verify(&repo.root, &kg, &repo.syms(&cfg), &lock, &cfg);
+                (kg, report)
+            });
+            fs::remove_file(repo.root.join(path)).unwrap();
+            report
+        };
+
+        let steering = ".kiro/steering/pay.md";
+        for yaml in [
+            "kind: Flow",
+            "status: completed",
+            "tags: payments",
+            "inclusion: fileMatch\nfileMatchPattern: **/*.ts",
+            "description: what kind of contract: binding or not",
+        ] {
+            let (kg, report) = build(steering, yaml).unwrap();
+            assert_eq!(codes(&report), ["N_FRONTMATTER_NOT_READ"], "{yaml}");
+            assert_eq!(report.diagnostics[0].path, steering);
+            // The body is still read, and its line numbers are the file's.
+            let doc = &kg.docs[".kiro/steering/pay"];
+            assert_eq!(doc.kind, DocKind::Doc);
+            let line = 6 + yaml.matches('\n').count();
+            assert_eq!(doc.anchors[0].line, line, "{yaml}");
         }
 
-        let lock = repo.lock(&cfg);
-        assert_eq!(lock, repo.lock(&off));
-        assert_eq!(lock.binds.len(), 2);
-        assert_eq!(lock.docs.len(), 1);
+        // Kiro's own frontmatter, and Ply's, parse, so there is no note.
+        for yaml in ["inclusion: always", "kind: invariant"] {
+            let (kg, report) = build(steering, yaml).unwrap();
+            assert!(report.diagnostics.is_empty(), "{:?}", codes(&report));
+            let binding = kg.docs[".kiro/steering/pay"].is_binding();
+            assert_eq!(binding, yaml == "kind: invariant");
+        }
 
-        let state = LockState::Loaded(lock);
-        let (on, off_report) = (repo.check(&cfg, &state), repo.check(&off, &state));
-        assert_eq!(codes(&on), codes(&off_report));
-        assert!(on.diagnostics.is_empty(), "{:?}", codes(&on));
-        assert_eq!(on.verified_anchors, off_report.verified_anchors);
+        for yaml in [
+            "kind: invariant\nstatus: completed",
+            "kind: 'contract'\ntags: payments",
+            "authority: binding\nkind: Flow",
+            "{kind: invariant, status: completed}",
+            "kind: invariant\nfileMatchPattern: **/*.ts",
+        ] {
+            let err = format!("{:#}", build(steering, yaml).err().expect(yaml));
+            assert!(err.contains(steering), "{err}");
+        }
+        // Outside a preset's folder, every mistake is still an error.
+        assert!(build("docs/pay.md", "kind: Flow").is_err());
+    }
+
+    /// Kiro puts the file that `#[[file:...]]` names into the agent's prompt, so
+    /// the doc can't fall behind it, and Kiro resolves the path by its own
+    /// rules. Read as anchors, four such lines failed `ply check` in
+    /// `sebsto/wispr`, which has no `ply.toml`.
+    #[test]
+    fn kiro_references_are_not_anchors_in_kiros_folders() {
+        let body = "# Pay\n\nSee #[[file:../README.md]] and #[[folder:src]]. [[sym:charge]] and [[file:src/lib.rs]] hold. #[[sym:charge_twice]]\n";
+        let repo = Repo::new("references");
+        repo.write(".kiro/steering/pay.md", body);
+        repo.write("docs/pay.md", body);
+        repo.write(".specify/memory/constitution.md", body);
+        // A team's own rule for the folder doesn't bring the references back.
+        for ply_toml in [
+            "",
+            "[[sources.rules]]\npath = \".kiro/steering/**\"\nkind = \"runbook\"\n",
+        ] {
+            repo.write("ply.toml", ply_toml);
+            let kg = repo.graph(&repo.cfg());
+            let anchors = |id: &str| -> Vec<String> {
+                kg.docs[id].anchors.iter().map(|a| a.raw.clone()).collect()
+            };
+            assert_eq!(
+                anchors(".kiro/steering/pay"),
+                ["sym:charge", "file:src/lib.rs", "sym:charge_twice"]
+            );
+            // In another folder, the same text is what it always was.
+            assert_eq!(anchors("docs/pay").len(), 5);
+            assert_eq!(anchors(".specify/memory/constitution").len(), 5);
+        }
     }
 
     /// Discovery walks `openspec/` only when it holds OpenSpec's folders, so a
@@ -710,9 +1074,42 @@ mod repo_tests {
         assert_eq!(codes(&report), ["N_PRESET_ROOT_NOT_LISTED"]);
         assert!(report.passes(true));
         let note = &report.diagnostics[0];
-        assert!(note.message.contains("`openspec`"), "{}", note.message);
+        assert_eq!(
+            note.message,
+            "`openspec` exists and `docs` doesn't list it, so Ply reads no docs in it"
+        );
         let help = note.help.as_deref().unwrap();
         assert!(help.contains("add \"openspec\" to `docs`"), "{help}");
+
+        // Turning off the preset that the note names keeps the others on.
+        repo.write(".kiro/specs/pay/requirements.md", "# Pay\n");
+        repo.write(".kiro/steering/tech.md", "# Tech\n");
+        let (_, report) = found("[project]\ndocs = [\"docs\"]\n");
+        let both = ["N_PRESET_ROOT_NOT_LISTED", "N_PRESET_ROOT_NOT_LISTED"];
+        assert_eq!(codes(&report), both);
+        let kiro = &report.diagnostics[1];
+        assert_eq!(
+            kiro.message,
+            "`.kiro/specs` and `.kiro/steering` exist and `docs` doesn't list them, \
+             so Ply reads no docs in them"
+        );
+        let help = kiro.help.as_deref().unwrap();
+        let add = "add \".kiro/specs\" and \".kiro/steering\" to `docs`";
+        assert!(help.contains(add), "{help}");
+        let off = "presets = [\"openspec\", \"speckit\"]";
+        assert!(help.contains(off), "{help}");
+        let (_, report) = found(&format!("[project]\ndocs = [\"docs\"]\n[sources]\n{off}\n"));
+        assert_eq!(codes(&report), ["N_PRESET_ROOT_NOT_LISTED"]);
+        assert!(report.diagnostics[0].message.contains("`openspec`"));
+        // A list that names one of a preset's folders chose to leave out the
+        // others.
+        let (_, report) = found("[project]\ndocs = [\"openspec\", \".kiro/specs\"]\n");
+        assert!(
+            !report.has("N_PRESET_ROOT_NOT_LISTED"),
+            "{:?}",
+            codes(&report)
+        );
+        fs::remove_dir_all(repo.root.join(".kiro")).unwrap();
 
         // Each way to settle the note settles it. A list that names part of
         // the folder is a choice too, and so is the default list.

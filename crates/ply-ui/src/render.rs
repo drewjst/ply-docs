@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use ply_core::lock::anchor_key;
 use ply_core::parser::{anchor_spans, parse_anchor_token, MARKDOWN_OPTIONS};
 use ply_core::render::{is_begin_marker, is_end_marker};
-use ply_core::AnchorKind;
+use ply_core::{AnchorKind, Preset};
 use pulldown_cmark::{html, CowStr, Event, Parser, Tag, TagEnd};
 
 use crate::snapshot::{RegionView, State};
@@ -33,6 +33,9 @@ pub struct RenderContext<'a> {
     /// one entry. Empty when the doc has no live regions, and then markers
     /// are shown as text like any other raw HTML.
     pub regions: &'a [RegionView],
+    /// The preset whose folder holds the rendered doc, so the page reads the
+    /// same anchors as `ply check`.
+    pub preset: Option<Preset>,
 }
 
 /// Renders `body` to HTML that is safe to insert into the page.
@@ -44,7 +47,7 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
     let mut regions = Regions::new(cx.regions);
     let mut anchors = Anchors {
         body,
-        spans: anchor_spans(body),
+        spans: anchor_spans(body, cx.preset),
         next: 0,
         shown: false,
     };
@@ -396,6 +399,7 @@ mod tests {
                 doc_ids_by_path: &by_path,
                 doc_ids: &ids,
                 regions: &[],
+                preset: None,
             },
         )
     }
@@ -487,6 +491,7 @@ mod tests {
                 doc_ids_by_path: &by_path,
                 doc_ids: &doc_ids,
                 regions: &[],
+                preset: None,
             },
         );
 
@@ -522,6 +527,7 @@ mod tests {
                 doc_ids_by_path: &HashMap::new(),
                 doc_ids: &HashSet::new(),
                 regions,
+                preset: None,
             },
         )
     }
@@ -704,7 +710,7 @@ mod tests {
         let body = "ab [[sym:i]][[sym:j]] cd";
         let mut anchors = Anchors {
             body,
-            spans: anchor_spans(body),
+            spans: anchor_spans(body, None),
             next: 0,
             shown: false,
         };
@@ -717,6 +723,7 @@ mod tests {
             doc_ids_by_path: &none,
             doc_ids: &ids,
             regions: &[],
+            preset: None,
         };
         let mut out = Vec::new();
         let taken = anchors.take(

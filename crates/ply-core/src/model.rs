@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::sources::Preset;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DocKind {
@@ -179,6 +181,14 @@ pub struct Document {
     /// because the doc is binding. `ply check` explains it in a note.
     #[serde(skip)]
     pub refused_status: Option<DocStatus>,
+    /// The preset whose folder holds the doc, if any. It decides which brackets
+    /// in the body are the tool's own syntax and not anchors.
+    #[serde(skip)]
+    pub preset: Option<Preset>,
+    /// Why Ply read none of the doc's frontmatter, for a doc in a preset's
+    /// folder whose frontmatter isn't Ply's. `ply check` explains it in a note.
+    #[serde(skip)]
+    pub unread_frontmatter: Option<String>,
 }
 
 fn locked_by_default() -> bool {
