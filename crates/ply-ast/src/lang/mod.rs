@@ -16,6 +16,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -246,6 +247,7 @@ pub fn flush(cx: &mut Collector<'_>, pending: Vec<Pending<'_>>) {
                 context: p.context,
             },
             &p.kinds,
+            None,
         );
     }
 }
@@ -298,11 +300,21 @@ impl<'a> Collector<'a> {
     /// Hashes `item` and records it.
     pub fn emit(&mut self, item: Item<'_>) {
         let kind = item.kind;
-        self.emit_kinds(item, &[kind]);
+        self.emit_kinds(item, &[kind], None);
+    }
+
+    /// Hashes `item` as [`Self::emit`] does. `keyword` is a token outside the
+    /// item that decides how the grammar reads the item's text, as `oneof`
+    /// makes a field of a message a field of the `oneof`. Moving the item out
+    /// of that block changes its hash and none of its own text, so the text
+    /// hash covers the keyword too.
+    pub fn emit_inside(&mut self, item: Item<'_>, keyword: Node<'_>) {
+        let kind = item.kind;
+        self.emit_kinds(item, &[kind], Some(keyword));
     }
 
     /// Hashes `item`, whose declarations have `kinds`, and records it.
-    fn emit_kinds(&mut self, item: Item<'_>, kinds: &[&'static str]) {
+    fn emit_kinds(&mut self, item: Item<'_>, kinds: &[&'static str], keyword: Option<Node<'_>>) {
         let mut sig_tokens = Vec::new();
         let mut sig = Emitter::new(self.norm, self.src, true, &mut sig_tokens);
         for node in &item.context {
@@ -328,6 +340,7 @@ impl<'a> Collector<'a> {
             .chain(item.body.iter())
             .map(|n| n.end_position().row + 1)
             .fold(item.node.end_position().row + 1, usize::max);
+        let text_hash = hash_text(self.src, &hashed_ranges(self.src, &item, keyword));
         self.out.push(SymbolRecord {
             fqn: item.segments.join("::"),
             segments: item.segments,
@@ -340,8 +353,66 @@ impl<'a> Collector<'a> {
             end_line,
             sig_hash: hash_tokens(&sig_tokens),
             body_hash: hash_tokens(&body_tokens),
+            text_hash,
         });
     }
+}
+
+/// The source that a symbol's declaration hash and body hash are computed
+/// from, as byte ranges in source order that don't overlap: the headers in
+/// `item.context` without their bodies, as [`Emitter::header`] reads them, the
+/// declaration, the body, and the `keyword` of [`Collector::emit_inside`].
+///
+/// The whitespace after a header's body is left out. The Ruby grammar counts
+/// it to the body or not, depending on the line ending.
+///
+/// Every node that reaches a hash has to be here. If one is left out, an edit
+/// to it changes the hash and not the text hash, and Ply then calls changed
+/// code unchanged after an upgrade.
+fn hashed_ranges(src: &[u8], item: &Item<'_>, keyword: Option<Node<'_>>) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for header in &item.context {
+        match header.child_by_field_name("body") {
+            Some(inner) => {
+                let after = inner.end_byte()..header.end_byte();
+                ranges.push(header.start_byte()..inner.start_byte());
+                ranges.push(after.end - src[after.clone()].trim_ascii_start().len()..after.end);
+            }
+            None => ranges.push(header.byte_range()),
+        }
+    }
+    let own = item.declaration.iter().chain(&item.body);
+    ranges.extend(own.chain(&keyword).map(Node::byte_range));
+    ranges.retain(|range| !range.is_empty());
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+/// Hashes the text of `src` in `ranges`, each after its length, so that text
+/// can't move from one range to the next unseen. A CRLF line ending is read as
+/// LF, because git rewrites line endings on checkout when `core.autocrlf` is
+/// set. Nothing else is normalized: the hash has to mean the same to a build
+/// with other rules about what formatting is.
+fn hash_text(src: &[u8], ranges: &[Range<usize>]) -> String {
+    let mut hasher = Sha256::new();
+    for range in ranges {
+        let mut text = Cow::Borrowed(&src[range.clone()]);
+        if text.contains(&b'\r') {
+            let ends_crlf = |at: usize| src[at] == b'\r' && src.get(at + 1) == Some(&b'\n');
+            let kept = range.clone().filter(|&at| !ends_crlf(at));
+            text = Cow::Owned(kept.map(|at| src[at]).collect());
+        }
+        hasher.update((text.len() as u64).to_le_bytes());
+        hasher.update(&text);
+    }
+    hex::encode(hasher.finalize())[..16].to_string()
 }
 
 /// Reads package manifests, such as `Cargo.toml`, and caches what it finds.

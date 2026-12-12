@@ -34,10 +34,17 @@ mod check {
                 .unwrap()
         };
         assert!(ply(&["ack"]).status.success());
-        // A lock from before records named their rules.
+        // A lock from before records named their rules, which come last in a
+        // record with the hash of the text.
         let lock = root.join(".ply/anchors.lock");
         let named = fs::read_to_string(&lock).unwrap();
-        let unnamed = named.replace(",\"rules\":\"rust-1\"", "");
+        let unnamed: String = named
+            .lines()
+            .map(|line| match line.split_once(",\"rules\":\"rust-1\"") {
+                Some((record, _)) => format!("{record}}}\n"),
+                None => format!("{line}\n"),
+            })
+            .collect();
         assert_ne!(named, unnamed);
         fs::write(&lock, unnamed).unwrap();
         // Two bodies change, and one anchor breaks.

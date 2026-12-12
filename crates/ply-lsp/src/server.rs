@@ -33,7 +33,7 @@ use ply_ast::{is_skipped_dir_name, Resolution, SymbolIndex, SymbolRecord};
 use ply_core::graph::is_skipped_doc_dir_name;
 use ply_core::lock::{anchor_key, resolve_anchor};
 use ply_core::report::{md_code, md_text};
-use ply_core::verify::HASH_RULES_CHANGED;
+use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
 use ply_core::{load_lock, verify, KnowledgeGraph, PlyConfig, Report, Severity, LOCK_PATH};
 
 use crate::{hover_card, SymbolHoverCard};
@@ -45,6 +45,7 @@ const CODE_DRIFT: &[&str] = &[
     "E_SIGNATURE_DRIFT",
     "W_BODY_DRIFT",
     "W_ANCHOR_RETARGETED",
+    UNCLASSIFIED_DRIFT,
     HASH_RULES_CHANGED,
 ];
 
@@ -1018,23 +1019,30 @@ mod tests {
             panic!("the fixture has a lock");
         };
         assert_eq!(lock.binds.len(), 1);
-        lock.binds.values_mut().for_each(|r| r.rules = None);
-        write_lock_atomic(&root, &lock).unwrap();
         fs::write(
             root.join("src/lib.rs"),
             CODE.replace("amount + 1", "amount + 2"),
         )
         .unwrap();
-        let by_file = diagnostics_by_file(&root, &analyze(&root).unwrap());
+        let mut on_code = |change: fn(&mut ply_core::BindRecord)| {
+            lock.binds.values_mut().for_each(change);
+            write_lock_atomic(&root, &lock).unwrap();
+            let by_file = diagnostics_by_file(&root, &analyze(&root).unwrap());
+            let shown = by_file.get(Path::new("src/lib.rs"));
+            shown
+                .into_iter()
+                .flatten()
+                .map(|d| (d.range.start.line, d.code.clone()))
+                .collect::<Vec<_>>()
+        };
+        let code = |code: &str| Some(lsp_types::NumberOrString::String(code.to_string()));
+        // With the text hash, Ply knows that the code changed, and not how.
+        let changed = on_code(|r| r.rules = Some("rust-0".parse().unwrap()));
+        let uncertain = on_code(|r| r.src = None);
         fs::remove_dir_all(&root).unwrap();
 
-        let on_code: Vec<u32> = by_file
-            .get(Path::new("src/lib.rs"))
-            .into_iter()
-            .flatten()
-            .map(|d| d.range.start.line)
-            .collect();
-        assert_eq!(on_code, [0], "{by_file:#?}");
+        assert_eq!(changed, [(0, code(UNCLASSIFIED_DRIFT))]);
+        assert_eq!(uncertain, [(0, code(HASH_RULES_CHANGED))]);
     }
 
     /// Drift on a `[[proto:...]]` anchor is shown on the `.proto` declaration

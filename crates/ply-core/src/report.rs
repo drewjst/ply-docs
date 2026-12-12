@@ -14,7 +14,10 @@ use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
 use crate::parser::{heading_level, step_fence};
 use crate::rule_edit::{mark_words, RuleEdit};
-use crate::verify::{Diagnostic, Report, Severity, HASH_RULES_CHANGED, STALE_REGION};
+use crate::verify::{
+    Diagnostic, Report, Severity, HASH_RULES_CHANGED, NEWER_RULES_HELP, STALE_REGION,
+    UNCLASSIFIED_DRIFT,
+};
 
 /// Summary counts shown on the first line of the pull request report.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -258,22 +261,22 @@ pub fn build_pr_report(
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Note && d.code.ends_with("_DRIFT"))
+        .filter(|d| d.code != UNCLASSIFIED_DRIFT)
         .partition(|d| on_binding(d));
 
-    let (mut binding_uncertain, mut advisory_uncertain): (Vec<&Diagnostic>, Vec<&Diagnostic>) =
+    // One warning lists every record without a text hash, so the notes among
+    // them aren't counted again. `W_UNCLASSIFIED_DRIFT` is listed by anchor.
+    let hash_rules_item = unacknowledged.iter().any(|i| i.code == HASH_RULES_CHANGED);
+    let (binding_uncertain, advisory_uncertain): (Vec<&Diagnostic>, Vec<&Diagnostic>) =
         verify_report
             .diagnostics
             .iter()
-            .filter(|d| d.code == HASH_RULES_CHANGED)
+            .filter(|d| match d.code {
+                HASH_RULES_CHANGED => !hash_rules_item,
+                UNCLASSIFIED_DRIFT => d.severity == Severity::Note,
+                _ => false,
+            })
             .partition(|d| on_binding(d));
-    if binding_uncertain
-        .iter()
-        .chain(&advisory_uncertain)
-        .any(|d| d.severity != Severity::Note)
-    {
-        binding_uncertain.clear();
-        advisory_uncertain.clear();
-    }
 
     let counts = PrReportCounts {
         unacknowledged: unacknowledged.len(),
@@ -875,6 +878,7 @@ fn unack_issue_label(code: &str) -> &'static str {
         "W_UNLOCKED_DOC" | "W_UNLOCKED_ANCHOR" => "Not tracked yet",
         "W_STALE_LOCK_ENTRY" => "Link removed",
         "W_NO_LOCK" | "W_LEGACY_LOCK" => "Lock missing",
+        UNCLASSIFIED_DRIFT => "Source text differs",
         HASH_RULES_CHANGED => "Can't compare",
         STALE_REGION => "Generated text differs",
         SETTING_WEAKENED => "Check weakened",
@@ -882,6 +886,12 @@ fn unack_issue_label(code: &str) -> &'static str {
         CONFIG_NOT_COMPARED => "Can't compare settings",
         _ => "Needs review",
     }
+}
+
+/// Whether the item stands on a record that a newer Ply wrote. `ply ack`
+/// refuses to replace one, so it can't be the next step.
+fn needs_newer_ply(item: &UnacknowledgedItem) -> bool {
+    item.help.as_deref() == Some(NEWER_RULES_HELP)
 }
 
 fn is_intent_both_changed(item: &UnacknowledgedItem) -> bool {
@@ -920,6 +930,9 @@ fn unack_what_happened(
         }
         ("W_BODY_DRIFT", Some(a)) => format!("Body of {a} changed since last check"),
         ("W_FILE_DRIFT", Some(a)) => format!("Content of {a} changed since last check"),
+        (UNCLASSIFIED_DRIFT, Some(a)) => format!(
+            "The source text of {a} isn't what was last checked; another version of Ply wrote the lock, so this can be formatting, or a change in what Ply reads"
+        ),
         ("W_ANCHOR_RETARGETED", Some(a)) => format!("{a} resolved to a moved symbol"),
         ("W_UNLOCKED_ANCHOR", Some(a)) => format!("{a} has no lock record yet"),
         ("W_STALE_LOCK_ENTRY", Some(a)) => format!("Link to {a} was removed from doc"),
@@ -954,7 +967,8 @@ fn unack_next_step(item: &UnacknowledgedItem) -> String {
             .map(md_text)
             .unwrap_or_else(|| "Update the link or restore the missing target".to_string()),
         "E_BROKEN_DOC_LINK" => "Update or restore the referenced doc".to_string(),
-        "E_SIGNATURE_DRIFT" | "W_BODY_DRIFT" | "W_FILE_DRIFT" => {
+        UNCLASSIFIED_DRIFT if needs_newer_ply(item) => md_text(NEWER_RULES_HELP),
+        "E_SIGNATURE_DRIFT" | "W_BODY_DRIFT" | "W_FILE_DRIFT" | UNCLASSIFIED_DRIFT => {
             if item.is_binding {
                 format!("Confirm the binding rule still holds, then run {ack_cmd}")
             } else {
@@ -1621,7 +1635,7 @@ fn render_unacknowledged_section(
         if matches!(item.code, "W_NO_LOCK" | "W_LEGACY_LOCK") {
             needs_full_ack = true;
             has_ackable = true;
-        } else if item.code == HASH_RULES_CHANGED {
+        } else if item.code == HASH_RULES_CHANGED || needs_newer_ply(item) {
             // The item's next step says whether to ack or to upgrade Ply.
         } else if is_config_code(item.code) || item.code == STALE_REGION {
             // An ack writes only the lock, so it clears neither a setting nor
@@ -3223,6 +3237,48 @@ mod tests {
         assert!(!md.contains("Signature changed"), "{md}");
     }
 
+    /// The text under this anchor isn't what was acknowledged, so it's an item
+    /// of its own and not part of the summary of records that Ply can't
+    /// compare. Ply can't prove a code change, so the item doesn't claim one. `ply ack`
+    /// refuses a lock that a newer build wrote, so it's only the next step when
+    /// an older build wrote it.
+    #[test]
+    fn unclassified_drift_is_an_item_that_says_what_to_do() {
+        let kg = KnowledgeGraph::from_documents(vec![]).unwrap();
+        let render = |help: &str| {
+            let item = |anchor: &str| crate::Diagnostic {
+                severity: Severity::Warning,
+                code: UNCLASSIFIED_DRIFT,
+                message: "m".into(),
+                path: "docs/a.md".into(),
+                line: 3,
+                help: Some(help.into()),
+                doc: Some("inv/a".into()),
+                anchor: Some(anchor.into()),
+            };
+            let verify_report = Report {
+                diagnostics: vec![item("sym:a"), item("sym:b")],
+                binding_docs: [("inv/a".to_string(), crate::Evidence::Anchored)]
+                    .into_iter()
+                    .collect(),
+                ..Report::default()
+            };
+            let (diff, none) = (LockDiff::default(), BTreeSet::new());
+            let report = build_pr_report("main", &kg, &verify_report, diff, &none, Vec::new());
+            assert_eq!(report.counts.unacknowledged, 2);
+            assert!(!report.passes(FailOn::Binding));
+            render_pr_markdown(&report, &kg)
+        };
+        let older = render("review section (top) of `inv/a`, then run `ply ack`");
+        assert!(older.contains("**Source text differs**"), "{older}");
+        assert!(older.contains("can be formatting, or"), "{older}");
+        assert!(!older.contains("Code changed"), "{older}");
+        assert!(older.contains("then run `ply ack inv/a`"), "{older}");
+        let newer = render(NEWER_RULES_HELP);
+        assert!(newer.contains("upgrade this one"), "{newer}");
+        assert!(!newer.contains("ply ack inv/a"), "{newer}");
+    }
+
     /// A note never fails a gate. If a binding doc's record is only a note,
     /// a warning about an advisory doc must not fail the gate in its place.
     #[test]
@@ -3255,6 +3311,56 @@ mod tests {
         };
         assert!(passes(Severity::Note));
         assert!(!passes(Severity::Warning));
+    }
+
+    /// Where drift is a note, the report gives only a count. A note that can
+    /// be a formatting edit must not be counted as a code change, and it must
+    /// not disappear because another anchor has a warning of its own.
+    #[test]
+    fn unclassified_notes_are_counted_as_uncertain_and_not_as_changed_code() {
+        let kg = KnowledgeGraph::from_documents(vec![]).unwrap();
+        let item = |code, severity, doc: &str, anchor: &str| crate::Diagnostic {
+            severity,
+            code,
+            message: "m".into(),
+            path: "docs/a.md".into(),
+            line: 3,
+            help: Some("h".into()),
+            doc: Some(doc.into()),
+            anchor: Some(anchor.into()),
+        };
+        let counts = |diagnostics: Vec<crate::Diagnostic>| {
+            let verify_report = Report {
+                diagnostics,
+                binding_docs: [("inv/a".to_string(), crate::Evidence::Anchored)]
+                    .into_iter()
+                    .collect(),
+                ..Report::default()
+            };
+            let (diff, none) = (LockDiff::default(), BTreeSet::new());
+            let report = build_pr_report("main", &kg, &verify_report, diff, &none, Vec::new());
+            let line = noted_drift_line(&report).unwrap_or_default();
+            (report.counts, line)
+        };
+        let notes = || {
+            vec![
+                item(UNCLASSIFIED_DRIFT, Severity::Note, "inv/a", "sym:a"),
+                item(UNCLASSIFIED_DRIFT, Severity::Note, "spec/a", "sym:b"),
+            ]
+        };
+        let (alone, line) = counts(notes());
+        assert_eq!((alone.binding_notes, alone.advisory_drift), (0, 0));
+        assert_eq!((alone.binding_uncertain, alone.advisory_uncertain), (1, 1));
+        assert!(line.contains("can't tell whether the code under 1 anchor"));
+        assert!(!line.contains("docs changed;"), "{line}");
+
+        for code in [UNCLASSIFIED_DRIFT, HASH_RULES_CHANGED] {
+            let warning = item(code, Severity::Warning, "inv/a", "sym:c");
+            let (beside, _) = counts(notes().into_iter().chain([warning]).collect());
+            assert_eq!(beside.unacknowledged, 1, "{code}");
+            let uncertain = (beside.binding_uncertain, beside.advisory_uncertain);
+            assert_eq!(uncertain, (1, 1), "{code}");
+        }
     }
 
     /// A pull request that upgrades Ply and runs `ply ack` must not read as

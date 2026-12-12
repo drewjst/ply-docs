@@ -296,6 +296,7 @@ fn random_lock(rng: &mut Rng) -> Lock {
             sig: random_text(rng),
             body: random_text(rng),
             rules: random_rules(rng),
+            src: (rng.below(2) == 0).then(|| random_text(rng)),
         };
         lock.binds
             .insert((record.doc.clone(), record.anchor.clone()), record);
