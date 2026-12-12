@@ -490,6 +490,20 @@ mod tests {
         assert!(ctx.omitted.is_empty());
     }
 
+    /// Rule 1 of `inv/agent-authority-boundaries`: archived work shipped and is
+    /// history, so it must not reach an agent as a live rule, even when the doc
+    /// is binding and anchors the code being edited.
+    #[test]
+    fn archived_docs_never_reach_the_agent() {
+        let anchored = "[[sym:Billing::charge]]";
+        let live = doc("inv/live", "invariant", "", anchored);
+        let archived = doc("inv/shipped", "invariant", "status: archived\n", anchored);
+        let ctx = compile(&[("docs/a.md", &live), ("docs/b.md", &archived)], 6000);
+        assert_eq!(ids(&ctx), vec!["inv/live"]);
+        assert_eq!(ctx.pruned_inactive_docs, 1);
+        assert!(ctx.omitted.is_empty());
+    }
+
     /// Rule 2 of `inv/agent-authority-boundaries`: scratch notes are excluded
     /// by default, even when they anchor the code being edited.
     #[test]

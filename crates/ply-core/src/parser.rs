@@ -608,8 +608,6 @@ callers(sym:BillingService::charge, depth=2)
         assert_eq!(doc.query_blocks.len(), 1);
     }
 
-    /// Guarantee 2 of `inv/zero-ceremony`: plain Markdown with no frontmatter
-    /// and no anchors is a valid doc.
     /// A repository has many docs, and a YAML mistake stops every command.
     /// The error said only "at line 2", counted from the first line of
     /// YAML, so the author had to find the file and then the line.
@@ -624,11 +622,33 @@ callers(sym:BillingService::charge, depth=2)
         assert!(err.contains("line 3 column"), "{err}");
     }
 
+    /// Guarantee 2 of `inv/zero-ceremony`: plain Markdown with no frontmatter
+    /// and no anchors is a valid doc.
     #[test]
     fn plain_markdown_without_frontmatter_parses() {
         let doc =
             parse_document_str(Path::new("docs/guide.md"), "# Guide\n\nSome *text*.\n").unwrap();
         assert_eq!(doc.id, "docs/guide");
+        assert_eq!(doc.title, "Guide");
+        assert_eq!(doc.kind, DocKind::Doc);
+        assert!(doc.anchors.is_empty());
+    }
+
+    /// Guarantee 2 of `inv/zero-ceremony`, through the function that the doc
+    /// anchors: the test above parses a string, so it never reads a file or
+    /// turns an absolute path into the doc's repository-relative ID.
+    #[test]
+    fn plain_markdown_file_without_frontmatter_parses() {
+        let root = std::env::temp_dir().join(format!("ply-plain-file-{}", std::process::id()));
+        let path = root.join("docs/guide.md");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(&path, "# Guide\n\nSome *text*.\n").unwrap();
+        let parsed = parse_document(&root, &path);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let doc = parsed.expect("plain Markdown is a valid doc");
+        assert_eq!(doc.id, "docs/guide");
+        assert_eq!(doc.path, Path::new("docs/guide.md"));
         assert_eq!(doc.title, "Guide");
         assert_eq!(doc.kind, DocKind::Doc);
         assert!(doc.anchors.is_empty());

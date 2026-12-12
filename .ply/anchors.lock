@@ -1,6 +1,6 @@
 {"ply_lock":4}
-{"doc":"inv/agent-authority-boundaries","text":"c2e758f4c0076ed8","rules":"doc-1"}
-{"doc":"inv/zero-ceremony","text":"da3583d9da1b288b","rules":"doc-1"}
+{"doc":"inv/agent-authority-boundaries","text":"89f41d228ebd9487","rules":"doc-1"}
+{"doc":"inv/zero-ceremony","text":"193e8e3ff5b4ec3f","rules":"doc-1"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:SymbolIndex::build_from_repo","symbol":"ply_ast::SymbolIndex::build_from_repo","sig":"18f625d552f9744e","body":"daab5b98827c632a","rules":"rust-1"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:SymbolIndex::resolve","symbol":"ply_ast::SymbolIndex::resolve","sig":"829d60c71672615b","body":"87ec9c46544fc993","rules":"rust-1"}
 {"bind":"adr/002-lock-as-ledger-and-evidence-tiers","anchor":"sym:build_lock","symbol":"ply_core::lock::build_lock","sig":"9e3a4613433910cd","body":"ef132632d9a20b25","rules":"rust-1"}
@@ -26,13 +26,17 @@
 {"bind":"adr/005-lock-records-name-their-hash-rules","anchor":"test:hash_rules_version_rises_when_a_hash_changes","symbol":"ply_ast::tests::hash_rules::hash_rules_version_rises_when_a_hash_changes","sig":"18a448867d7e6ff8","body":"e4ad6602a4299f37","rules":"rust-1"}
 {"bind":"adr/005-lock-records-name-their-hash-rules","anchor":"test:records_from_other_rules_are_rehashed_not_acknowledged","symbol":"ply_core::lock::tests::records_from_other_rules_are_rehashed_not_acknowledged","sig":"e103983a57e6a769","body":"4841e7676488596a","rules":"rust-1"}
 {"bind":"adr/005-lock-records-name-their-hash-rules","anchor":"test:uncomparable_records_are_one_item_that_the_binding_gate_sees","symbol":"ply_core::report::tests::uncomparable_records_are_one_item_that_the_binding_gate_sees","sig":"3cecc3a8f44a1a42","body":"c7b4385836dfabed","rules":"rust-1"}
+{"bind":"inv/agent-authority-boundaries","anchor":"sym:DocStatus::is_inactive","symbol":"ply_core::model::DocStatus::is_inactive","sig":"8675dcd0917ec6f2","body":"82fd5588f3821425","rules":"rust-1"}
+{"bind":"inv/agent-authority-boundaries","anchor":"sym:Document::is_inactive","symbol":"ply_core::model::Document::is_inactive","sig":"3a23aac08235cd45","body":"583a8a09451e6a97","rules":"rust-1"}
 {"bind":"inv/agent-authority-boundaries","anchor":"sym:KnowledgeGraph::compile_context","symbol":"ply_core::graph::KnowledgeGraph::compile_context","sig":"db81a6deae759d72","body":"a5ababa101e5e2c1","rules":"rust-1"}
+{"bind":"inv/agent-authority-boundaries","anchor":"test:archived_docs_never_reach_the_agent","symbol":"ply_core::graph::tests::archived_docs_never_reach_the_agent","sig":"cab9240d06ca8ff1","body":"f5c971072eee41a6","rules":"rust-1"}
 {"bind":"inv/agent-authority-boundaries","anchor":"test:invariant_and_contract_slices_are_never_agent_editable","symbol":"ply_core::graph::tests::invariant_and_contract_slices_are_never_agent_editable","sig":"57823dee08c70bc2","body":"7673d15437fc7119","rules":"rust-1"}
 {"bind":"inv/agent-authority-boundaries","anchor":"test:scratch_docs_are_excluded_by_default","symbol":"ply_core::graph::tests::scratch_docs_are_excluded_by_default","sig":"691f8ec99bbb9d77","body":"ec8534fd8c00c968","rules":"rust-1"}
 {"bind":"inv/agent-authority-boundaries","anchor":"test:superseded_and_deprecated_docs_never_reach_the_agent","symbol":"ply_core::graph::tests::superseded_and_deprecated_docs_never_reach_the_agent","sig":"6ea356a49ac75342","body":"0289106f0324cf30","rules":"rust-1"}
 {"bind":"inv/zero-ceremony","anchor":"sym:PlyConfig::load_or_default","symbol":"ply_core::config::PlyConfig::load_or_default","sig":"5c563f45b071160b","body":"aab2da86296aaf30","rules":"rust-1"}
 {"bind":"inv/zero-ceremony","anchor":"sym:parse_document","symbol":"ply_core::parser::parse_document","sig":"6ba423039695d8ed","body":"b058f4d734761624","rules":"rust-1"}
 {"bind":"inv/zero-ceremony","anchor":"test:loads_defaults_when_ply_toml_is_absent","symbol":"ply_core::config::tests::loads_defaults_when_ply_toml_is_absent","sig":"1b3045ce416eaf86","body":"6abca9b7351cd8cf","rules":"rust-1"}
+{"bind":"inv/zero-ceremony","anchor":"test:plain_markdown_file_without_frontmatter_parses","symbol":"ply_core::parser::tests::plain_markdown_file_without_frontmatter_parses","sig":"ae0de1c80750079a","body":"687deace35553cbd","rules":"rust-1"}
 {"bind":"inv/zero-ceremony","anchor":"test:plain_markdown_without_frontmatter_parses","symbol":"ply_core::parser::tests::plain_markdown_without_frontmatter_parses","sig":"821fc96749012f37","body":"6024d04a9a55386b","rules":"rust-1"}
 {"bind":"spec/v0.1-drift-engine","anchor":"sym:SymbolIndex::build_from_repo","symbol":"ply_ast::SymbolIndex::build_from_repo","sig":"18f625d552f9744e","body":"daab5b98827c632a","rules":"rust-1"}
 {"bind":"spec/v0.1-drift-engine","anchor":"sym:SymbolIndex::find_by_body_hash","symbol":"ply_ast::SymbolIndex::find_by_body_hash","sig":"168f083033e579df","body":"5744ec56628eac8a","rules":"rust-1"}
