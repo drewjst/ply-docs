@@ -9,7 +9,7 @@ tags: ["roadmap"]
 
 # Roadmap
 
-This page lists what Ply shipped, what comes next and what gates it, later work, and what is out of scope. Version labels name milestones, not releases. No release is published, and the workspace version is `0.1.0`.
+This page lists what Ply shipped, what comes next and what gates it, later work, failure modes to guard against, and what is out of scope. Version labels name milestones, not releases. No release is published, and the workspace version is `0.1.0`.
 
 The [Roadmap tab](https://drewjst.github.io/ply-docs/docs/#/roadmap) of the docs site shows this page with each step's title, built from `main`.
 
@@ -30,10 +30,10 @@ Each state has one meaning:
 | [[spec/v0.2-verified-foundation]] | implemented | | | | |
 | [[spec/v0.2.x-languages]] | active | | | | |
 | [[spec/v0.3-first-run-and-review-loop]] | accepted | 0, 2, 3, 4 | 5 | | 1 |
-| [[spec/v0.3.x-section-level-context]] | proposed | | | 1, 2, 3 | |
-| [[spec/v0.4-editor-server-and-local-ui]] | accepted | 1, 2, 4, 5, 6 | 3 | 7 | |
+| [[spec/v0.3.x-section-level-context]] | proposed | | 1, 2, 3 | | |
+| [[spec/v0.4-editor-server-and-local-ui]] | accepted | 1, 2, 4, 5, 6 | | 3, 7 | |
 | [[spec/v0.4.x-doc-sources]] | proposed | A, B, C | | | |
-| [[spec/v0.4.x-generated-views]] | proposed | 1, 2, 3, 4 | 5 | | |
+| [[spec/v0.4.x-generated-views]] | proposed | 1, 2, 3, 4 | | 5 | |
 | [[spec/v0.4.x-docs-site-export]] | proposed | | | 1, 2, 3, 4, 5, 6 | |
 | [[spec/eval-agent-context]] | draft | | | | |
 
@@ -53,30 +53,58 @@ Each state has one meaning:
 
 ## Next deliverables
 
-The build tracks run in the following order. Each one starts after its gate is met:
+Work runs in two focused stages before any demand-gated expansion in **Later**. Every crate in this repository is open source under `Apache-2.0` ([ADR-004](./adrs/004-apache-2-license.md)).
+
+### Stage 1: Release-ready free core (`v0.1.0`)
+
+Make the single-repository CLI and PR review loop reliable across languages before tagging the first public release:
 
 | Order | Deliverable | Done when | Gate |
 | :--- | :--- | :--- | :--- |
-| 1 | Stdio MCP server (v0.3 Step 5) | An MCP client lists Ply's three tools, and each returns the same result as the matching CLI command with `--json`. | Stages 2 and 3 of the [agent context eval](./specs/eval-agent-context.md) pilot show that Ply's context helps more than a plain reminder to read the docs. |
-| 2 | Agent-run docs loop (v0.3.x) | Hooks that ship with Ply run `ply context` before an agent's first edit to a file and `ply render`, `ply check`, and `ply diff` when it stops. The agent writes short decision records with anchors that Ply proposes from the diff. The lock records who acknowledged each drift, and an agent's acknowledgment of a binding doc stays a proposal until a person approves it. | A spec, an ADR that amends ADR-002, and a measurement: at least 8 of 10 sampled agent-written anchors point at the symbol that the sentence describes. |
-| 3 | Cross-repository contracts view (generated views Step 5) | A `contracts(manifest=...)` view lists the contracts in a committed copy of an upstream `ply-manifest.json`, and `ply render --check` reads only that copy, never the network. | The generated views spec is accepted. |
+| 1 | Lock engine versioning and Week-1 CLI fixes | `.ply/anchors.lock` records hash-engine versions and reports version skew distinctly instead of as false `E_SIGNATURE_DRIFT`; `ply init` also surfaces sibling code, test, proto, and SQL directories when a default root already exists (building on PR #37's root fallback); `UNSUPPORTED_EXTENSIONS` covers common unindexed languages; `ply symbols [path]` lists valid anchor names; `history.rs` uses `:(literal)` for bracketed paths; and `rust-version` reflects a tested MSRV. | None; ready to build. |
+| 2 | Proposed spec review and check-bypass fixes | [Doc sources](./specs/v0.4.x-doc-sources.md) and [generated views](./specs/v0.4.x-generated-views.md) are accepted or amended; `verify()` checks generated regions inside binding docs (or `compile_context` re-renders them); `ply diff` flags `[drift]` and `[project]` weakenings in `ply.toml`; and the `openspec` preset appends a root only when `project.docs` is defaulted. | Owner review of the two proposed specs. |
+| 3 | Open-core scope ADR and binding wire-seam contract | A public ADR defines the boundary between single-repository local tools and external multi-repository services; `build_manifest` filters out inactive docs; and a binding `kind: contract` doc under `docs/invariants/` anchors the stable wire schemas (`anchors.lock`, `ply-manifest.json`, `Report`, and `CompiledContext`) so `ply check --strict` guards the boundary. | Deliverable 1 (lock engine versioning) lands first so the contract doesn't freeze an unversioned lock header. |
+| 4 | First release (`v0.1.0` binaries and installer) | `.github/workflows/release.yml` passes a `workflow_dispatch` dry run, the first release tag publishes checksummed prebuilt binaries, a shell or Homebrew install path works for non-Rust repositories, and `action.yml` downloads the release binary. | Deliverables 1 to 3 plus owner decisions on workspace version and package and binary naming. |
 
-The following close-out work has no technical gate and can land in any order:
+### Stage 2: Agent context repair and 30-day external validation
 
-- **First release**: push the first tag, which runs the release workflow and lets the action download a checksummed binary. The tag must equal `v` plus the workspace version, so the version needs a decision first.
-- **Editor check (v0.4 Step 3)**: a headless Neovim script that checks hover cards and drift diagnostics against `ply lsp`, and a tested Helix entry in the README.
-- **Spec review**: accept or amend the doc sources and generated views specs, and settle their open questions.
+Repair whole-doc context truncation, run the eval pilot with an explicit kill-switch, and measure real-world adoption on external repositories:
+
+| Order | Deliverable | Done when | Gate |
+| :--- | :--- | :--- | :--- |
+| 5 | Section-level context ([v0.3.x](./specs/v0.3.x-section-level-context.md) Steps 1 to 3) | When an advisory doc exceeds the token budget, `ply context` delivers the sections that anchor the target files instead of dropping 71% of anchoring anchors, while never slicing a binding doc. | Owner accepts the proposed spec. Unblocked by `pilot-1`, which builds `ply` from pinned commit `04c131a`. |
+| 6 | Eval pilot completion and external repository validation | Stages 2 and 3 of `pilot-1` ([eval spec](./specs/eval-agent-context.md)) finish, and 5 to 10 external repositories run `ply check --strict` and the PR report Action to measure Week-2 retention, anchor-authoring friction, and container `E_SIGNATURE_DRIFT` noise. | Stage 1 (`v0.1.0` binaries) for external repositories; owner go-ahead for `pilot-1` stages 2 and 3. |
+| 7 | Agent hooks installer (v0.3.x) | One command installs Claude Code and Cursor hooks that run `ply context` before an agent's first edit to a file and `ply render`, `ply check`, and `ply diff` when it stops. | **Eval kill-switch**: `pilot-1` (and follow-up corpus runs where needed) shows that Ply's context beats the plain-reminder arm on accuracy or cost. If it does not, drop Deliverables 7 and 8 and concentrate Ply on deterministic PR drift review. |
+| 8 | Stdio MCP server ([v0.3](./specs/v0.3-first-run-and-review-loop.md) Step 5) | An MCP client lists Ply's three tools, and each returns the same result as the matching CLI command with `--json`. | Deliverable 7's eval kill-switch and demonstrated user demand beyond hooks. |
+
+The following close-out work has no technical gate and can land alongside Stage 1 or Stage 2:
+
 - **Measurements you can rerun**: commit the scripts behind each adapter's measured-stability table, starting with Ruby's RuboCop run, so each published percentage can be reproduced from the repository.
 
 ## Later
 
-- **Section-level context (v0.3.x)**: when a doc doesn't fit the token budget, `ply context` delivers the sections that anchor the target files, and it never slices a binding doc. The [spec](./specs/v0.3.x-section-level-context.md) is proposed, and no code changes until the eval pilot ends, because the pilot measures `ply context`.
-- **MCP over HTTP (v0.4 Step 7)**: waits on the stdio server.
-- **Docs site export (v0.4.x)**: `ply build` writes the docs site that this repository publishes, for any repository: the Docs, Agent context, and Ledger tabs, `llms.txt`, a context bundle for each anchored file, and the lock's history. The [spec](./specs/v0.4.x-docs-site-export.md) is proposed. Its last step, which retires `web/docs/`, waits on a `steps` generated view.
-- **Federated org graph (v0.5)**: manifest publishing, `ply.lock` sync, `ply check --can-i-deploy`, and a graph across repositories. It needs a signing and trust design first, because it places text from an upstream repository into the context of agents that work downstream.
+Everything in Stage 3 is demand-gated and stays frozen until external `v0.1.0` repositories ask for it:
+
+- **Agent-written decision records (v0.3.x)**: optional anchor-suggestion helpers from a diff so an agent can draft short decision records. Relies on Git pull requests and `CODEOWNERS` on `.ply/anchors.lock` ([ADR-002](./adrs/002-lock-as-ledger-and-evidence-tiers.md)) rather than adding a duplicate in-lock proposal state machine. Gated on a spec and an 8-of-10 sampled anchor-accuracy measurement.
+- **VS Code and Cursor extension (v0.4.x)**: a thin editor extension that starts `ply lsp`, so engineers in VS Code and Cursor see hover cards and drift diagnostics without manual LSP setup.
+- **Editor check ([v0.4](./specs/v0.4-editor-server-and-local-ui.md) Step 3)**: a headless Neovim script that checks hover cards and drift diagnostics against `ply lsp`, and a tested Helix entry in the README.
+- **MCP over HTTP ([v0.4](./specs/v0.4-editor-server-and-local-ui.md) Step 7)**: waits on the stdio server.
+- **Docs site export ([v0.4.x](./specs/v0.4.x-docs-site-export.md) Steps 1 to 6)**: `ply build` writes the docs site that this repository publishes, for any repository: the Docs, Agent context, and Ledger tabs, `llms.txt`, a context bundle for each anchored file, and the lock's history. Its last step, which retires `web/docs/`, waits on a `steps` generated view.
+- **Cross-repository contracts view ([generated views](./specs/v0.4.x-generated-views.md) Step 5)**: a `contracts(manifest=...)` view from a committed copy of an upstream `ply-manifest.json`. Deferred to pair with `v0.5` Federation once `ply-manifest.json` includes `sig_hash`, contract text, and inactive-doc filtering.
+- **Federated org graph (v0.5)**: open client protocol and schemas for manifest publishing (`ply publish`), `ply.lock` sync, `ply check --can-i-deploy`, and optional CI test-execution evidence alongside `[[test:...]]` anchors. Needs a signing and trust design first, because it places text from an upstream repository into the context of agents that work downstream.
+
+## Failure modes to guard against
+
+Track these five failure modes during every milestone review so the free core stays sharp and the open-core boundary stays intact:
+
+- **Splitting engineering focus before single-repo retention exists**: creating and maintaining a separate multi-repo service codebase before external `v0.1.0` repositories retain the CLI drains velocity from the core wedge. Keep Stage 3 items and external service work frozen until Stage 2 proves real pull.
+- **Withholding single-repo value from the open core**: placing single-repository workflows (`check`, `diff`, `context`, `lsp`, localhost `ui`, `build`, `render`, PR Action, or local agent hooks) behind restrictions shrinks adoption at the front door. Keep every single-repository capability free under `Apache-2.0`, and draw the boundary strictly at multi-repository and organization-level state.
+- **Freezing unstable wire schemas ahead of known fixes**: publishing a binding wire contract before adding hash-engine versions to `.ply/anchors.lock` or filtering inactive docs in `build_manifest` locks known bugs into the schema. Finish Deliverables 1 and 2 before locking Deliverable 3.
+- **Shipping agent wrappers or portal features without measured lift**: building MCP, hook installers, or multi-tab static portals without confirming that `ply context` beats a plain reminder adds maintenance surface without proven value. Enforce Stage 2's eval kill-switch and keep docs-site export in **Later**.
+- **Breaking Week-1 trust through false-green checks or upgrade drift storms**: silently skipping non-Rust source roots, passing unlocked `proto`/`table` anchors as notes, allowing unflagged `ply.toml` check weakening or binding generated-region edits, or triggering mass `E_SIGNATURE_DRIFT` on tool upgrades destroys ledger trust. Close all four in Stage 1 before `v0.1.0`.
 
 ## Out of scope
 
 - Caller, callee, and dependency views, and drift that follows calls from an anchored symbol, which need name resolution that Tree-sitter doesn't provide.
 - A model inside Ply. The agent that runs the workflow supplies the judgment.
-- A docs hosting service, an API playground, docs search, or a live issue-tracker integration.
+- Multi-repository hosted services, docs hosting portals, API playgrounds, docs search, or live issue-tracker integrations inside this repository.

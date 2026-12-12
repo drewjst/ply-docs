@@ -16,17 +16,6 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
-# AGPL-3.0-only is allowed for this workspace's own crates only. A third-party
-# dependency under AGPL fails the check.
-exceptions = [
-    { allow = ["AGPL-3.0-only"], crate = "ply-core" },
-    { allow = ["AGPL-3.0-only"], crate = "ply-ast" },
-    { allow = ["AGPL-3.0-only"], crate = "ply-federation" },
-    { allow = ["AGPL-3.0-only"], crate = "ply-mcp" },
-    { allow = ["AGPL-3.0-only"], crate = "ply-lsp" },
-    { allow = ["AGPL-3.0-only"], crate = "ply-ui" },
-    { allow = ["AGPL-3.0-only"], crate = "ply-docs" },
-]
 
 [bans]
 multiple-versions = "warn"

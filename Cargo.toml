@@ -13,7 +13,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 repository = "https://github.com/drewjst/ply-docs"
 # Equals the pinned toolchain in rust-toolchain.toml. It is a pin, not a measured
 # minimum; scripts/check.sh fails if the two drift apart.
