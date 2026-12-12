@@ -49,6 +49,10 @@ impl Language for Sql {
         "SQL"
     }
 
+    fn hash_rules(&self) -> u32 {
+        1
+    }
+
     fn extensions(&self) -> &'static [&'static str] {
         &["sql"]
     }

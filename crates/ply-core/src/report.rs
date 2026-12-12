@@ -12,7 +12,7 @@ use crate::graph::KnowledgeGraph;
 use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
 use crate::parser::{heading_level, step_fence};
-use crate::verify::{Report, Severity};
+use crate::verify::{Report, Severity, HASH_RULES_CHANGED};
 
 /// Summary counts shown on the first line of the pull request report.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -157,19 +157,30 @@ pub fn build_pr_report(
     base_binding_docs: &BTreeSet<String>,
     evidence: Vec<DriftEvidence>,
 ) -> PrReport {
-    let mut unacknowledged: Vec<UnacknowledgedItem> = verify_report
+    // One Ply upgrade can leave hundreds of records that it can't compare, all
+    // with one cause and one next step, so they are one item. It counts as
+    // binding when any of them belongs to a binding doc.
+    let hash_rules_on_binding = verify_report
         .diagnostics
+        .iter()
+        .filter(|d| d.code == HASH_RULES_CHANGED)
+        .filter_map(|d| d.doc.as_deref())
+        .any(|id| verify_report.binding_docs.contains_key(id) || base_binding_docs.contains(id));
+    let mut unacknowledged: Vec<UnacknowledgedItem> = verify_report
+        .collapsed()
         .iter()
         .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
         .map(|d| {
-            let is_binding = matches!(
-                d.code,
-                "W_BINDING_DOC_REMOVED" | "W_UNAPPROVED_SUPERSESSION"
-            ) || d.doc.as_deref().is_some_and(|id| {
-                kg.docs.get(id).is_some_and(Document::is_binding)
-                    || verify_report.binding_docs.contains_key(id)
-                    || base_binding_docs.contains(id)
-            });
+            let is_binding = (d.code == HASH_RULES_CHANGED && hash_rules_on_binding)
+                || matches!(
+                    d.code,
+                    "W_BINDING_DOC_REMOVED" | "W_UNAPPROVED_SUPERSESSION"
+                )
+                || d.doc.as_deref().is_some_and(|id| {
+                    kg.docs.get(id).is_some_and(Document::is_binding)
+                        || verify_report.binding_docs.contains_key(id)
+                        || base_binding_docs.contains(id)
+                });
             UnacknowledgedItem {
                 severity: d.severity,
                 code: d.code,
@@ -215,7 +226,8 @@ pub fn build_pr_report(
         + lock_diff.anchors_added.len()
         + lock_diff.anchors_removed.len()
         + lock_diff.binding_added.len()
-        + lock_diff.binding_removed.len();
+        + lock_diff.binding_removed.len()
+        + lock_diff.rehashed.len();
 
     let advisory_drift = verify_report
         .diagnostics
@@ -777,6 +789,7 @@ fn unack_issue_label(code: &str) -> &'static str {
         "W_UNLOCKED_DOC" | "W_UNLOCKED_ANCHOR" => "Not tracked yet",
         "W_STALE_LOCK_ENTRY" => "Link removed",
         "W_NO_LOCK" | "W_LEGACY_LOCK" => "Lock missing",
+        HASH_RULES_CHANGED => "Can't compare",
         _ => "Needs review",
     }
 }
@@ -908,6 +921,9 @@ struct ReportAnalysis<'a> {
     unack_binding_alteration: bool,
     edited_with_code_docs: BTreeSet<&'a str>,
     edited_only_docs: BTreeSet<&'a str>,
+    /// Binding docs whose earlier text hash can't be compared with the new
+    /// one, so that an edit to the rule might be hidden there.
+    rehashed_text_docs: BTreeSet<&'a str>,
     unapproved_supersession_count: usize,
     binding_anchors_removed_count: usize,
     binding_drift_docs: BTreeSet<&'a str>,
@@ -1014,6 +1030,14 @@ impl<'a> ReportAnalysis<'a> {
             }
         }
 
+        let rehashed_text_docs: BTreeSet<&'a str> = report
+            .acknowledged
+            .rehashed
+            .iter()
+            .filter(|r| r.anchor.is_none())
+            .map(|r| r.doc.as_str())
+            .collect();
+
         let mut binding_anchors_removed_count = 0usize;
         let mut ref_links_removed_count = 0usize;
         let mut ref_links_removed_docs: BTreeSet<&'a str> = BTreeSet::new();
@@ -1077,6 +1101,7 @@ impl<'a> ReportAnalysis<'a> {
             unack_binding_alteration,
             edited_with_code_docs,
             edited_only_docs,
+            rehashed_text_docs,
             unapproved_supersession_count,
             binding_anchors_removed_count,
             binding_drift_docs,
@@ -1089,8 +1114,13 @@ impl<'a> ReportAnalysis<'a> {
         }
     }
 
-    fn is_caution(&self) -> bool {
+    /// Whether a binding rule was certainly edited, removed, or downgraded.
+    fn is_altered(&self) -> bool {
         !self.high_scrutiny_acked_docs.is_empty() || self.unack_binding_alteration
+    }
+
+    fn is_caution(&self) -> bool {
+        self.is_altered() || !self.rehashed_text_docs.is_empty()
     }
 }
 
@@ -1139,6 +1169,7 @@ pub fn render_pr_markdown_with(
     render_unacknowledged_section(&mut out, report, kg, opts);
     render_high_scrutiny_section(&mut out, report, kg, &analysis, opts);
     render_binding_spot_check_section(&mut out, report, kg, &analysis, opts);
+    render_rehashed_section(&mut out, report, kg, &analysis, opts);
     render_reference_docs_section(&mut out, report, kg, &analysis, opts);
     render_doc_links_section(&mut out, report, kg, &analysis, opts);
     if opts.include_evidence {
@@ -1199,6 +1230,12 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 plural(a.edited_only_docs.len(), "binding rule", "binding rules")
             ));
         }
+        if !a.rehashed_text_docs.is_empty() {
+            policy_parts.push(format!(
+                "{} whose text Ply can't compare with the earlier version",
+                plural(a.rehashed_text_docs.len(), "binding rule", "binding rules")
+            ));
+        }
         if a.unapproved_supersession_count > 0 {
             policy_parts.push(plural(
                 a.unapproved_supersession_count,
@@ -1220,6 +1257,11 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         }
 
         let summary = join_english(&policy_parts);
+        let altered = if a.is_altered() {
+            "were altered"
+        } else {
+            "might have been altered"
+        };
         let _ = writeln!(out, "> [!CAUTION]");
         if !report.unacknowledged.is_empty() {
             let needs_phrase = if report.counts.unacknowledged == 1 {
@@ -1229,7 +1271,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
             };
             let _ = writeln!(
                 out,
-                "> **Ply: Pause and verify — binding rules were altered and {needs_phrase}**"
+                "> **Ply: Pause and verify — binding rules {altered} and {needs_phrase}**"
             );
             if summary.is_empty() {
                 let _ = writeln!(
@@ -1244,10 +1286,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 );
             }
         } else {
-            let _ = writeln!(
-                out,
-                "> **Ply: Pause and verify — binding rules were altered**"
-            );
+            let _ = writeln!(out, "> **Ply: Pause and verify — binding rules {altered}**");
             if summary.is_empty() {
                 let _ = writeln!(
                     out,
@@ -1264,6 +1303,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         let mut broken = 0usize;
         let mut sig = 0usize;
         let mut lock_missing = 0usize;
+        let mut other_rules = false;
         let mut binding_items = 0usize;
         let mut ref_items = 0usize;
 
@@ -1277,6 +1317,8 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 sig += 1;
             } else if matches!(i.code, "W_NO_LOCK" | "W_LEGACY_LOCK") {
                 lock_missing += 1;
+            } else if i.code == HASH_RULES_CHANGED {
+                other_rules = true;
             } else if i.is_binding {
                 binding_items += 1;
             } else {
@@ -1305,6 +1347,9 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         }
         if lock_missing > 0 {
             parts.push("no usable lock baseline yet".to_string());
+        }
+        if other_rules {
+            parts.push("a lock that another version of Ply wrote".to_string());
         }
 
         let _ = writeln!(out, "> [!WARNING]");
@@ -1344,6 +1389,16 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                     a.binding_links_added_docs.len(),
                     "binding rule",
                     "binding rules"
+                )
+            );
+        } else if !report.acknowledged.rehashed.is_empty() {
+            let _ = writeln!(
+                out,
+                "> **Ply: {} written under new hash rules**",
+                plural(
+                    report.acknowledged.rehashed.len(),
+                    "lock record",
+                    "lock records"
                 )
             );
         } else {
@@ -1420,6 +1475,8 @@ fn render_unacknowledged_section(
         if matches!(item.code, "W_NO_LOCK" | "W_LEGACY_LOCK") {
             needs_full_ack = true;
             has_ackable = true;
+        } else if item.code == HASH_RULES_CHANGED {
+            // The item's next step says whether to ack or to upgrade Ply.
         } else if item.code != "W_UNAPPROVED_SUPERSESSION" {
             has_ackable = true;
             if let Some(doc_id) = item.doc.as_deref() {
@@ -1825,6 +1882,49 @@ fn build_binding_rule_cell(
         }
     }
     cell
+}
+
+/// The records that changed together with their hash rules. Ply can't say
+/// whether the code behind them changed too, so the section says that instead
+/// of listing them with the drift that the author acknowledged.
+fn render_rehashed_section(
+    out: &mut String,
+    report: &PrReport,
+    kg: &KnowledgeGraph,
+    a: &ReportAnalysis<'_>,
+    opts: &RenderOptions<'_>,
+) {
+    let rehashed = &report.acknowledged.rehashed;
+    if rehashed.is_empty() {
+        return;
+    }
+    let mut by_doc: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in rehashed {
+        *by_doc.entry(r.doc.as_str()).or_default() += 1;
+    }
+    let _ = writeln!(
+        out,
+        "\n#### Written under new hash rules ({})\n",
+        rehashed.len()
+    );
+    let _ = writeln!(
+        out,
+        "This change replaced lock records that other hash rules wrote, or that didn't name their rules, which happens when Ply is upgraded. Ply can't tell whether the code or text behind them changed too. If this pull request also changes code, review that code against these docs.\n"
+    );
+    let _ = writeln!(out, "| Document | Records |");
+    let _ = writeln!(out, "| :--- | :--- |");
+    for (doc_id, count) in by_doc {
+        let binding = if a.binding_docs.contains(doc_id) {
+            "<br><sub>binding</sub>"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "| {}{binding} | {count} |",
+            format_doc_cell(kg, doc_id, None, opts)
+        );
+    }
 }
 
 fn render_reference_docs_section(
@@ -2790,6 +2890,77 @@ mod tests {
             .unwrap();
         let pos_spot = md.find("#### Binding rules to spot-check (2)").unwrap();
         assert!(pos_unack < pos_high && pos_high < pos_spot, "{md}");
+    }
+
+    /// An upgrade can leave hundreds of records that Ply can't compare. The
+    /// comment says so once, and the gate for binding docs still fails,
+    /// because a change under one of them might be hidden there.
+    #[test]
+    fn uncomparable_records_are_one_item_that_the_binding_gate_sees() {
+        let kg = KnowledgeGraph::from_documents(vec![]).unwrap();
+        let item = |doc: &str, anchor: &str| crate::Diagnostic {
+            severity: Severity::Warning,
+            code: HASH_RULES_CHANGED,
+            message: "m".into(),
+            path: "docs/a.md".into(),
+            line: 3,
+            help: Some("h".into()),
+            doc: Some(doc.into()),
+            anchor: Some(anchor.into()),
+        };
+        let report = |docs: [&str; 2]| {
+            let verify_report = Report {
+                diagnostics: vec![item(docs[0], "sym:a"), item(docs[1], "sym:b")],
+                binding_docs: [("inv/a".to_string(), crate::Evidence::Anchored)]
+                    .into_iter()
+                    .collect(),
+                ..Report::default()
+            };
+            let base: BTreeSet<String> = ["inv/a".to_string()].into_iter().collect();
+            let diff = LockDiff::default();
+            build_pr_report("main", &kg, &verify_report, diff, &base, Vec::new())
+        };
+
+        let advisory = report(["spec/a", "spec/b"]);
+        assert_eq!(advisory.counts.unacknowledged, 1);
+        assert!(advisory.passes(FailOn::Binding) && !advisory.passes(FailOn::Strict));
+        let binding = report(["spec/a", "inv/a"]);
+        assert_eq!(binding.counts.unacknowledged, 1);
+        assert!(!binding.passes(FailOn::Binding));
+
+        let md = render_pr_markdown(&binding, &kg);
+        assert!(md.contains("**Can't compare**"), "{md}");
+        assert!(md.contains("2 anchors in 2 docs"), "{md}");
+        assert!(!md.contains("Signature changed"), "{md}");
+    }
+
+    /// A pull request that upgrades Ply and runs `ply ack` must not read as
+    /// though its author reviewed every anchor.
+    #[test]
+    fn rehashed_records_are_not_shown_as_reviewed_drift() {
+        let kg = KnowledgeGraph::from_documents(vec![]).unwrap();
+        let rehash = |doc: &str, anchor: &str| crate::lock::Rehash {
+            doc: doc.into(),
+            anchor: Some(anchor.into()),
+        };
+        let diff = LockDiff {
+            rehashed: vec![rehash("spec/a", "sym:a"), rehash("spec/a", "sym:b")],
+            ..LockDiff::default()
+        };
+        let verify_report = Report::default();
+        let none = BTreeSet::new();
+        let report = build_pr_report("main", &kg, &verify_report, diff, &none, Vec::new());
+        assert!(!report.is_clean());
+        assert_eq!(report.counts.drift_acknowledged, 0);
+        assert_eq!(report.counts.acknowledgments, 2);
+
+        let md = render_pr_markdown(&report, &kg);
+        assert!(
+            md.contains("2 lock records written under new hash rules"),
+            "{md}"
+        );
+        assert!(md.contains("can't tell whether the code"), "{md}");
+        assert!(!md.contains("acknowledged by the author"), "{md}");
     }
 
     #[test]

@@ -9,6 +9,9 @@
 //!   that names a file. This gives every language, and every file that is not
 //!   code, coarse drift detection.
 //!
+//! Every record names the [`HashRules`] that wrote its hashes, so that a Ply
+//! upgrade that changes a hash isn't mistaken for a change to the code.
+//!
 //! Together they say which text was reviewed against which code. `ply ack` is
 //! the only command that writes the lock, so the lock's git diff is the list of
 //! everything that a change re-acknowledged.
@@ -29,14 +32,25 @@ use sha2::{Digest, Sha256};
 
 use crate::graph::KnowledgeGraph;
 use crate::model::{Anchor, AnchorKind, Document, Evidence};
+use crate::rules::{HashRules, Standing};
 
 pub const LOCK_PATH: &str = ".ply/anchors.lock";
-/// The version that `ply ack` writes. Version 3 added file records.
-pub const LOCK_VERSION: u32 = 3;
+/// The version that `ply ack` writes. Version 3 added file records, and
+/// version 4 added the hash rules of each record.
+pub const LOCK_VERSION: u32 = 4;
 /// The versions that `parse_lock` reads. A version 2 lock has no file records,
-/// and every record it has means the same thing in version 3, so it loads
-/// without loss.
+/// and a version 2 or 3 lock doesn't name its hash rules. Every other field
+/// means the same thing in version 4, so both load without loss.
 const READABLE_VERSIONS: RangeInclusive<u32> = 2..=LOCK_VERSION;
+
+/// The acknowledged text of a binding doc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocRecord {
+    /// The hash from [`doc_text_hash`].
+    pub text: String,
+    /// The rules that wrote `text`. `None` in a lock older than version 4.
+    pub rules: Option<HashRules>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindRecord {
@@ -49,6 +63,10 @@ pub struct BindRecord {
     pub symbol: String,
     pub sig: String,
     pub body: String,
+    /// The rules that wrote `symbol`, `sig`, and `body`. `None` in a lock
+    /// older than version 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<HashRules>,
 }
 
 /// The acknowledged content of the file that a `[[file:...]]` anchor names.
@@ -61,12 +79,15 @@ pub struct FileRecord {
     pub anchor: String,
     /// The hash from [`file_content_hash`].
     pub content: String,
+    /// The rules that wrote `content`. `None` in a lock older than version 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<HashRules>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lock {
-    /// Text hash of every binding doc, by doc ID.
-    pub docs: BTreeMap<String, String>,
+    /// The record of every binding doc, by doc ID.
+    pub docs: BTreeMap<String, DocRecord>,
     /// Bind records by `(doc ID, anchor)`.
     pub binds: BTreeMap<(String, String), BindRecord>,
     /// File records by `(doc ID, anchor)`.
@@ -86,8 +107,15 @@ pub enum LockState {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Line {
-    Header { ply_lock: u32 },
-    Doc { doc: String, text: String },
+    Header {
+        ply_lock: u32,
+    },
+    Doc {
+        doc: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rules: Option<HashRules>,
+    },
     // Order matters for an untagged enum: a file record has no `symbol`, so it
     // never parses as a bind record, and falls through to `File`.
     Bind(BindRecord),
@@ -95,6 +123,18 @@ enum Line {
 }
 
 impl Lock {
+    /// The first record's hash rules that this build doesn't have, if any.
+    /// Such a lock was written by a newer Ply.
+    pub fn newer_rules(&self) -> Option<&HashRules> {
+        let docs = self.docs.values().map(|r| r.rules.as_ref());
+        let binds = self.binds.values().map(|r| r.rules.as_ref());
+        let files = self.files.values().map(|r| r.rules.as_ref());
+        docs.chain(binds)
+            .chain(files)
+            .flatten()
+            .find(|rules| HashRules::standing(Some(rules)) == Standing::Newer)
+    }
+
     /// Renders the lock as one JSON record per line.
     ///
     /// # Errors
@@ -112,10 +152,11 @@ impl Lock {
         push(&Line::Header {
             ply_lock: LOCK_VERSION,
         })?;
-        for (doc, text) in &self.docs {
+        for (doc, record) in &self.docs {
             push(&Line::Doc {
                 doc: doc.clone(),
-                text: text.clone(),
+                text: record.text.clone(),
+                rules: record.rules.clone(),
             })?;
         }
         for record in self.binds.values() {
@@ -155,8 +196,8 @@ pub fn parse_lock(raw: &str) -> Result<LockState> {
                 saw_header = true;
             }
             _ if !saw_header => bail!("lock is missing its `ply_lock` header line"),
-            Line::Doc { doc, text } => {
-                lock.docs.insert(doc, text);
+            Line::Doc { doc, text, rules } => {
+                lock.docs.insert(doc, DocRecord { text, rules });
             }
             Line::Bind(record) => {
                 lock.binds
@@ -413,7 +454,13 @@ pub fn build_scoped_lock(
 
 fn insert_doc_records(repo_root: &Path, doc: &Document, syms: &SymbolIndex, lock: &mut Lock) {
     if doc.is_binding() {
-        lock.docs.insert(doc.id.clone(), doc_text_hash(doc));
+        lock.docs.insert(
+            doc.id.clone(),
+            DocRecord {
+                text: doc_text_hash(doc),
+                rules: Some(HashRules::doc()),
+            },
+        );
     }
     if doc.is_inactive() || !doc.locked {
         return;
@@ -430,6 +477,7 @@ fn insert_doc_records(repo_root: &Path, doc: &Document, syms: &SymbolIndex, lock
                         doc: doc.id.clone(),
                         anchor: key,
                         content,
+                        rules: Some(HashRules::file()),
                     },
                 );
             }
@@ -444,6 +492,7 @@ fn insert_doc_records(repo_root: &Path, doc: &Document, syms: &SymbolIndex, lock
                     symbol: sym.fqn.clone(),
                     sig: sym.sig_hash.clone(),
                     body: sym.body_hash.clone(),
+                    rules: HashRules::symbol(sym),
                 },
             );
         }
@@ -492,6 +541,10 @@ pub struct LockDiff {
     pub reacked: Vec<Reack>,
     /// File anchors, as `(doc ID, anchor)`, whose content changed and was acknowledged.
     pub files_reacked: Vec<(String, String)>,
+    /// Records whose hashes changed together with the hash rules that wrote
+    /// them. Two such hashes can't be compared, so a change to the code or the
+    /// doc might be among them.
+    pub rehashed: Vec<Rehash>,
     pub anchors_added: Vec<(String, String)>,
     pub anchors_removed: Vec<(String, String)>,
 }
@@ -506,6 +559,14 @@ pub struct Reack {
     pub retargeted_from: Option<String>,
 }
 
+/// A record that other hash rules wrote again. See [`LockDiff::rehashed`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Rehash {
+    pub doc: String,
+    /// The anchor, or `None` for the text of a binding doc.
+    pub anchor: Option<String>,
+}
+
 impl LockDiff {
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
@@ -514,12 +575,21 @@ impl LockDiff {
 
 pub fn diff_locks(old: &Lock, new: &Lock) -> LockDiff {
     let mut diff = LockDiff::default();
+    let rehash = |doc: &str, anchor: Option<&str>| Rehash {
+        doc: doc.to_string(),
+        anchor: anchor.map(str::to_string),
+    };
 
-    for (doc, text) in &new.docs {
+    // A record whose hashes are equal says the same thing under any rules, so
+    // a change to `rules` alone is not part of the diff.
+    for (doc, record) in &new.docs {
         match old.docs.get(doc) {
             None => diff.binding_added.push(doc.clone()),
-            Some(prev) if prev != text => diff.intent_changed.push(doc.clone()),
-            Some(_) => {}
+            Some(prev) if prev.text == record.text => {}
+            Some(prev) if HashRules::comparable(prev.rules.as_ref(), record.rules.as_ref()) => {
+                diff.intent_changed.push(doc.clone());
+            }
+            Some(_) => diff.rehashed.push(rehash(doc, None)),
         }
     }
     for doc in old.docs.keys() {
@@ -531,14 +601,25 @@ pub fn diff_locks(old: &Lock, new: &Lock) -> LockDiff {
     for (key, record) in &new.binds {
         match old.binds.get(key) {
             None => diff.anchors_added.push(key.clone()),
-            Some(prev) if prev != record => diff.reacked.push(Reack {
-                doc: record.doc.clone(),
-                anchor: record.anchor.clone(),
-                signature_changed: prev.sig != record.sig,
-                body_changed: prev.body != record.body,
-                retargeted_from: (prev.symbol != record.symbol).then(|| prev.symbol.clone()),
-            }),
-            Some(_) => {}
+            Some(prev)
+                if (&prev.symbol, &prev.sig, &prev.body)
+                    == (&record.symbol, &record.sig, &record.body) => {}
+            // A new symbol name is news under any rules.
+            Some(prev)
+                if prev.symbol != record.symbol
+                    || HashRules::comparable(prev.rules.as_ref(), record.rules.as_ref()) =>
+            {
+                diff.reacked.push(Reack {
+                    doc: record.doc.clone(),
+                    anchor: record.anchor.clone(),
+                    signature_changed: prev.sig != record.sig,
+                    body_changed: prev.body != record.body,
+                    retargeted_from: (prev.symbol != record.symbol).then(|| prev.symbol.clone()),
+                });
+            }
+            Some(_) => diff
+                .rehashed
+                .push(rehash(&record.doc, Some(&record.anchor))),
         }
     }
     for key in old.binds.keys() {
@@ -550,8 +631,13 @@ pub fn diff_locks(old: &Lock, new: &Lock) -> LockDiff {
     for (key, record) in &new.files {
         match old.files.get(key) {
             None => diff.anchors_added.push(key.clone()),
-            Some(prev) if prev != record => diff.files_reacked.push(key.clone()),
-            Some(_) => {}
+            Some(prev) if prev.content == record.content => {}
+            Some(prev) if HashRules::comparable(prev.rules.as_ref(), record.rules.as_ref()) => {
+                diff.files_reacked.push(key.clone());
+            }
+            Some(_) => diff
+                .rehashed
+                .push(rehash(&record.doc, Some(&record.anchor))),
         }
     }
     for key in old.files.keys() {
@@ -574,14 +660,23 @@ mod tests {
             symbol: "billing::charge".into(),
             sig: sig.into(),
             body: body.into(),
+            rules: rules("rust-1"),
         }
+    }
+
+    fn rules(name: &str) -> Option<HashRules> {
+        Some(name.parse().unwrap())
     }
 
     fn lock(docs: &[(&str, &str)], binds: &[BindRecord]) -> Lock {
         Lock {
             docs: docs
                 .iter()
-                .map(|(d, t)| (d.to_string(), t.to_string()))
+                .map(|(d, t)| {
+                    let text = t.to_string();
+                    let rules = rules("doc-1");
+                    (d.to_string(), DocRecord { text, rules })
+                })
                 .collect(),
             binds: binds
                 .iter()
@@ -599,6 +694,7 @@ mod tests {
                 doc: doc.into(),
                 anchor,
                 content: content.into(),
+                rules: rules("file-1"),
             },
         );
         lock
@@ -632,7 +728,7 @@ mod tests {
         .unwrap();
         let lines: Vec<&str> = rendered.lines().collect();
         assert_eq!(lines.len(), 5);
-        assert_eq!(lines[0], r#"{"ply_lock":3}"#);
+        assert_eq!(lines[0], r#"{"ply_lock":4}"#);
         assert!(lines[1].contains(r#""doc":"inv/a""#));
         assert!(lines[2].contains(r#""doc":"inv/b""#));
         assert!(lines[3].contains(r#""bind":"inv/a""#));
@@ -660,7 +756,9 @@ mod tests {
         assert_eq!(parse_lock(&rendered).unwrap(), LockState::Loaded(original));
 
         let v2 = "{\"ply_lock\":2}\n{\"doc\":\"inv/a\",\"text\":\"t1\"}\n{\"bind\":\"inv/a\",\"anchor\":\"sym:charge\",\"symbol\":\"billing::charge\",\"sig\":\"s\",\"body\":\"b\"}\n";
-        let expected = lock(&[("inv/a", "t1")], &[bind("inv/a", "sym:charge", "s", "b")]);
+        let mut expected = lock(&[("inv/a", "t1")], &[bind("inv/a", "sym:charge", "s", "b")]);
+        expected.docs.values_mut().for_each(|r| r.rules = None);
+        expected.binds.values_mut().for_each(|r| r.rules = None);
         assert_eq!(parse_lock(v2).unwrap(), LockState::Loaded(expected));
     }
 
@@ -723,6 +821,113 @@ mod tests {
         assert!(parse_lock(r#"{"doc":"inv/a","text":"t"}"#).is_err());
         assert!(parse_lock("{\"ply_lock\":2}\nnot json\n").is_err());
         assert!(parse_lock(r#"{"ply_lock":99}"#).is_err());
+    }
+
+    /// A typo or a hand edit in a rules name must not turn drift into a
+    /// question, so a name that Ply could not have written is an error.
+    #[test]
+    fn a_malformed_rules_name_is_an_error() {
+        for rules in [
+            "", "rust", "rust-", "-1", "Rust-1", "a`b-1", "rust-x", "rust--1",
+        ] {
+            let raw = format!(
+                "{{\"ply_lock\":4}}\n{{\"doc\":\"inv/a\",\"text\":\"t\",\"rules\":\"{rules}\"}}\n"
+            );
+            assert!(parse_lock(&raw).is_err(), "{rules}");
+        }
+    }
+
+    /// The rules in a lock record are a promise that the same doc or file has
+    /// the same hash in every build with that version. If this test fails,
+    /// raise `DOC_VERSION` or `FILE_VERSION` in `rules.rs`, then record the
+    /// new hash here.
+    #[test]
+    fn doc_and_file_hash_versions_rise_when_a_hash_changes() {
+        let raw = "---\nid: inv/a\nkind: invariant\nstatus: active\nsupersedes: [inv/c, inv/b]\nsuperseded_by: inv/d\n---\n# A\n\nText  with\n[[sym:charge]].\n\n```ply-graph\nsymbols(path=\"src\")\n```\n\n<!-- ply:generated begin -->\nrows\n<!-- ply:generated end -->\n";
+        let doc = crate::parser::parse_document_str(Path::new("docs/a.md"), raw).unwrap();
+        assert_eq!(
+            [
+                (HashRules::doc().to_string(), doc_text_hash(&doc)),
+                (
+                    HashRules::file().to_string(),
+                    file_content_hash(b"a: 1\r\nb:\t2\n")
+                ),
+            ],
+            [
+                ("doc-1".to_string(), "b40ac44877ee5a39".to_string()),
+                ("file-1".to_string(), "751845db6dbb17e2".to_string()),
+            ]
+        );
+    }
+
+    /// After an upgrade, every record's hash can change at once. Listing those
+    /// as drift that the author reviewed would be false, and leaving them out
+    /// would hide a code change made in the same pull request.
+    #[test]
+    fn records_from_other_rules_are_rehashed_not_acknowledged() {
+        let mut old = with_file(
+            lock(
+                &[("inv/a", "t1")],
+                &[bind("inv/a", "sym:charge", "s1", "b1")],
+            ),
+            "inv/a",
+            "a.yml",
+            "c1",
+        );
+        let new = with_file(
+            lock(
+                &[("inv/a", "t2")],
+                &[bind("inv/a", "sym:charge", "s2", "b2")],
+            ),
+            "inv/a",
+            "a.yml",
+            "c2",
+        );
+        let same_rules = diff_locks(&old, &new);
+        assert!(same_rules.rehashed.is_empty());
+        assert_eq!(same_rules.reacked.len(), 1);
+
+        old.docs.values_mut().for_each(|r| r.rules = None);
+        old.binds
+            .values_mut()
+            .for_each(|r| r.rules = rules("rust-0"));
+        old.files.values_mut().for_each(|r| r.rules = None);
+        let anchors: Vec<Option<String>> = diff_locks(&old, &new)
+            .rehashed
+            .into_iter()
+            .map(|r| r.anchor)
+            .collect();
+        let expected = [None, Some("sym:charge"), Some("file:a.yml")];
+        assert_eq!(anchors, expected.map(|a| a.map(str::to_string)));
+        let diff = diff_locks(&old, &new);
+        assert!(diff.reacked.is_empty() && diff.files_reacked.is_empty());
+        assert!(diff.intent_changed.is_empty() && !diff.is_empty());
+
+        // The anchor points at another symbol, which no hash decides.
+        let mut moved = old.clone();
+        moved
+            .binds
+            .values_mut()
+            .for_each(|r| r.symbol = "billing::other".into());
+        assert_eq!(
+            diff_locks(&moved, &new).reacked[0]
+                .retargeted_from
+                .as_deref(),
+            Some("billing::other")
+        );
+
+        // Only the rules' name changed, so nothing was acknowledged.
+        let mut renamed = new.clone();
+        renamed.binds.values_mut().for_each(|r| r.rules = None);
+        assert!(diff_locks(&renamed, &new).is_empty());
+
+        // Code that moved to another language changed, and Ply can say so.
+        let mut ported = old.clone();
+        ported
+            .binds
+            .values_mut()
+            .for_each(|r| r.rules = rules("go-1"));
+        assert_eq!(diff_locks(&ported, &new).reacked.len(), 1);
     }
 
     /// The lock diff is how a reviewer sees that a change acknowledged drift or
