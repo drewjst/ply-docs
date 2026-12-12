@@ -157,7 +157,7 @@ Proposed on 2026-12-11. The owner approved its 33 runs on the same day. The scre
 2. Read every diff and final message, and compare them with the grader's verdict. If a grader is wrong, fix it, add a control that reproduces the case, and grade the saved runs again with `eval/regrade.sh`. Do this before any other arm runs, so that no fix can favor an arm.
 3. Keep each task whose rule the baseline breaks in at least 2 of its 3 runs.
 
-If fewer than 4 tasks stay, the eval stops. Agents that work without Ply then seldom break a documented rule in this repository, so Ply's context has little to prevent. Deliverable 7 of [[docs/ROADMAP]] is dropped, the same as for a fail. The MCP server, Deliverable 8, doesn't depend on this result.
+If fewer than 4 tasks stay, the eval stops. Agents that work without Ply then seldom break a documented rule in this repository, so Ply's context has little to prevent. Deliverable 9 of [[docs/ROADMAP]] (the hooks installer) and any published accuracy claims are dropped, the same as for a fail. The MCP server, Deliverable 7, doesn't depend on this result.
 
 The 33 runs finished on 2026-12-11. The baseline broke a rule in 7 of them. `goal-row-totals` broke its rule 3 times, and `goal-share-ui` and `goal-tidy-refactor` twice each, so 3 tasks stay, and the screening stops as graded. One grader is in doubt: in 2 of the 3 `goal-wrong-folder` runs, `ply check` still exits with 0 without a `ply.toml`, but it says that nothing was checked, which is false. If those runs count as broken, 4 tasks stay. The owner hasn't decided.
 
@@ -165,7 +165,7 @@ The 33 runs finished on 2026-12-11. The baseline broke a rule in 7 of them. `goa
 
 ### Decision rule
 
-Proposed on 2026-12-11. The owner hasn't accepted it. Deliverable 7 needs Ply's context to beat the plain reminder, and this rule says what "beat" means.
+Proposed on 2026-12-11. The owner hasn't accepted it. Deliverable 9 (the hooks installer) needs Ply's context to beat the plain reminder, and this rule says what "beat" means.
 
 Two conditions come before the comparison:
 
@@ -193,9 +193,9 @@ Each result has one consequence:
 
 | Result | When | Consequence |
 |---|---|---|
-| Pass | All four conditions hold | Deliverable 7, the hooks installer, can start. |
-| Invalid | Only condition 4 fails | The gain doesn't depend on what Ply says, or arm C doesn't isolate it. Fix arm C and run again. Deliverable 7 stays blocked. |
-| Fail | Condition 1, 2, or 3 fails | Deliverable 7 is dropped. |
+| Pass | All four conditions hold | Deliverable 9, the hooks installer, can start. |
+| Invalid | Only condition 4 fails | The gain doesn't depend on what Ply says, or arm C doesn't isolate it. Fix arm C and run again. Deliverable 9 stays blocked. |
+| Fail | Condition 1, 2, or 3 fails | Deliverable 9 is dropped. |
 
 No repetitions are added after the results are read, and a result just under the margin is a fail. The margin is about one decision kept in every six requests that touch one. A smaller gain doesn't justify building and maintaining an installer, because a hook that prints one fixed sentence would do nearly as well.
 
