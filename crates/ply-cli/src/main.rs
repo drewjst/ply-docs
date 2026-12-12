@@ -4412,6 +4412,78 @@ mod tests {
         assert!(moved[0].contains("on 1 doc,"), "{moved:?}");
     }
 
+    /// Git lists a submodule as one entry, without its files. Docs in a
+    /// submodule that a doc root names were checked at the base, so a path rule
+    /// that unlocks them is reported like any other.
+    #[test]
+    fn a_path_rule_that_unlocks_docs_in_a_submodule_is_reported() {
+        let root = init_fixture_repo("rule-submodule-docs");
+        let shared = root.join("shared");
+        fs::create_dir_all(&shared).unwrap();
+        git(&shared, &["init", "-b", "main"]);
+        fs::write(shared.join("pay.md"), "# Pay\n\n[[sym:charge]]\n").unwrap();
+        git(&shared, &["add", "-A"]);
+        git(&shared, &["commit", "-m", "shared"]);
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        let config = config.replace("[\"docs\"]", "[\"docs\", \"shared\"]");
+        fs::write(root.join("ply.toml"), &config).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-m", "submodule"]);
+        let listed = paths_with_a_base(&root, "HEAD").unwrap();
+
+        let rule = "[[sources.rules]]\npath = \"shared/**\"\nlock = false\n";
+        fs::write(root.join("ply.toml"), format!("{config}\n{rule}")).unwrap();
+        let (_, report) = build_diff_report(&root, "HEAD", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(listed.contains("shared"), "{listed:?}");
+        assert!(!listed.contains("shared/pay.md"), "{listed:?}");
+        assert!(
+            report
+                .unacknowledged
+                .iter()
+                .any(|i| i.code == "W_SOURCE_RULE_WEAKENED"),
+            "{:?}",
+            report.unacknowledged
+        );
+    }
+
+    /// When git can't list the docs at the base, as in a partial clone, Ply
+    /// can't tell an added doc from a checked one. It reports the rule, because
+    /// passing would hide a rule that weakens a check.
+    #[test]
+    fn a_path_rule_is_reported_when_git_cannot_list_the_docs_at_the_base() {
+        let root = init_fixture_repo("rule-unreadable-base");
+        fs::write(root.join("docs/pay.md"), "# Pay\n\n[[sym:charge]]\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-m", "pay"]);
+        let tree = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "HEAD:docs"])
+            .output()
+            .unwrap();
+        let tree = String::from_utf8(tree.stdout).unwrap();
+        let (dir, file) = tree.trim().split_at(2);
+        fs::remove_file(root.join(".git/objects").join(dir).join(file)).unwrap();
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        let rule = "[[sources.rules]]\npath = \"docs/pay.md\"\nlock = false\n";
+        fs::write(root.join("ply.toml"), format!("{config}\n{rule}")).unwrap();
+
+        let listed = paths_with_a_base(&root, "HEAD");
+        let (_, report) = build_diff_report(&root, "HEAD", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(listed.is_err(), "{listed:?}");
+        assert!(
+            report
+                .unacknowledged
+                .iter()
+                .any(|i| i.code == "W_SOURCE_RULE_WEAKENED"),
+            "{:?}",
+            report.unacknowledged
+        );
+    }
+
     /// A setting that `main` already holds isn't this branch's doing, so it
     /// isn't an item. The drift that it turns into a note is still on a
     /// binding doc, and calling it advisory would tell the reviewer that no

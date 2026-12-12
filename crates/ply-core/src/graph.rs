@@ -1166,6 +1166,20 @@ mod tests {
         ]);
         assert!(kg.is_doc_inactive("adr/v1"));
 
+        // Only a `superseded` doc passes the chain on. What a draft or an
+        // archived doc names stays in force when that doc itself is replaced.
+        for status in ["draft", "proposed", "archived", "deprecated"] {
+            let extra = format!("status: {status}\nsupersedes: [adr/v1]\n");
+            let v2 = doc("adr/v2", "adr", &extra, "");
+            let kg = graph(&[
+                ("docs/adrs/v1.md", &v1),
+                ("docs/adrs/v2.md", &v2),
+                ("docs/adrs/v3.md", &v3),
+            ]);
+            assert!(kg.is_doc_inactive("adr/v2"), "{status}");
+            assert!(!kg.is_doc_inactive("adr/v1"), "{status}");
+        }
+
         // A binding doc superseding a non-binding doc that points at another
         // binding doc must not transitively retire the target binding doc.
         let inv_target = doc("inv/live", "invariant", "", "[[sym:Billing::charge]]");
