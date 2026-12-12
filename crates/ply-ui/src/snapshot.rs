@@ -980,14 +980,19 @@ fn drift_diff(
     };
     let record_key = (doc_id.to_string(), key.to_string());
     // The search looks for a version with the recorded hashes, and this build
-    // never computes a hash that other rules wrote.
+    // never computes a hash that other rules wrote. A record that names no
+    // rules is searched for, because this build's rules might have written it,
+    // and a version with the same hashes is the acknowledged one either way.
     let other_rules = "other hash rules wrote the lock record, so the acknowledged version can't be found by its hash";
+    let by_other_rules = |rules: Option<&HashRules>| {
+        rules.is_some() && HashRules::standing(rules) != Standing::Current
+    };
     let (search, new_path, new_start, new_text) = match anchor.kind {
         AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
             let Some(record) = lock.binds.get(&record_key) else {
                 return no_diff("the anchor has no lock record".to_string());
             };
-            if HashRules::standing(record.rules.as_ref()) != Standing::Current {
+            if by_other_rules(record.rules.as_ref()) {
                 return no_diff(other_rules.to_string());
             }
             let Resolution::Unique(symbol) = resolve_anchor(inputs.syms, anchor) else {
@@ -1009,7 +1014,7 @@ fn drift_diff(
             let Some(record) = lock.files.get(&record_key) else {
                 return no_diff("the anchor has no lock record".to_string());
             };
-            if HashRules::standing(record.rules.as_ref()) != Standing::Current {
+            if by_other_rules(record.rules.as_ref()) {
                 return no_diff(other_rules.to_string());
             }
             // The same file that `ply check` hashed for this anchor: a `\`

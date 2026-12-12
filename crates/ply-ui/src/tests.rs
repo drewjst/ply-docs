@@ -589,7 +589,9 @@ fn heatmap_shows_anchors_that_other_hash_rules_wrote() {
         ply_core::LockState::Loaded(lock) => lock,
         other => panic!("{other:?}"),
     };
-    lock.binds.values_mut().for_each(|r| r.rules = None);
+    lock.binds
+        .values_mut()
+        .for_each(|r| r.rules = Some("rust-0".parse().unwrap()));
     write_lock_atomic(&repo.root, &lock).unwrap();
     let snapshot = repo.snapshot(50);
 
@@ -601,6 +603,44 @@ fn heatmap_shows_anchors_that_other_hash_rules_wrote() {
     let note = drift.diff_note.as_deref().unwrap();
     assert!(note.contains("other hash rules"), "{note}");
     assert_eq!(snapshot.heatmap.cells[0].state, State::Warning);
+}
+
+/// A lock from before version 4 names no rules, and the rules often didn't
+/// change since. A version of the code or the file that has the recorded
+/// hashes is the acknowledged one whatever the record says, so the diff that
+/// the previous build showed must not disappear on an upgrade.
+#[test]
+fn drift_diff_finds_the_version_behind_a_record_that_names_no_rules() {
+    let repo = Repo::with_config("norules");
+    repo.git(&["init", "-q"]);
+    repo.write("src/lib.rs", V1);
+    repo.write("a.yml", "fee: 1\n");
+    let body = "[[sym:charge]] adds the fee in [[file:a.yml]].";
+    repo.write("docs/inv.md", &doc("inv/fee", "invariant", "active", body));
+    repo.ack();
+    let mut lock = match load_lock(&repo.root).unwrap() {
+        ply_core::LockState::Loaded(lock) => lock,
+        other => panic!("{other:?}"),
+    };
+    lock.binds.values_mut().for_each(|r| r.rules = None);
+    lock.files.values_mut().for_each(|r| r.rules = None);
+    write_lock_atomic(&repo.root, &lock).unwrap();
+    let acknowledged = repo.commit("acknowledged");
+    repo.write("src/lib.rs", V2);
+    repo.write("a.yml", "fee: 2\n");
+    repo.commit("second");
+    let snapshot = repo.snapshot(50);
+
+    assert_eq!(snapshot.heatmap.drifted.len(), 2);
+    for drift in &snapshot.heatmap.drifted {
+        assert_eq!(drift.code, "W_HASH_RULES_CHANGED");
+        assert_eq!(
+            drift.acknowledged_commit.as_deref(),
+            Some(acknowledged.as_str()),
+            "{drift:#?}"
+        );
+        assert!(drift.diff.is_some() && drift.diff_note.is_none());
+    }
 }
 
 /// `ply build` publishes the drift diff. On Unix `ssh\id_rsa` names one file
