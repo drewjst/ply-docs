@@ -1,0 +1,71 @@
+//! Crate docs.
+use std::fmt;
+
+/// A const.
+pub const LIMIT: u32 = 10;
+static NAMES: &[&str] = &["a", "b"];
+pub type Pair = (u32, u32);
+
+#[derive(Debug, Clone)]
+pub struct Invoice<T: Clone> {
+    pub id: String, // trailing
+    amount: T,
+}
+
+pub enum Kind {
+    Paid,
+    Due { days: u32 },
+}
+
+pub trait Charge {
+    const FEE: u32 = 1;
+    fn charge(&self, amount: u32) -> Result<u32, String>;
+    fn twice(&self) -> u32 {
+        2
+    }
+}
+
+impl<T: Clone> Charge for Invoice<T>
+where
+    T: fmt::Debug,
+{
+    fn charge(&self, amount: u32) -> Result<u32, String> {
+        let one = (amount,);
+        let next = match amount {
+            0 => return Err("zero".to_string()),
+            n if n > 5 => n + one.0,
+            n => {
+                n
+            }
+        };
+        Ok(next)
+    }
+}
+
+impl Invoice<u32> {
+    #[inline]
+    pub fn total(
+        &self,
+        rate: u32,
+    ) -> u32 {
+        println!("{}", "// not a comment");
+        self.amount * rate
+    }
+}
+
+macro_rules! add {
+    ($a:expr, $b:expr) => { $a + $b };
+}
+
+pub mod inner {
+    pub async fn run() {}
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[should_panic]
+    fn rejects_zero() {
+        panic!();
+    }
+}

@@ -37,6 +37,10 @@ impl Language for Rust {
         "Rust"
     }
 
+    fn hash_rules(&self) -> u32 {
+        1
+    }
+
     fn extensions(&self) -> &'static [&'static str] {
         &["rs"]
     }

@@ -5,6 +5,7 @@ pub mod model;
 pub mod parser;
 pub mod render;
 pub mod report;
+pub mod rules;
 pub mod sources;
 pub mod verify;
 
@@ -12,7 +13,7 @@ pub use config::PlyConfig;
 pub use graph::{CompiledContext, ContextSlice, KnowledgeGraph, OmittedDoc};
 pub use lock::{
     build_lock, build_scoped_lock, diff_locks, file_content_hash, load_lock, parse_lock,
-    write_lock_atomic, BindRecord, FileRecord, Lock, LockDiff, LockState, LOCK_PATH,
+    write_lock_atomic, BindRecord, DocRecord, FileRecord, Lock, LockDiff, LockState, LOCK_PATH,
 };
 pub use model::{Anchor, AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 pub use parser::{
@@ -23,5 +24,6 @@ pub use report::{
     render_pr_markdown, render_pr_markdown_with, unified_diff, unified_diff_paths, DriftEvidence,
     DriftStatus, FailOn, PrReport, PrReportCounts, RenderOptions, UnacknowledgedItem,
 };
+pub use rules::HashRules;
 pub use sources::{DocRule, DocRules, Preset, SourcesConfig};
 pub use verify::{verify, Diagnostic, Report, Severity};

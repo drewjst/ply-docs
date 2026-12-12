@@ -579,6 +579,30 @@ fn drift_diff_starts_from_the_acknowledged_version() {
     assert!(drift.section_text.contains("adds the fee"));
 }
 
+/// A green cell says that the code matches what someone agreed to. When other
+/// hash rules wrote the record, Ply doesn't know that, so the cell isn't
+/// green, and the panel gives the reason instead of a failed search.
+#[test]
+fn heatmap_shows_anchors_that_other_hash_rules_wrote() {
+    let (repo, _) = three_commits("otherrules");
+    let mut lock = match load_lock(&repo.root).unwrap() {
+        ply_core::LockState::Loaded(lock) => lock,
+        other => panic!("{other:?}"),
+    };
+    lock.binds.values_mut().for_each(|r| r.rules = None);
+    write_lock_atomic(&repo.root, &lock).unwrap();
+    let snapshot = repo.snapshot(50);
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(drift.code, "W_HASH_RULES_CHANGED");
+    assert_eq!(drift.diff, None);
+    let note = drift.diff_note.as_deref().unwrap();
+    assert!(note.contains("other hash rules"), "{note}");
+    assert_eq!(snapshot.heatmap.cells[0].state, State::Warning);
+}
+
 /// `ply build` publishes the drift diff. On Unix `ssh\id_rsa` names one file
 /// in the repository, and that is the file `ply check` hashed. The diff must
 /// show that same file, never `ssh/id_rsa`, where a link leads outside.

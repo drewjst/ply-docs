@@ -73,6 +73,10 @@ impl Language for TypeScript {
         "TypeScript"
     }
 
+    fn hash_rules(&self) -> u32 {
+        1
+    }
+
     fn extensions(&self) -> &'static [&'static str] {
         &["ts", "tsx", "mts", "cts"]
     }
