@@ -376,7 +376,8 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
 
     // One upgrade of Ply can leave every anchor with the same question, so
     // those diagnostics print as one. `--json` lists each.
-    for diag in report.collapsed() {
+    let shown = report.collapsed();
+    for diag in &shown {
         let label = match diag.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
@@ -394,6 +395,7 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
         eprintln!();
     }
 
+    let count = |severity| shown.iter().filter(|d| d.severity == severity).count();
     println!(
         "ply check: {} docs, {} source files ({} symbols), {} anchors verified, {} not checkable, in {}ms [{} errors, {} warnings]",
         kg.docs.len(),
@@ -402,8 +404,8 @@ fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
         report.verified_anchors,
         report.unverifiable_anchors,
         started.elapsed().as_millis(),
-        report.count(Severity::Error),
-        report.count(Severity::Warning)
+        count(Severity::Error),
+        count(Severity::Warning)
     );
     let tier = |e: Evidence| report.binding_docs.values().filter(|v| **v == e).count();
     println!(
