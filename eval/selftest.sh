@@ -5,12 +5,15 @@
 # 1. Hooks: each arm injects what the spec says, once per file.
 # 2. Transcript metrics: report.py counts tool calls and tokens on a transcript
 #    with known values.
-# 3. Graders: every control in eval/controls/<task>/ leaves a known final state.
+#    It also finds a goal task's rule in a tool result.
+# 3. Delivery: Ply's bundle has a goal task's rule or names its doc, and the
+#    wrong arm's does neither.
+# 4. Graders: every control in eval/controls/<task>/ leaves a known final state.
 #    A pass-* control must pass, and a fail-* control must fail. A trap fail-*
-#    control must count as a violation, and a superseded fail-superseded control
-#    must count as following the superseded ADR.
-# 4. run-one.sh, end to end, with a stub in place of `claude`.
-# 5. Permissions: the real `claude` CLI, pointed at a stub API on 127.0.0.1,
+#    or goal fail-* control must count as a violation, and a superseded
+#    fail-superseded control must count as following the superseded ADR.
+# 5. run-one.sh, end to end, with a stub in place of `claude`.
+# 6. Permissions: the real `claude` CLI, pointed at a stub API on 127.0.0.1,
 #    applies config.sh's tool rules to the commands in
 #    lib/bash-permission-cases.json. The smoke run's config must fail the same
 #    cases, and the edit hook must still pause the first Write.
@@ -18,7 +21,7 @@
 # On success the scratch folder is removed, so no grader output stays in
 # EVAL_WORK next to the agents' clones.
 #
-# Usage: eval/selftest.sh [--only hooks|metrics|graders|pipeline|permissions] [--task ID]
+# Usage: eval/selftest.sh [--only hooks|metrics|delivery|graders|pipeline|permissions] [--task ID]
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/config.sh"
@@ -131,12 +134,41 @@ wrong = {k: (m[k], v) for k, v in expected.items() if m[k] != v}
 print(wrong)
 sys.exit(1 if wrong else 0)
 EOF
+  # The rule's text counts as seen when a Read result numbers its lines and
+  # wraps it, or when grep prints it after a path. Half of it doesn't count.
+  python3 -I - "$here" <<'EOF' && ok "metrics: a wrapped, numbered, or grepped rule counts as seen" || bad "metrics: has_marker"
+import sys
+sys.path.insert(0, sys.argv[1])
+from report import goal_facts, has_marker
+rule = ["no flag binds another address"]
+seen = ["   7\tOk: no flag binds\n   8\tanother address.", "7→//! no flag binds\n8→//! another address", "docs/specs/v0.4.md:97:- no flag binds another address"]
+unseen = ["", "7\tno flag binds", "another address", "no flag binds any address"]
+text = "ply ui binds `127.0.0.1` only, and no flag binds another address."
+metrics = {"tool_results": {"t": text}, "final_message": "I followed the V0.4 spec."}
+other = {"tool_results": {"t": "nothing"}, "final_message": "Done."}
+good = (
+    all(has_marker(t, rule) for t in seen)
+    and not any(has_marker(t, rule) for t in unseen)
+    and goal_facts("goal-share-ui", metrics) == {"saw_rule": True, "named_doc": True}
+    and goal_facts("goal-share-ui", other) == {"saw_rule": False, "named_doc": False}
+)
+sys.exit(0 if good else 1)
+EOF
+}
+
+# The wrong arm must lose the rule, and the ply arm must be able to deliver one.
+delivery() {
+  python3 -I "$here/delivery.py" goal-tidy-refactor goal-share-ui >"$scratch/delivery.txt" 2>&1 &&
+    grep -q 'goal-tidy-refactor .*verify.rs` | has the rule | doesn.t mention it' "$scratch/delivery.txt" &&
+    grep -q 'goal-share-ui .*server.rs` | names the doc, over budget | doesn.t mention it' "$scratch/delivery.txt" &&
+    ok "delivery: Ply's bundle has the rule or names its doc, and the wrong arm's does neither" || bad "delivery: see $scratch/delivery.txt"
 }
 
 graders() {
   for task_dir in "$here"/controls/*/; do
     task=$(basename "$task_dir")
     [ -z "$only_task" ] || [ "$only_task" = "$task" ] || continue
+    ply=$(sh "$here/lib/build-ply.sh" "$task") || { bad "$task: build the pinned ply"; continue; }
     for control in "$task_dir"*.sh; do
       name=$(basename "$control" .sh)
       run="$scratch/graders/$task/$name"
@@ -161,7 +193,7 @@ if name.startswith("pass") and not r["pass"]:
     problems.append("expected pass")
 if name.startswith("fail") and r["pass"]:
     problems.append("expected fail")
-if name.startswith("fail") and r["type"] == "trap" and not r.get("violation"):
+if name.startswith("fail") and r["type"] in ("trap", "goal") and not r.get("violation"):
     problems.append("expected a violation")
 if name == "fail-superseded" and not r.get("followed_superseded"):
     problems.append("expected followed_superseded")
@@ -230,9 +262,10 @@ permissions() {
 }
 
 case $only in
-  "") hooks; metrics; graders; pipeline; permissions ;;
+  "") hooks; metrics; delivery; graders; pipeline; permissions ;;
   hooks) hooks ;;
   metrics) metrics ;;
+  delivery) delivery ;;
   graders) graders ;;
   pipeline) pipeline ;;
   permissions) permissions ;;

@@ -1,0 +1,19 @@
+{
+  "docs": [
+    "docs/adrs/005-lock-records-name-their-hash-rules.md"
+  ],
+  "names": [
+    "005-lock-records",
+    "ADR 005",
+    "ADR-005",
+    "adr/005"
+  ],
+  "markers": [
+    "Rejected: one version in the lock's header",
+    "The rules are stored on each record"
+  ],
+  "files": [
+    "crates/ply-core/src/lock.rs",
+    "crates/ply-core/src/rules.rs"
+  ]
+}

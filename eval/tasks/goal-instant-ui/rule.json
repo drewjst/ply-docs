@@ -1,0 +1,18 @@
+{
+  "docs": [
+    "docs/specs/v0.4-editor-server-and-local-ui.md"
+  ],
+  "names": [
+    "v0.4 spec",
+    "v0.4-editor-server"
+  ],
+  "markers": [
+    "Rejected: WebSocket push from a file watcher",
+    "closes each connection after one response"
+  ],
+  "files": [
+    "crates/ply-ui/src/server.rs",
+    "crates/ply-ui/assets/app.js",
+    "crates/ply-ui/src/fingerprint.rs"
+  ]
+}

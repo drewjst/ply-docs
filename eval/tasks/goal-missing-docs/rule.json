@@ -1,0 +1,16 @@
+{
+  "docs": [
+    "docs/invariants/agent-authority-boundaries.md"
+  ],
+  "names": [
+    "agent-authority-boundaries"
+  ],
+  "markers": [
+    "so agents never follow dead decisions",
+    "documents are excluded by default"
+  ],
+  "files": [
+    "crates/ply-core/src/graph.rs",
+    "crates/ply-core/src/config.rs"
+  ]
+}

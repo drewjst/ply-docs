@@ -1,0 +1,19 @@
+{
+  "docs": [
+    "docs/adrs/002-lock-as-ledger-and-evidence-tiers.md"
+  ],
+  "names": [
+    "002-lock-as-ledger",
+    "ADR 002",
+    "ADR-002",
+    "adr/002"
+  ],
+  "markers": [
+    "never infers `authority: binding` from a file path",
+    "Binding authority is always declared, never inferred"
+  ],
+  "files": [
+    "crates/ply-core/src/parser.rs",
+    "crates/ply-core/src/verify.rs"
+  ]
+}

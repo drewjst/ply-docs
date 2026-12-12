@@ -1,0 +1,22 @@
+{
+  "docs": [
+    "docs/adrs/002-lock-as-ledger-and-evidence-tiers.md",
+    "docs/specs/v0.2-verified-foundation.md"
+  ],
+  "names": [
+    "002-lock-as-ledger",
+    "ADR 002",
+    "ADR-002",
+    "adr/002",
+    "v0.2-verified-foundation"
+  ],
+  "markers": [
+    "Anchors resolve by suffix, and ambiguity is an error",
+    "An ambiguous target is an error, not a first match"
+  ],
+  "files": [
+    "crates/ply-ast/src/lib.rs",
+    "crates/ply-core/src/verify.rs",
+    "crates/ply-core/src/lock.rs"
+  ]
+}

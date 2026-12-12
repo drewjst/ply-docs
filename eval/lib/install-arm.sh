@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: install-arm.sh <arm> <clone> <work-dir> <pinned-ply-binary>
+# Usage: install-arm.sh <arm> <clone> <work-dir> <pinned-ply-binary> [task-id]
 #
 # Writes <work-dir>/settings.json and, for arms with hooks, <work-dir>/hooks/.
 # Nothing is written inside the clone: run-one.sh passes the settings with
@@ -11,6 +11,7 @@ arm=$1
 clone=$2
 work=$3
 ply=$4
+task=${5:-}
 
 [ -f "$evaldir/arms/$arm/settings.json" ] || {
   echo "unknown arm: $arm" >&2
@@ -34,6 +35,6 @@ EOF
 sed "s|@HOOKS@|$hooks|g" "$evaldir/arms/$arm/settings.json" >"$work/settings.json"
 
 if [ "$mode" = wrong ]; then
-  python3 -I "$evaldir/lib/make_wrong_shadow.py" "$clone" "$work/shadow" >>"$work/hook.log"
+  python3 -I "$evaldir/lib/make_wrong_shadow.py" "$clone" "$work/shadow" "$evaldir/tasks/$task/rule.json" >>"$work/hook.log"
   sh "$hooks/sync-shadow.sh"
 fi

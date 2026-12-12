@@ -220,7 +220,7 @@ ply ui                        # serves the read-only graph, spec board, and drif
 
 You wire agents into Ply in **two ways**:
 
-1. **MCP Server (`ply mcp`)** — Advertised tools today (stdio server waits on the eval pilot):
+1. **MCP Server (`ply mcp`)** — Advertised tools today (stdio server waits on the agent context eval):
    - `ply_context(paths, token_budget)` → Returns a ranked, de-duplicated, token-budgeted bundle of **binding invariants → active contracts → relevant specs → non-superseded ADRs**.
    - `ply_check(strict)` → Verifies anchors and drift before the agent opens a PR or declares done.
    - `ply_graph()` → Inspects the repository's document-to-symbol knowledge graph without grepping files.
@@ -362,6 +362,6 @@ Ply has no zero-setup first run. v0.3 Steps 0 and 0b measured drift detection on
 | :--- | :--- | :--- |
 | **Day 1** | `ply init`, then add `[[sym:...]]` or `[[file:...]]` anchors to the plain Markdown docs that describe code, and run `ply ack` | `ply check` reports drift on those anchors, and the PR report workflow lists the docs that each pull request touched. No frontmatter is needed. |
 | **When a rule must not change silently** | Add frontmatter with `kind: invariant` or `kind: contract` to that doc | The doc is binding: an edit to it reports `W_INTENT_CHANGED` until someone acknowledges it, `ply context` ranks it ahead of specs and ADRs (and always includes it for the code it anchors, even over the token budget), and agents see it as not editable. |
-| **Agents** | Add the `AGENTS.md` rule that runs `ply context --for <files>` | Agents load the docs that govern the files they edit. The stdio `ply mcp` server waits on the agent context eval pilot (v0.3 Step 5). |
+| **Agents** | Add the `AGENTS.md` rule that runs `ply context --for <files>` | Agents load the docs that govern the files they edit. The stdio `ply mcp` server waits on the agent context eval (v0.3 Step 5). |
 | **v0.4 (in progress)** | Run `ply ui`, publish the output of `ply build`, or start `ply lsp` from an editor | A read-only local graph, spec board, and drift heatmap, the same views as a static site, and hover cards and drift diagnostics in the editor. The editor server passes protocol tests, and its check in Neovim is still to run. See the [v0.4 spec](./specs/v0.4-editor-server-and-local-ui.md). |
 | **v0.5 (deferred)** | Enable `[federation]` across services | Cross-repo `[[ext:...]]` links, `ply.lock` pinning, and `--can-i-deploy` checks, after a signing and trust design |

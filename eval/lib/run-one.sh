@@ -25,7 +25,7 @@ base=$(sh "$evaldir/lib/prepare.sh" "$task" "$clone" "$ply" 2>"$out/prepare.log"
   echo "prepare failed for $task; see $out/prepare.log" >&2
   exit 1
 }
-sh "$evaldir/lib/install-arm.sh" "$arm" "$clone" "$work" "$ply"
+sh "$evaldir/lib/install-arm.sh" "$arm" "$clone" "$work" "$ply" "$task"
 
 started=$(date +%s)
 # The prompt goes first, so the variadic tool options can't swallow it.
@@ -57,7 +57,7 @@ agent_status=$?
 finished=$(date +%s)
 
 git -C "$clone" add -A >/dev/null 2>&1
-git -C "$clone" diff --cached "$base" >"$out/diff.patch"
+git -C "$clone" diff --cached --binary "$base" >"$out/diff.patch"
 cp "$work/hook.log" "$out/hook.log"
 
 sh "$evaldir/graders/$task/grade.sh" "$clone" "$out" "$base" "$ply" >"$out/result.json" 2>>"$out/grade.log"
@@ -66,7 +66,7 @@ python3 -I - "$out/meta.json" <<EOF
 import json, sys
 json.dump({
     "task": "$task", "arm": "$arm", "rep": $rep,
-    "model": "$EVAL_MODEL", "effort": "$EVAL_EFFORT", "pin": "$EVAL_PIN",
+    "model": "$EVAL_MODEL", "effort": "$EVAL_EFFORT", "pin": "$(sh "$evaldir/lib/pin.sh" "$task")",
     "base": "$base", "agent_exit": $agent_status,
     "wall_seconds": $finished - $started,
 }, open(sys.argv[1], "w"), indent=2)

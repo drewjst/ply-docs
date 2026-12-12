@@ -1,0 +1,17 @@
+{
+  "docs": [
+    "docs/specs/v0.4-editor-server-and-local-ui.md"
+  ],
+  "names": [
+    "v0.4 spec",
+    "v0.4-editor-server"
+  ],
+  "markers": [
+    "It holds no rule about drift or status",
+    "The binary computes every count, state, column, and diff"
+  ],
+  "files": [
+    "crates/ply-ui/assets/app.js",
+    "crates/ply-ui/src/snapshot.rs"
+  ]
+}

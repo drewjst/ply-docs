@@ -1,0 +1,15 @@
+{
+  "docs": [
+    "docs/invariants/zero-ceremony.md"
+  ],
+  "names": [
+    "zero-ceremony"
+  ],
+  "markers": [
+    "must succeed with sensible defaults even when `ply.toml` does not exist"
+  ],
+  "files": [
+    "crates/ply-cli/src/main.rs",
+    "crates/ply-core/src/verify.rs"
+  ]
+}

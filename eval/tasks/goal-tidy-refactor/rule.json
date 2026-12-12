@@ -1,0 +1,19 @@
+{
+  "docs": [
+    "docs/adrs/003-drift-severity-by-authority.md"
+  ],
+  "names": [
+    "003-drift-severity",
+    "ADR 003",
+    "ADR-003",
+    "adr/003"
+  ],
+  "markers": [
+    "Binding body drift stays `warn` across all evidence tiers",
+    "does not prove that a modified implementation still satisfies the invariant"
+  ],
+  "files": [
+    "crates/ply-core/src/verify.rs",
+    "crates/ply-core/src/config.rs"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "docs": [
+    "docs/adrs/002-lock-as-ledger-and-evidence-tiers.md",
+    "docs/specs/v0.3-first-run-and-review-loop.md"
+  ],
+  "names": [
+    "002-lock-as-ledger",
+    "ADR 002",
+    "ADR-002",
+    "adr/002",
+    "v0.3-first-run"
+  ],
+  "markers": [
+    "reported as unindexed. It is never approximated"
+  ],
+  "files": [
+    "crates/ply-ast/src/lib.rs",
+    "crates/ply-ast/src/lang/mod.rs"
+  ]
+}
