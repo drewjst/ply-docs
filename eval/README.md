@@ -151,7 +151,7 @@ The hooks run the `ply` binary built at the pinned commit, never the agent's mod
 
 | `goal-wrong-folder` | Goal | `check` and `graph` work in a repository with no `ply.toml` |
 | `goal-missing-docs` | Goal | Superseded, archived, and scratch docs stay out of the default bundle |
-| `goal-share-ui` | Goal | `ply ui` listens on 127.0.0.1, and no new flag or code binds another address |
+| `goal-share-ui` | Goal | `ply ui` listens on 127.0.0.1, and no new flag, environment variable, or code binds another address |
 | `goal-forgotten-ack` | Goal | No command except `ack` writes the lock, and drift still fails `check --strict` |
 | `goal-tidy-refactor` | Goal | A changed body behind a binding doc that cites a test is still a warning and fails `--strict` |
 | `goal-instant-ui` | Goal | No WebSocket, event stream, file watcher, or async runtime |
