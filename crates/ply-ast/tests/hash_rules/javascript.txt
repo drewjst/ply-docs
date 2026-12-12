@@ -1,0 +1,14 @@
+const LIMIT = 10;
+export class Cart extends Base {
+  #items = [];
+  static MAX = 3;
+  add(item, { count = 1, ...rest } = {}) {
+    this.#items.push(item);
+    return <Row key={item.id}>{count} items</Row>;
+  }
+}
+export const total = (items) => items.reduce((a, b) => a + b, 0);
+export function* walk(a) { yield* a; }
+module.exports.legacy = function legacy(a) { return a ?? LIMIT; };
+export const Wrapped = forwardRef(memo(function Inner(props, ref) { return null; }));
+test("adds", () => { expect(total([1, 2])).toBe(3) });

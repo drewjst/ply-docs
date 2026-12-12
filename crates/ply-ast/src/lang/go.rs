@@ -56,6 +56,10 @@ impl Language for Go {
         "Go"
     }
 
+    fn hash_rules(&self) -> u32 {
+        1
+    }
+
     fn extensions(&self) -> &'static [&'static str] {
         &["go"]
     }

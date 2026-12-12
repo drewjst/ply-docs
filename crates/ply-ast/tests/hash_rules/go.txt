@@ -1,0 +1,49 @@
+// Package billing docs.
+package billing
+
+import "fmt"
+
+const Limit = 10
+
+const (
+	A = iota
+	B
+)
+
+var Names = []string{"a", "b"}
+
+type Pair struct {
+	ID     string `json:"id"` // trailing
+	Amount int
+}
+
+type Charger interface {
+	Charge(amount int) (int, error)
+}
+
+type Alias = Pair
+type Num interface{ ~int | ~string }
+
+func (p *Pair) Charge(amount int) (int, error) {
+	if amount == 0 {
+		return 0, fmt.Errorf("zero")
+	}
+	for i := range 3 {
+		amount += i
+	}
+	return p.Amount + amount, nil
+}
+
+func Map[T any, U any](in []T, f func(T) U) []U {
+	out := make([]U, 0, len(in))
+	for _, v := range in {
+		out = append(out, f(v))
+	}
+	return out
+}
+
+func TestCharge(t *testing.T) {
+	t.Run("zero", func(t *testing.T) {})
+}
+
+var Hook = func(amount int) int { return amount }

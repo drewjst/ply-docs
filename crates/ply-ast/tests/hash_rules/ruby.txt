@@ -1,0 +1,47 @@
+# frozen_string_literal: true
+LIMIT = 10
+
+module Billing
+  RATE = 2.5
+
+  class Invoice < Base
+    include Payable
+    attr_accessor :id, :amount
+
+    def initialize(id, amount: 0, *rest, &block)
+      @id = id # comment
+      super()
+    end
+
+    def self.find(id) = new(id)
+
+    def total
+      return 0 unless amount > 0
+      items.map { |i| i.price }.sum do |x|
+        x * RATE
+      end
+    end
+
+    class << self
+      def create(**opts)
+        new(opts[:id])
+      end
+    end
+
+    private
+
+    def secret? = true
+  end
+end
+
+class InvoiceTest < Minitest::Test
+  def test_total
+    assert_equal 1, Billing::Invoice.find("a").total
+  end
+end
+
+RSpec.describe Billing::Invoice do
+  it "charges once" do
+    expect(1).to eq(1)
+  end
+end

@@ -579,6 +579,70 @@ fn drift_diff_starts_from_the_acknowledged_version() {
     assert!(drift.section_text.contains("adds the fee"));
 }
 
+/// A green cell says that the code matches what someone agreed to. When other
+/// hash rules wrote the record, Ply doesn't know that, so the cell isn't
+/// green, and the panel gives the reason instead of a failed search.
+#[test]
+fn heatmap_shows_anchors_that_other_hash_rules_wrote() {
+    let (repo, _) = three_commits("otherrules");
+    let mut lock = match load_lock(&repo.root).unwrap() {
+        ply_core::LockState::Loaded(lock) => lock,
+        other => panic!("{other:?}"),
+    };
+    lock.binds
+        .values_mut()
+        .for_each(|r| r.rules = Some("rust-0".parse().unwrap()));
+    write_lock_atomic(&repo.root, &lock).unwrap();
+    let snapshot = repo.snapshot(50);
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(drift.code, "W_HASH_RULES_CHANGED");
+    assert_eq!(drift.diff, None);
+    let note = drift.diff_note.as_deref().unwrap();
+    assert!(note.contains("other hash rules"), "{note}");
+    assert_eq!(snapshot.heatmap.cells[0].state, State::Warning);
+}
+
+/// A lock from before version 4 names no rules, and the rules often didn't
+/// change since. A version of the code or the file that has the recorded
+/// hashes is the acknowledged one whatever the record says, so the diff that
+/// the previous build showed must not disappear on an upgrade.
+#[test]
+fn drift_diff_finds_the_version_behind_a_record_that_names_no_rules() {
+    let repo = Repo::with_config("norules");
+    repo.git(&["init", "-q"]);
+    repo.write("src/lib.rs", V1);
+    repo.write("a.yml", "fee: 1\n");
+    let body = "[[sym:charge]] adds the fee in [[file:a.yml]].";
+    repo.write("docs/inv.md", &doc("inv/fee", "invariant", "active", body));
+    repo.ack();
+    let mut lock = match load_lock(&repo.root).unwrap() {
+        ply_core::LockState::Loaded(lock) => lock,
+        other => panic!("{other:?}"),
+    };
+    lock.binds.values_mut().for_each(|r| r.rules = None);
+    lock.files.values_mut().for_each(|r| r.rules = None);
+    write_lock_atomic(&repo.root, &lock).unwrap();
+    let acknowledged = repo.commit("acknowledged");
+    repo.write("src/lib.rs", V2);
+    repo.write("a.yml", "fee: 2\n");
+    repo.commit("second");
+    let snapshot = repo.snapshot(50);
+
+    assert_eq!(snapshot.heatmap.drifted.len(), 2);
+    for drift in &snapshot.heatmap.drifted {
+        assert_eq!(drift.code, "W_HASH_RULES_CHANGED");
+        assert_eq!(
+            drift.acknowledged_commit.as_deref(),
+            Some(acknowledged.as_str()),
+            "{drift:#?}"
+        );
+        assert!(drift.diff.is_some() && drift.diff_note.is_none());
+    }
+}
+
 /// `ply build` publishes the drift diff. On Unix `ssh\id_rsa` names one file
 /// in the repository, and that is the file `ply check` hashed. The diff must
 /// show that same file, never `ssh/id_rsa`, where a link leads outside.
@@ -938,6 +1002,8 @@ fn history_of_a_path_with_brackets_skips_the_files_that_its_pattern_matches() {
         doc: "spec/routes".to_string(),
         anchor: "file:app/[id]/notes.txt".to_string(),
         content: file_content_hash(b"acknowledged\n"),
+        // The search matches the content hash, whichever rules wrote it.
+        rules: None,
     };
     // Depth 2 reaches the first commit only if the third, which changed the
     // other file, isn't counted.

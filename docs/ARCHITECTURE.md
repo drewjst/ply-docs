@@ -97,7 +97,7 @@ Ply reads the brackets as CommonMark reads the doc: a `[[...]]` in a code span, 
 
 ### 2.4 Drift Fingerprinting and the Agreement Ledger (`.ply/anchors.lock`)
 
-Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed **Lock v3** file at `.ply/anchors.lock`. The lock is JSON Lines starting with a `{"ply_lock":3}` version header, sorted with one record per line so branches that touch different anchors merge cleanly. It holds three kinds of record:
+Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed **Lock v4** file at `.ply/anchors.lock`. The lock is JSON Lines starting with a `{"ply_lock":4}` version header, sorted with one record per line so branches that touch different anchors merge cleanly. Each record names the hash rules that wrote it, such as `rust-1`, so a Ply upgrade that changes a hash is reported as `W_HASH_RULES_CHANGED`, not as drift (see [ADR-005](./adrs/005-lock-records-name-their-hash-rules.md)). It holds three kinds of record:
 
 - A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, and `superseded_by`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
 - A **`bind` record** for every `[[sym:...]]`, `[[test:...]]`, `[[proto:...]]`, and `[[table:...]]` anchor across indexed languages (Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL), with the fully qualified name of the symbol that the anchor resolved to and **two structural hashes** (comment- and formatter-stable):
