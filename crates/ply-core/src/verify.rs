@@ -47,8 +47,19 @@ pub struct Diagnostic {
 /// warning at most, and never more severe than the drift that it might be.
 pub const HASH_RULES_CHANGED: &str = "W_HASH_RULES_CHANGED";
 
+/// The code of an anchor whose source text changed, when other hash rules wrote
+/// its lock record. The change is certain. Whether it's a signature, a body,
+/// or only formatting isn't, so it's a warning at most, and never more severe
+/// than the drift that it might be.
+pub const UNCLASSIFIED_DRIFT: &str = "W_UNCLASSIFIED_DRIFT";
+
+/// The code of the one note on lock records that pass only because the source
+/// text behind them is what was acknowledged: other hash rules wrote them, and
+/// this build computes other hashes for the same text.
+pub const OLDER_HASH_RULES: &str = "N_OLDER_HASH_RULES";
+
 const OLDER_RULES_HELP: &str = "run `ply check` with the Ply build that wrote the lock; if it reports no drift, run `ply ack` with this build";
-const NEWER_RULES_HELP: &str =
+pub(crate) const NEWER_RULES_HELP: &str =
     "a newer Ply wrote the lock; upgrade this one instead of running `ply ack`";
 
 fn rules_help(rules: Option<&HashRules>) -> String {
@@ -194,6 +205,8 @@ pub fn verify(
     // Every (doc, anchor) pair that a doc still declares, resolved or not.
     let mut declared: BTreeSet<(String, String)> = BTreeSet::new();
     let mut lockable = 0usize;
+    // The rules of each record that passes only because its text is unchanged.
+    let mut passed_by_text: Vec<Option<&HashRules>> = Vec::new();
 
     for doc in kg.sorted_docs() {
         let path = doc.path.to_string_lossy().to_string();
@@ -405,10 +418,12 @@ pub fn verify(
                                 };
                                 // Equal hashes prove that nothing changed under
                                 // any rules. Different ones prove a change only
-                                // when the same rules wrote both.
+                                // when the same rules wrote both. Otherwise, the
+                                // hash of the text decides, if the record has one.
                                 if (sig_changed || body_changed)
                                     && HashRules::standing(prev.rules.as_ref()) != Standing::Current
                                 {
+                                    let rules = prev.rules.as_ref();
                                     // Either hash could hold a real change,
                                     // so the stricter setting decides.
                                     let possible = sig_drift
@@ -416,19 +431,51 @@ pub fn verify(
                                         .into_iter()
                                         .chain(body_setting.filter(|_| body_changed))
                                         .min();
-                                    emit(
-                                        &mut report,
-                                        possible.map(|s| s.max(Severity::Warning)),
-                                        HASH_RULES_CHANGED,
-                                        anchor.line,
-                                        Some(key.clone()),
-                                        format!(
-                                            "Ply can't tell whether `{}` changed: {}",
-                                            anchor.target,
-                                            HashRules::mismatch(prev.rules.as_ref())
+                                    let severity = possible.map(|s| s.max(Severity::Warning));
+                                    match &prev.src {
+                                        Some(src) if *src == sym.text_hash => {
+                                            if severity.is_some() {
+                                                passed_by_text.push(rules);
+                                            }
+                                        }
+                                        Some(_) => {
+                                            code_drifted = true;
+                                            let help = match HashRules::standing(rules) {
+                                                Standing::Newer => NEWER_RULES_HELP.to_string(),
+                                                Standing::Older | Standing::Current => format!(
+                                                    "review section {} of `{}`, then run `ply ack`",
+                                                    anchor.section.as_deref().unwrap_or("(top)"),
+                                                    doc.id
+                                                ),
+                                            };
+                                            emit(
+                                                &mut report,
+                                                severity,
+                                                UNCLASSIFIED_DRIFT,
+                                                anchor.line,
+                                                Some(key.clone()),
+                                                format!(
+                                                    "the source of `{}` changed since it was acknowledged, and Ply can't tell a signature or body change from formatting: {}",
+                                                    anchor.target,
+                                                    HashRules::mismatch(rules)
+                                                ),
+                                                Some(help),
+                                            );
+                                        }
+                                        None => emit(
+                                            &mut report,
+                                            severity,
+                                            HASH_RULES_CHANGED,
+                                            anchor.line,
+                                            Some(key.clone()),
+                                            format!(
+                                                "Ply can't tell whether `{}` changed: {}",
+                                                anchor.target,
+                                                HashRules::mismatch(rules)
+                                            ),
+                                            Some(rules_help(rules)),
                                         ),
-                                        Some(rules_help(prev.rules.as_ref())),
-                                    );
+                                    }
                                     if let Some(note) = retargeted {
                                         emit(
                                             &mut report,
@@ -738,6 +785,35 @@ pub fn verify(
             }
             Some(_) => {}
         }
+    }
+
+    if !passed_by_text.is_empty() {
+        let newer = passed_by_text
+            .iter()
+            .any(|rules| HashRules::standing(*rules) == Standing::Newer);
+        let count = passed_by_text.len();
+        report.diagnostics.push(Diagnostic {
+            severity: Severity::Note,
+            code: OLDER_HASH_RULES,
+            message: format!(
+                "other hash rules wrote the lock {} of {count} {}, and the code behind {} is unchanged",
+                if count == 1 { "record" } else { "records" },
+                if count == 1 { "anchor" } else { "anchors" },
+                if count == 1 { "it" } else { "them" },
+            ),
+            path: LOCK_PATH.to_string(),
+            line: 0,
+            help: Some(
+                if newer {
+                    NEWER_RULES_HELP
+                } else {
+                    "run `ply ack` to hash them again; until then, any edit to that code is drift that Ply can't classify"
+                }
+                .to_string(),
+            ),
+            doc: None,
+            anchor: None,
+        });
     }
 
     // Lock records that no doc declares any more. Removing an anchor or a
@@ -1065,7 +1141,8 @@ mod tests {
     const DOCS: &[(&str, &str)] = &[("docs/invariants/idempotent.md", INVARIANT)];
 
     /// `lock` as a build whose rules are all at `version` would have written
-    /// it, or as a build from before records named their rules.
+    /// it, or as a build from before records named their rules. No record
+    /// holds the hash of its source text, as in a lock older than version 5.
     fn written_by(lock: &LockState, version: Option<u32>) -> LockState {
         let LockState::Loaded(lock) = lock else {
             panic!("no lock to rewrite");
@@ -1073,13 +1150,169 @@ mod tests {
         let rules = |name: &str| version.map(|v| format!("{name}-{v}").parse().unwrap());
         let mut lock = lock.clone();
         lock.docs.values_mut().for_each(|r| r.rules = rules("doc"));
-        lock.binds
-            .values_mut()
-            .for_each(|r| r.rules = rules("rust"));
+        for record in lock.binds.values_mut() {
+            record.rules = rules("rust");
+            record.src = None;
+        }
         lock.files
             .values_mut()
             .for_each(|r| r.rules = rules("file"));
         LockState::Loaded(lock)
+    }
+
+    /// `lock` as a build at another version of the rules would have written it
+    /// for the same code, when the new rules change every hash. `src` doesn't
+    /// depend on the rules, so it stays.
+    fn rehashed_by(lock: &LockState, version: u32) -> LockState {
+        let LockState::Loaded(lock) = lock else {
+            panic!("no lock to rewrite");
+        };
+        let mut lock = lock.clone();
+        for record in lock.binds.values_mut() {
+            record.rules = Some(format!("rust-{version}").parse().unwrap());
+            record.sig = format!("{version} {}", record.sig);
+            record.body = format!("{version} {}", record.body);
+        }
+        LockState::Loaded(lock)
+    }
+
+    /// The code and the docs of the tests about `src`: two `impl` blocks, a
+    /// function outside them, and one anchor to each.
+    const SCOPES: &str = "pub struct A;\npub struct B;\nimpl A {\n    pub fn one(&self) -> u8 { 1 }\n}\nimpl B {\n    pub fn two(&self) -> u8 { 2 }\n}\npub fn free() {}\n";
+    const SCOPE_DOCS: &[(&str, &str)] = &[(
+        "docs/i.md",
+        "---\nid: inv/i\nkind: invariant\n---\n# I\n\n[[sym:A::one]] [[sym:B::two]] [[sym:free]]\n",
+    )];
+
+    /// Every upgrade that changes the hash rules once failed `--strict` in
+    /// every repository until someone ran `ply ack`, and nothing showed
+    /// whether that ack accepted a change. The text shows it, so unchanged
+    /// code passes, and one note says that the records are due for new hashes.
+    #[test]
+    fn unchanged_text_is_verified_under_any_rules() {
+        for (version, help) in [(0, "run `ply ack`"), (99, "upgrade this one")] {
+            let lock = rehashed_by(&acked(SCOPE_DOCS, SCOPES), version);
+            let report = run(SCOPE_DOCS, SCOPES, &lock);
+            let [note] = report.diagnostics.as_slice() else {
+                panic!("{:#?}", report.diagnostics);
+            };
+            assert_eq!(
+                (note.code, note.severity, note.path.as_str()),
+                (OLDER_HASH_RULES, Severity::Note, LOCK_PATH)
+            );
+            assert!(note.message.contains("of 3 anchors"), "{}", note.message);
+            assert!(note.help.as_deref().unwrap().contains(help), "{note:?}");
+            assert!(report.passes(true));
+        }
+        // Without other rules there is nothing to say.
+        let report = run(SCOPE_DOCS, SCOPES, &acked(SCOPE_DOCS, SCOPES));
+        assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+    }
+
+    /// If an edit made during an upgrade passed, or were lost in a summary of
+    /// hundreds of records, nobody would review it. A member's signature
+    /// depends on its `impl` header, which is outside the member's own lines.
+    #[test]
+    fn changed_text_under_other_rules_is_reported_on_its_anchor() {
+        let acked = acked(SCOPE_DOCS, SCOPES);
+        let edits = [
+            ("{ 1 }", "{ 3 }", "sym:A::one"),
+            ("impl B {", "#[cfg(unix)]\nimpl B {", "sym:B::two"),
+            ("pub fn free() {}", "pub fn free(a: u8) {}", "sym:free"),
+            // Only formatting, which Ply can't know under other rules.
+            ("{ 2 }", "{  2  }", "sym:B::two"),
+        ];
+        for version in [0, 99] {
+            let lock = rehashed_by(&acked, version);
+            for (from, to, anchor) in edits {
+                let changed = SCOPES.replacen(from, to, 1);
+                assert_ne!(changed, SCOPES);
+                let report = run(SCOPE_DOCS, &changed, &lock);
+                let found: Vec<(&str, Option<&str>)> = report
+                    .diagnostics
+                    .iter()
+                    .map(|d| (d.code, d.anchor.as_deref()))
+                    .collect();
+                assert_eq!(
+                    found,
+                    [(UNCLASSIFIED_DRIFT, Some(anchor)), (OLDER_HASH_RULES, None)],
+                    "{to}"
+                );
+                let help = report.diagnostics[0].help.as_deref().unwrap();
+                // `ply ack` refuses a lock that a newer build wrote.
+                assert_eq!(help == NEWER_RULES_HELP, version == 99, "{help}");
+                assert!(report.diagnostics[1].message.contains("of 2 anchors"));
+                assert!(report.passes(false) && !report.passes(true));
+            }
+        }
+        // Under its own rules, the build still knows what kind of change it is.
+        let signature = SCOPES.replace("pub fn free()", "pub fn free(a: u8)");
+        assert!(run(SCOPE_DOCS, &signature, &acked).has("E_SIGNATURE_DRIFT"));
+        let formatted = SCOPES.replace("{ 2 }", "{  2  }");
+        let report = run(SCOPE_DOCS, &formatted, &acked);
+        assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+    }
+
+    /// Ply can't say which kind of drift this is, so it can't matter more than
+    /// the kinds that it might be. A setting that turns them off turns off the
+    /// note about unchanged text too: those records pass whatever their text.
+    #[test]
+    fn unclassified_drift_is_never_more_severe_than_the_drift_it_stands_for() {
+        let invariant = SCOPE_DOCS[0].1;
+        let spec = invariant.replace("kind: invariant", "kind: spec");
+        let changed = SCOPES.replace("pub fn free() {}", "pub fn free(a: u8) { drop(a) }");
+        let levels = [
+            ("error", Some(Severity::Warning)),
+            ("warn", Some(Severity::Warning)),
+            ("note", Some(Severity::Note)),
+            ("off", None),
+        ];
+        for (raw, advisory) in [(invariant, false), (spec.as_str(), true)] {
+            let docs: &[(&str, &str)] = &[("docs/i.md", raw)];
+            let lock = rehashed_by(&acked(docs, SCOPES), 0);
+            for (signature, _) in levels {
+                for (body, _) in levels {
+                    let mut cfg = PlyConfig::default();
+                    cfg.drift.signature_drift = signature.into();
+                    if advisory {
+                        cfg.drift.advisory_body_drift = body.into();
+                    } else {
+                        cfg.drift.body_drift = body.into();
+                    }
+                    let root = Path::new("/nonexistent");
+                    let report = verify(root, &graph(docs), &index(&changed), &lock, &cfg);
+                    let found = report
+                        .diagnostics
+                        .iter()
+                        .find(|d| d.code == UNCLASSIFIED_DRIFT)
+                        .map(|d| d.severity);
+                    // The stricter of the two, and at most a warning.
+                    let expected = levels
+                        .iter()
+                        .find(|(level, _)| [signature, body].contains(level))
+                        .and_then(|(_, severity)| *severity);
+                    assert_eq!(found, expected, "{signature} {body} {advisory}");
+                    assert_eq!(
+                        report.has(OLDER_HASH_RULES),
+                        (signature, body) != ("off", "off")
+                    );
+                }
+            }
+        }
+    }
+
+    /// The same text under another name is another symbol, and the doc might
+    /// have meant the first one.
+    #[test]
+    fn a_moved_anchor_with_unchanged_text_is_still_reported() {
+        let docs: &[(&str, &str)] = &[(
+            "docs/c.md",
+            "---\nid: inv/c\nkind: invariant\n---\n# C\n\n[[sym:charge]]\n",
+        )];
+        let lock = rehashed_by(&acked(docs, "pub fn charge() {}\n"), 0);
+        let report = run(docs, "pub mod b { pub fn charge() {} }\n", &lock);
+        let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["W_ANCHOR_RETARGETED", OLDER_HASH_RULES]);
     }
 
     /// A Ply upgrade once reported 186 signature errors on a commit that the

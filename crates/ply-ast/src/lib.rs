@@ -10,6 +10,10 @@
 //! removed, so formatting and comment edits never register as drift, and every
 //! other edit does.
 //!
+//! A third hash, `text_hash`, covers the source text behind the other two as
+//! it's written. It shows that code didn't change when an upgrade of Ply
+//! changes how the other two are computed.
+//!
 //! Each language is read by an adapter in [`lang`]. The index itself knows
 //! nothing about any one language.
 //!
@@ -128,6 +132,13 @@ pub struct SymbolRecord {
     pub end_line: usize,
     pub sig_hash: String,
     pub body_hash: String,
+    /// The hash of the source text that `sig_hash` and `body_hash` are
+    /// computed from, as written: with its comments and formatting, and with
+    /// the headers of the scopes around the symbol that `sig_hash` covers.
+    /// The other two hashes depend on the rules of the language's adapter.
+    /// This one doesn't, so two builds of Ply that read the same text give it
+    /// the same hash.
+    pub text_hash: String,
 }
 
 impl SymbolRecord {

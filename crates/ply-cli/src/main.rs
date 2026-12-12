@@ -16,7 +16,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
 use ply_core::report::{advisory_drift_line, clean_summary};
-use ply_core::verify::HASH_RULES_CHANGED;
+use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
 mod render_cmd;
 
 use ply_core::{
@@ -529,10 +529,18 @@ fn cmd_ack(root: &Path, doc_ids: &[String], dry_run: bool) -> Result<ExitCode> {
             );
         }
     }
-    let lock = if doc_ids.is_empty() {
+    let mut lock = if doc_ids.is_empty() {
         build_lock(root, &kg, &syms)
     } else {
         build_scoped_lock(root, &kg, &syms, &previous, doc_ids)?
+    };
+    if let LockState::Loaded(prev) = &previous {
+        lock.keep_text_hashes(prev);
+    }
+
+    let text_hashes_added = match &previous {
+        LockState::Loaded(prev) => text_hashes_added(prev, &lock),
+        LockState::Legacy | LockState::Missing => 0,
     };
 
     if dry_run {
@@ -581,6 +589,12 @@ fn cmd_ack(root: &Path, doc_ids: &[String], dry_run: bool) -> Result<ExitCode> {
         }
     }
 
+    // Such a record can change in the file with nothing accepted in it.
+    if text_hashes_added > 0 {
+        let verb = if dry_run { "would add" } else { "added" };
+        println!("{verb} a hash of the source text to {text_hashes_added} lock records from an earlier version of the lock");
+    }
+
     let report = verify(root, &kg, &syms, &LockState::Loaded(lock), &cfg);
     let unresolved = report
         .diagnostics
@@ -600,6 +614,16 @@ fn cmd_ack(root: &Path, doc_ids: &[String], dry_run: bool) -> Result<ExitCode> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// How many records of `prev` have no hash of their source text and have one in
+/// `next`, as after the first `ply ack` that writes version 5 of the lock.
+fn text_hashes_added(prev: &Lock, next: &Lock) -> usize {
+    prev.binds
+        .iter()
+        .filter(|(_, record)| record.src.is_none())
+        .filter(|(key, _)| next.binds.get(*key).is_some_and(|r| r.src.is_some()))
+        .count()
 }
 
 fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
@@ -995,7 +1019,11 @@ fn collect_drift_evidence(
         if !matches!(diag.severity, Severity::Error | Severity::Warning)
             || !matches!(
                 diag.code,
-                "E_SIGNATURE_DRIFT" | "W_BODY_DRIFT" | "W_ANCHOR_RETARGETED" | "W_FILE_DRIFT"
+                "E_SIGNATURE_DRIFT"
+                    | "W_BODY_DRIFT"
+                    | "W_ANCHOR_RETARGETED"
+                    | "W_FILE_DRIFT"
+                    | UNCLASSIFIED_DRIFT
             )
         {
             continue;
@@ -1726,6 +1754,70 @@ mod tests {
         let newer = written_by(version + 1);
         assert_eq!(after, newer, "a refused ack must not write the lock");
         assert_eq!(upgraded.unwrap(), current);
+    }
+
+    /// The lock's diff is the list of what a change accepted. A formatting edit
+    /// accepts nothing, so it must not add a line to that diff, whichever docs
+    /// the ack names.
+    #[test]
+    fn a_formatting_edit_and_ack_leave_the_lock_unchanged() {
+        let root = init_fixture_repo("ack-formatting");
+        let lock = || fs::read_to_string(root.join(LOCK_PATH)).unwrap();
+        let before = lock();
+        let edit = |body: &str| {
+            let code = format!("pub fn charge(amount: u64) -> u64 {{\n{body}\n}}\n");
+            fs::write(root.join("src/lib.rs"), code).unwrap();
+        };
+        edit("    // The flat fee.\n    amount  +  1");
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let full = lock();
+        assert_eq!(
+            cmd_ack(&root, &["inv/charge".to_string()], false).unwrap(),
+            ExitCode::SUCCESS
+        );
+        let scoped = lock();
+        edit("    amount + 2");
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let edited = lock();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(full, before);
+        assert_eq!(scoped, before);
+        let src = |lock: &str| match ply_core::parse_lock(lock).unwrap() {
+            LockState::Loaded(lock) => lock.binds.into_values().next().unwrap().src,
+            other => panic!("{other:?}"),
+        };
+        assert!(src(&before).is_some());
+        assert_ne!(src(&edited), src(&before), "a real edit records its text");
+    }
+
+    /// The first ack after the upgrade to version 5 rewrites every record and
+    /// accepts nothing. It has to say why the file changed, or the author of
+    /// the ack reads "nothing changed" over a diff of the whole lock.
+    #[test]
+    fn the_first_ack_on_a_version_4_lock_counts_the_text_hashes_it_adds() {
+        let root = init_fixture_repo("ack-version-4");
+        let path = root.join(LOCK_PATH);
+        let current = fs::read_to_string(&path).unwrap();
+        let loaded = || match load_lock(&root).unwrap() {
+            LockState::Loaded(lock) => lock,
+            other => panic!("{other:?}"),
+        };
+        let new = loaded();
+        let mut old = new.clone();
+        old.binds.values_mut().for_each(|r| r.src = None);
+        let v4 = old.render().unwrap();
+        fs::write(&path, v4.replace("{\"ply_lock\":5}", "{\"ply_lock\":4}")).unwrap();
+        let read = loaded();
+        let strict = cmd_check(&root, true, false).unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let after = fs::read_to_string(&path).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(strict, ExitCode::SUCCESS, "the upgrade alone must pass");
+        assert_eq!(text_hashes_added(&read, &new), 1);
+        assert_eq!(text_hashes_added(&new, &new), 0);
+        assert_eq!(after, current);
     }
 
     /// A reviewer who reads "no rule edits" doesn't open the rule. When the
@@ -2823,6 +2915,35 @@ mod tests {
         assert!(report.has("W_BODY_DRIFT"));
     }
 
+    /// Ply can't say what kind of change this is, so the reviewer has to, and
+    /// needs the diff of the code for it as for any other drift.
+    #[test]
+    fn unclassified_drift_has_a_code_diff_in_the_report() {
+        let root = init_fixture_repo("unclassified-evidence");
+        let LockState::Loaded(mut lock) = load_lock(&root).unwrap() else {
+            panic!("the fixture has a lock");
+        };
+        for record in lock.binds.values_mut() {
+            record.rules = Some("rust-0".parse().unwrap());
+        }
+        fs::write(root.join(LOCK_PATH), lock.render().unwrap()).unwrap();
+        git(&root, &["commit", "-am", "a lock from other hash rules"]);
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn charge(amount: u64) -> u64 {\n    amount + 99\n}\n",
+        )
+        .unwrap();
+        let (_kg, report) = build_diff_report(&root, "HEAD", true).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        let [evidence] = report.evidence.as_slice() else {
+            panic!("{:#?}", report.evidence);
+        };
+        assert_eq!(evidence.kind, UNCLASSIFIED_DRIFT);
+        let diff = evidence.symbol_diff.as_deref().unwrap();
+        assert!(diff.contains("+    amount + 99"), "{diff}");
+    }
+
     #[test]
     fn pr_report_cross_file_move_with_edit_uses_old_and_new_paths() {
         let root = init_fixture_repo("pr-cross-file-edit");
@@ -3010,10 +3131,15 @@ mod tests {
         .unwrap();
         assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
         let path = root.join(LOCK_PATH);
-        let named = fs::read_to_string(&path).unwrap();
-        let unnamed = named.replace(",\"rules\":\"rust-1\"", "");
-        assert_ne!(named, unnamed);
-        fs::write(&path, unnamed).unwrap();
+        let LockState::Loaded(mut lock) = load_lock(&root).unwrap() else {
+            panic!("the fixture has a lock");
+        };
+        // As in a lock older than version 4.
+        for record in lock.binds.values_mut() {
+            record.rules = None;
+            record.src = None;
+        }
+        fs::write(&path, lock.render().unwrap()).unwrap();
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-m", "base"]);
         fs::write(

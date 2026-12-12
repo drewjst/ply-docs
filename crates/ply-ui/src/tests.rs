@@ -592,17 +592,21 @@ fn heatmap_shows_anchors_that_other_hash_rules_wrote() {
     lock.binds
         .values_mut()
         .for_each(|r| r.rules = Some("rust-0".parse().unwrap()));
-    write_lock_atomic(&repo.root, &lock).unwrap();
-    let snapshot = repo.snapshot(50);
+    // With the text hash, Ply knows that the code changed, and not how.
+    for code in ["W_UNCLASSIFIED_DRIFT", "W_HASH_RULES_CHANGED"] {
+        write_lock_atomic(&repo.root, &lock).unwrap();
+        let snapshot = repo.snapshot(50);
 
-    let [drift] = snapshot.heatmap.drifted.as_slice() else {
-        panic!("{:#?}", snapshot.heatmap.drifted);
-    };
-    assert_eq!(drift.code, "W_HASH_RULES_CHANGED");
-    assert_eq!(drift.diff, None);
-    let note = drift.diff_note.as_deref().unwrap();
-    assert!(note.contains("other hash rules"), "{note}");
-    assert_eq!(snapshot.heatmap.cells[0].state, State::Warning);
+        let [drift] = snapshot.heatmap.drifted.as_slice() else {
+            panic!("{:#?}", snapshot.heatmap.drifted);
+        };
+        assert_eq!(drift.code, code);
+        assert_eq!(drift.diff, None);
+        let note = drift.diff_note.as_deref().unwrap();
+        assert!(note.contains("other hash rules"), "{note}");
+        assert_eq!(snapshot.heatmap.cells[0].state, State::Warning);
+        lock.binds.values_mut().for_each(|r| r.src = None);
+    }
 }
 
 /// A lock from before version 4 names no rules, and the rules often didn't
@@ -622,7 +626,10 @@ fn drift_diff_finds_the_version_behind_a_record_that_names_no_rules() {
         ply_core::LockState::Loaded(lock) => lock,
         other => panic!("{other:?}"),
     };
-    lock.binds.values_mut().for_each(|r| r.rules = None);
+    for record in lock.binds.values_mut() {
+        record.rules = None;
+        record.src = None;
+    }
     lock.files.values_mut().for_each(|r| r.rules = None);
     write_lock_atomic(&repo.root, &lock).unwrap();
     let acknowledged = repo.commit("acknowledged");

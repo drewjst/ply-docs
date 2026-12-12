@@ -13,7 +13,7 @@ use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
 use crate::parser::{heading_level, step_fence};
 use crate::rule_edit::{mark_words, RuleEdit};
-use crate::verify::{Report, Severity, HASH_RULES_CHANGED};
+use crate::verify::{Report, Severity, HASH_RULES_CHANGED, NEWER_RULES_HELP, UNCLASSIFIED_DRIFT};
 
 /// Summary counts shown on the first line of the pull request report.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -830,9 +830,16 @@ fn unack_issue_label(code: &str) -> &'static str {
         "W_UNLOCKED_DOC" | "W_UNLOCKED_ANCHOR" => "Not tracked yet",
         "W_STALE_LOCK_ENTRY" => "Link removed",
         "W_NO_LOCK" | "W_LEGACY_LOCK" => "Lock missing",
+        UNCLASSIFIED_DRIFT => "Code changed",
         HASH_RULES_CHANGED => "Can't compare",
         _ => "Needs review",
     }
+}
+
+/// Whether the item stands on a record that a newer Ply wrote. `ply ack`
+/// refuses to replace one, so it can't be the next step.
+fn needs_newer_ply(item: &UnacknowledgedItem) -> bool {
+    item.help.as_deref() == Some(NEWER_RULES_HELP)
 }
 
 fn is_intent_both_changed(item: &UnacknowledgedItem) -> bool {
@@ -871,6 +878,9 @@ fn unack_what_happened(
         }
         ("W_BODY_DRIFT", Some(a)) => format!("Body of {a} changed since last check"),
         ("W_FILE_DRIFT", Some(a)) => format!("Content of {a} changed since last check"),
+        (UNCLASSIFIED_DRIFT, Some(a)) => format!(
+            "Source of {a} changed since last check; another version of Ply wrote the lock, so this can be a formatting change"
+        ),
         ("W_ANCHOR_RETARGETED", Some(a)) => format!("{a} resolved to a moved symbol"),
         ("W_UNLOCKED_ANCHOR", Some(a)) => format!("{a} has no lock record yet"),
         ("W_STALE_LOCK_ENTRY", Some(a)) => format!("Link to {a} was removed from doc"),
@@ -905,7 +915,8 @@ fn unack_next_step(item: &UnacknowledgedItem) -> String {
             .map(md_text)
             .unwrap_or_else(|| "Update the link or restore the missing target".to_string()),
         "E_BROKEN_DOC_LINK" => "Update or restore the referenced doc".to_string(),
-        "E_SIGNATURE_DRIFT" | "W_BODY_DRIFT" | "W_FILE_DRIFT" => {
+        UNCLASSIFIED_DRIFT if needs_newer_ply(item) => md_text(NEWER_RULES_HELP),
+        "E_SIGNATURE_DRIFT" | "W_BODY_DRIFT" | "W_FILE_DRIFT" | UNCLASSIFIED_DRIFT => {
             if item.is_binding {
                 format!("Confirm the binding rule still holds, then run {ack_cmd}")
             } else {
@@ -1523,7 +1534,7 @@ fn render_unacknowledged_section(
         if matches!(item.code, "W_NO_LOCK" | "W_LEGACY_LOCK") {
             needs_full_ack = true;
             has_ackable = true;
-        } else if item.code == HASH_RULES_CHANGED {
+        } else if item.code == HASH_RULES_CHANGED || needs_newer_ply(item) {
             // The item's next step says whether to ack or to upgrade Ply.
         } else if item.code != "W_UNAPPROVED_SUPERSESSION" {
             has_ackable = true;
@@ -3120,6 +3131,46 @@ mod tests {
         assert!(md.contains("**Can't compare**"), "{md}");
         assert!(md.contains("2 anchors in 2 docs"), "{md}");
         assert!(!md.contains("Signature changed"), "{md}");
+    }
+
+    /// The code under this anchor did change, so it's an item of its own and
+    /// not part of the summary of records that Ply can't compare. `ply ack`
+    /// refuses a lock that a newer build wrote, so it's only the next step when
+    /// an older build wrote it.
+    #[test]
+    fn unclassified_drift_is_an_item_that_says_what_to_do() {
+        let kg = KnowledgeGraph::from_documents(vec![]).unwrap();
+        let render = |help: &str| {
+            let item = |anchor: &str| crate::Diagnostic {
+                severity: Severity::Warning,
+                code: UNCLASSIFIED_DRIFT,
+                message: "m".into(),
+                path: "docs/a.md".into(),
+                line: 3,
+                help: Some(help.into()),
+                doc: Some("inv/a".into()),
+                anchor: Some(anchor.into()),
+            };
+            let verify_report = Report {
+                diagnostics: vec![item("sym:a"), item("sym:b")],
+                binding_docs: [("inv/a".to_string(), crate::Evidence::Anchored)]
+                    .into_iter()
+                    .collect(),
+                ..Report::default()
+            };
+            let (diff, none) = (LockDiff::default(), BTreeSet::new());
+            let report = build_pr_report("main", &kg, &verify_report, diff, &none, Vec::new());
+            assert_eq!(report.counts.unacknowledged, 2);
+            assert!(!report.passes(FailOn::Binding));
+            render_pr_markdown(&report, &kg)
+        };
+        let older = render("review section (top) of `inv/a`, then run `ply ack`");
+        assert!(older.contains("**Code changed**"), "{older}");
+        assert!(older.contains("can be a formatting change"), "{older}");
+        assert!(older.contains("then run `ply ack inv/a`"), "{older}");
+        let newer = render(NEWER_RULES_HELP);
+        assert!(newer.contains("upgrade this one"), "{newer}");
+        assert!(!newer.contains("ply ack inv/a"), "{newer}");
     }
 
     /// A note never fails a gate. If a binding doc's record is only a note,
