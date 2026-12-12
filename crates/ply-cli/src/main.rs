@@ -1457,6 +1457,67 @@ mod tests {
         assert_eq!(upgraded.unwrap(), current);
     }
 
+    /// A reviewer who reads "no rule edits" doesn't open the rule. When the
+    /// rules names in two lock records don't show that their hashes can be
+    /// compared, an edited invariant still opens the report with a caution,
+    /// whichever side lacks the name or has another one.
+    #[test]
+    fn an_edited_rule_is_a_caution_whatever_rules_its_records_name() {
+        let root = init_fixture_repo("rehashed-rule");
+        let doc = root.join("docs/invariants/charge.md");
+        let path = root.join(LOCK_PATH);
+        let current = ply_core::HashRules::doc().to_string();
+        let name_rules = |rules: Option<&str>| {
+            let mut lock = match load_lock(&root).unwrap() {
+                LockState::Loaded(lock) => lock,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(lock.docs.len(), 1);
+            for record in lock.docs.values_mut() {
+                record.rules = rules.map(|r| r.parse().unwrap());
+            }
+            fs::write(&path, lock.render().unwrap()).unwrap();
+        };
+        let original = fs::read_to_string(&doc).unwrap();
+        let edited = original.replace("must always add", "may skip");
+        assert_ne!(original, edited);
+
+        let report = |base: Option<&str>, head: Option<&str>, text: &str| {
+            fs::write(&doc, &original).unwrap();
+            // The case before this one can leave a lock that `ply ack` refuses.
+            fs::remove_file(&path).unwrap();
+            assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+            name_rules(base);
+            git(&root, &["add", "."]);
+            git(&root, &["commit", "--allow-empty", "-m", "base"]);
+            fs::write(&doc, text).unwrap();
+            assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+            name_rules(head);
+            let (kg, report) = build_diff_report(&root, "HEAD", false).unwrap();
+            render_pr_markdown(&report, &kg)
+        };
+        let current = Some(current.as_str());
+        let edits: Vec<String> = [
+            (None, current),
+            (Some("doc-0"), current),
+            (current, None),
+            (current, Some("doc-0")),
+            (current, Some("doc-99")),
+        ]
+        .map(|(base, head)| report(base, head, &edited))
+        .to_vec();
+        let upgrade_only = report(None, current, &original);
+        fs::remove_dir_all(&root).unwrap();
+
+        for md in edits {
+            assert!(md.starts_with("> [!CAUTION]"), "{md}");
+            assert!(!md.contains("no rule edits"), "{md}");
+            assert!(md.contains("might have been altered"), "{md}");
+            assert!(md.contains("<sub>binding</sub>"), "{md}");
+        }
+        assert!(!upgrade_only.contains("CAUTION"), "{upgrade_only}");
+    }
+
     /// A name that matches two symbols has no single card. Printing a merged
     /// card would bind docs to code that they do not describe.
     #[test]

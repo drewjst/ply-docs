@@ -921,6 +921,9 @@ struct ReportAnalysis<'a> {
     unack_binding_alteration: bool,
     edited_with_code_docs: BTreeSet<&'a str>,
     edited_only_docs: BTreeSet<&'a str>,
+    /// Binding docs whose earlier text hash can't be compared with the new
+    /// one, so that an edit to the rule might be hidden there.
+    rehashed_text_docs: BTreeSet<&'a str>,
     unapproved_supersession_count: usize,
     binding_anchors_removed_count: usize,
     binding_drift_docs: BTreeSet<&'a str>,
@@ -1027,6 +1030,14 @@ impl<'a> ReportAnalysis<'a> {
             }
         }
 
+        let rehashed_text_docs: BTreeSet<&'a str> = report
+            .acknowledged
+            .rehashed
+            .iter()
+            .filter(|r| r.anchor.is_none())
+            .map(|r| r.doc.as_str())
+            .collect();
+
         let mut binding_anchors_removed_count = 0usize;
         let mut ref_links_removed_count = 0usize;
         let mut ref_links_removed_docs: BTreeSet<&'a str> = BTreeSet::new();
@@ -1090,6 +1101,7 @@ impl<'a> ReportAnalysis<'a> {
             unack_binding_alteration,
             edited_with_code_docs,
             edited_only_docs,
+            rehashed_text_docs,
             unapproved_supersession_count,
             binding_anchors_removed_count,
             binding_drift_docs,
@@ -1102,8 +1114,13 @@ impl<'a> ReportAnalysis<'a> {
         }
     }
 
-    fn is_caution(&self) -> bool {
+    /// Whether a binding rule was certainly edited, removed, or downgraded.
+    fn is_altered(&self) -> bool {
         !self.high_scrutiny_acked_docs.is_empty() || self.unack_binding_alteration
+    }
+
+    fn is_caution(&self) -> bool {
+        self.is_altered() || !self.rehashed_text_docs.is_empty()
     }
 }
 
@@ -1213,6 +1230,12 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 plural(a.edited_only_docs.len(), "binding rule", "binding rules")
             ));
         }
+        if !a.rehashed_text_docs.is_empty() {
+            policy_parts.push(format!(
+                "{} whose text Ply can't compare with the earlier version",
+                plural(a.rehashed_text_docs.len(), "binding rule", "binding rules")
+            ));
+        }
         if a.unapproved_supersession_count > 0 {
             policy_parts.push(plural(
                 a.unapproved_supersession_count,
@@ -1234,6 +1257,11 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         }
 
         let summary = join_english(&policy_parts);
+        let altered = if a.is_altered() {
+            "were altered"
+        } else {
+            "might have been altered"
+        };
         let _ = writeln!(out, "> [!CAUTION]");
         if !report.unacknowledged.is_empty() {
             let needs_phrase = if report.counts.unacknowledged == 1 {
@@ -1243,7 +1271,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
             };
             let _ = writeln!(
                 out,
-                "> **Ply: Pause and verify — binding rules were altered and {needs_phrase}**"
+                "> **Ply: Pause and verify — binding rules {altered} and {needs_phrase}**"
             );
             if summary.is_empty() {
                 let _ = writeln!(
@@ -1258,10 +1286,7 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 );
             }
         } else {
-            let _ = writeln!(
-                out,
-                "> **Ply: Pause and verify — binding rules were altered**"
-            );
+            let _ = writeln!(out, "> **Ply: Pause and verify — binding rules {altered}**");
             if summary.is_empty() {
                 let _ = writeln!(
                     out,
