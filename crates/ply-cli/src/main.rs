@@ -750,6 +750,34 @@ fn git_show_file(root: &Path, commit: &str, rel_path: &str) -> Result<BaseFile> 
     }
 }
 
+/// The settings that `ply.toml` held at `commit`, or the defaults when the
+/// commit has no `ply.toml`.
+///
+/// # Errors
+///
+/// A file that the commit has and that git can't read, such as one that a
+/// partial clone didn't fetch, is an error. Taking it for a missing file would
+/// compare the branch with the defaults and hide a weakened setting.
+fn base_config(root: &Path, commit: &str) -> Result<PlyConfig> {
+    let tree = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-tree", commit, "--", "ply.toml"])
+        .output()
+        .context("failed to run git")?;
+    if !tree.status.success() {
+        bail!("git can't list the files at the base");
+    }
+    if tree.stdout.is_empty() {
+        return Ok(PlyConfig::default());
+    }
+    match git_show_file(root, commit, "ply.toml")? {
+        BaseFile::Missing => bail!("git can't read the file at the base"),
+        BaseFile::Binary => bail!("the file at the base isn't text"),
+        BaseFile::Text(raw) => PlyConfig::parse(&raw).context("the file at the base doesn't parse"),
+    }
+}
+
 /// Lists repository-relative paths at `commit` that were deleted, renamed, or
 /// modified relative to the working tree, used to locate symbols that moved
 /// across files.
@@ -853,15 +881,9 @@ fn build_diff_report_with_syms(
     }
     // `verify` reads the branch's own `ply.toml`, so a branch that weakens it
     // passes the check that it weakened.
-    let weakened = match git_show_file(root, &resolved_base, "ply.toml")? {
-        BaseFile::Missing => weakened_settings(root, &PlyConfig::default(), &cfg),
-        BaseFile::Text(raw) => match PlyConfig::parse(&raw) {
-            Ok(base_cfg) => weakened_settings(root, &base_cfg, &cfg),
-            Err(err) => vec![config_not_compared(&format!(
-                "the file at the base doesn't parse: {err:#}"
-            ))],
-        },
-        BaseFile::Binary => vec![config_not_compared("the file at the base isn't text")],
+    let weakened = match base_config(root, &resolved_base) {
+        Ok(base_cfg) => weakened_settings(root, &base_cfg, &cfg),
+        Err(err) => vec![config_not_compared(&format!("{err:#}"))],
     };
     verify_report.diagnostics.extend(weakened);
     let lock_diff = diff_locks(&old, &new);
@@ -3256,6 +3278,45 @@ mod tests {
         assert_eq!(codes(&dropped), ["W_ROOT_REMOVED"]);
         assert!(dropped.unacknowledged[0].message.contains("`design`"));
         assert_eq!(codes(&unreadable), ["W_CONFIG_NOT_COMPARED"]);
+    }
+
+    /// A partial clone can hold the base commit without the blob of its
+    /// `ply.toml`. Comparing with the defaults instead would pass a branch that
+    /// removed a stricter setting, so the report must say that it can't tell.
+    #[test]
+    fn a_base_config_that_git_cannot_read_is_not_taken_for_the_defaults() {
+        let root = init_fixture_repo("missing-blob");
+        let config = fs::read_to_string(root.join("ply.toml")).unwrap();
+        fs::write(
+            root.join("ply.toml"),
+            format!("{config}\n[drift]\nbody_drift = \"error\"\n"),
+        )
+        .unwrap();
+        git(&root, &["commit", "-am", "stricter than the defaults"]);
+        fs::write(root.join("ply.toml"), &config).unwrap();
+        let codes = || {
+            let (_, report) = build_diff_report(&root, "main", false).unwrap();
+            let codes = report.unacknowledged.iter().map(|i| i.code);
+            codes.collect::<Vec<_>>()
+        };
+        let readable = codes();
+
+        let blob = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "main:ply.toml"])
+            .output()
+            .unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap();
+        let (dir, file) = blob.trim().split_at(2);
+        fs::remove_file(root.join(".git/objects").join(dir).join(file)).unwrap();
+        let unreadable = codes();
+        let gate = diff_gate(&root, FailOn::Binding);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(readable, ["W_DRIFT_SETTING_WEAKENED"]);
+        assert_eq!(unreadable, ["W_CONFIG_NOT_COMPARED"]);
+        assert_eq!(gate, ExitCode::from(DIFF_GATE_EXIT_CODE));
     }
 
     /// The repro from 2026-12-11: after `ply ack`, a hand edit inside a

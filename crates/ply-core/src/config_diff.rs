@@ -19,7 +19,8 @@ use crate::verify::{configured, Diagnostic, Severity};
 pub const SETTING_WEAKENED: &str = "W_DRIFT_SETTING_WEAKENED";
 /// A doc or code root at the base is no longer read.
 pub const ROOT_REMOVED: &str = "W_ROOT_REMOVED";
-/// The `ply.toml` at the base doesn't parse, so nothing was compared.
+/// The `ply.toml` at the base can't be read or doesn't parse, so nothing was
+/// compared.
 pub const CONFIG_NOT_COMPARED: &str = "W_CONFIG_NOT_COMPARED";
 
 const CONFIG_PATH: &str = "ply.toml";
