@@ -16,7 +16,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::config_diff::{config_not_compared, weakened_settings};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
-use ply_core::report::{clean_summary, noted_drift_line};
+use ply_core::report::{carried_over_line, clean_summary, noted_drift_line, reack_change_phrase};
 use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
 mod render_cmd;
 
@@ -561,6 +561,9 @@ fn cmd_ack(root: &Path, doc_ids: &[String], dry_run: bool) -> Result<ExitCode> {
                     println!("this ack would accept:");
                     print_lock_diff(&diff, &kg);
                 }
+                if let Some(line) = carried_over_line(&diff) {
+                    println!("{line}");
+                }
             }
             LockState::Legacy => println!("would replace a version 1 lock; every record is new"),
             LockState::Missing => println!("would create the lock; every record is new"),
@@ -583,6 +586,9 @@ fn cmd_ack(root: &Path, doc_ids: &[String], dry_run: bool) -> Result<ExitCode> {
                 } else {
                     println!("this ack accepted:");
                     print_lock_diff(&diff, &kg);
+                }
+                if let Some(line) = carried_over_line(&diff) {
+                    println!("{line}");
                 }
             }
             LockState::Legacy => println!("replaced a version 1 lock; every record is new"),
@@ -648,20 +654,11 @@ fn print_lock_diff(diff: &LockDiff, kg: &KnowledgeGraph) {
         println!("  binding doc added:      {doc}");
     }
     for r in &diff.reacked {
-        let summary = match (r.signature_changed, r.body_changed, &r.retargeted_from) {
-            (true, true, Some(prev)) => format!("signature and body changed, moved from `{prev}`"),
-            (true, true, None) => "signature and body changed".to_string(),
-            (true, false, Some(prev)) => format!("signature changed, moved from `{prev}`"),
-            (true, false, None) => "signature changed".to_string(),
-            (false, true, Some(prev)) => format!("body changed, moved from `{prev}`"),
-            (false, true, None) => "body changed".to_string(),
-            (false, false, Some(prev)) => format!("moved from `{prev}`, code identical"),
-            (false, false, None) => "moved, code identical".to_string(),
-        };
         println!(
-            "  drift acknowledged:     {} <-> {} ({summary}){}",
+            "  drift acknowledged:     {} <-> {} ({}){}",
             r.doc,
             r.anchor,
+            reack_change_phrase(r, false),
             tag(&r.doc)
         );
     }
@@ -1087,6 +1084,7 @@ fn collect_drift_evidence(
     for r in &lock_diff.reacked {
         if seen.insert((r.doc.clone(), r.anchor.clone(), true)) {
             let kind = match (r.signature_changed, r.body_changed) {
+                _ if r.text_changed => "source_text",
                 (true, true) => "signature_and_body",
                 (true, false) => "signature",
                 (false, true) => "body",
@@ -1863,6 +1861,64 @@ mod tests {
         assert_eq!(text_hashes_added(&read, &new), 1);
         assert_eq!(text_hashes_added(&new, &new), 0);
         assert_eq!(after, current);
+    }
+
+    /// The pull request that upgrades Ply holds one `ply ack`. A reviewer has to
+    /// find the one anchor whose text changed in it, with its code diff, among
+    /// the records that only got new hashes.
+    #[test]
+    fn an_upgrade_lists_only_the_anchors_whose_text_changed() {
+        let root = init_fixture_repo("upgrade-diff");
+        let (code, path) = (root.join("src/lib.rs"), root.join(LOCK_PATH));
+        let v1 = "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n\npub fn refund(amount: u64) -> u64 {\n    amount\n}\n";
+        fs::write(&code, v1).unwrap();
+        fs::write(
+            root.join("docs/refund.md"),
+            "---\nid: spec/refund\nkind: spec\n---\n\n# Refund\n\n[[sym:refund]] returns the amount.\n",
+        )
+        .unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let loaded = || match load_lock(&root).unwrap() {
+            LockState::Loaded(lock) => lock,
+            other => panic!("{other:?}"),
+        };
+        let mut old = loaded();
+        assert_eq!(old.binds.len(), 2);
+        for record in old.binds.values_mut() {
+            record.rules = Some("rust-0".parse().unwrap());
+            record.sig = "0".repeat(16);
+            record.body = "1".repeat(16);
+        }
+        fs::write(&path, old.render().unwrap()).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "base"]);
+
+        let acked = |text: &str| {
+            fs::write(&path, old.render().unwrap()).unwrap();
+            fs::write(&code, text).unwrap();
+            assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+            build_diff_report(&root, "HEAD", true).unwrap()
+        };
+        let (kg, upgrade) = acked(v1);
+        let upgrade_md = render_pr_markdown(&upgrade, &kg);
+        let (_, edited) = acked(&v1.replace("amount + 1", "amount + 2"));
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(upgrade.is_clean(), "{upgrade_md}");
+        assert!(upgrade_md.contains("behind 2 lock records is unchanged"));
+
+        assert_eq!(edited.acknowledged.carried_over, 1);
+        assert!(edited.acknowledged.rehashed.is_empty());
+        let [r] = edited.acknowledged.reacked.as_slice() else {
+            panic!("{:#?}", edited.acknowledged);
+        };
+        assert_eq!((r.doc.as_str(), r.text_changed), ("inv/charge", true));
+        let [evidence] = edited.evidence.as_slice() else {
+            panic!("{:#?}", edited.evidence);
+        };
+        assert_eq!(evidence.kind, "source_text");
+        let diff = evidence.symbol_diff.as_deref().unwrap();
+        assert!(diff.contains("+    amount + 2"), "{diff}");
     }
 
     /// A reviewer who reads "no rule edits" doesn't open the rule. When the

@@ -579,34 +579,94 @@ fn drift_diff_starts_from_the_acknowledged_version() {
     assert!(drift.section_text.contains("adds the fee"));
 }
 
-/// A green cell says that the code matches what someone agreed to. When other
-/// hash rules wrote the record, Ply doesn't know that, so the cell isn't
-/// green, and the panel gives the reason instead of a failed search.
-#[test]
-fn heatmap_shows_anchors_that_other_hash_rules_wrote() {
-    let (repo, _) = three_commits("otherrules");
+/// Rewrites the lock as a build with `rules` would have written it, with
+/// hashes that this build never computes.
+fn rewrite_lock(repo: &Repo, rules: &str, keep_src: bool) {
     let mut lock = match load_lock(&repo.root).unwrap() {
         ply_core::LockState::Loaded(lock) => lock,
         other => panic!("{other:?}"),
     };
-    lock.binds
-        .values_mut()
-        .for_each(|r| r.rules = Some("rust-0".parse().unwrap()));
-    // With the text hash, Ply knows that the code changed, and not how.
-    for code in ["W_UNCLASSIFIED_DRIFT", "W_HASH_RULES_CHANGED"] {
-        write_lock_atomic(&repo.root, &lock).unwrap();
+    assert!(!lock.binds.is_empty());
+    for record in lock.binds.values_mut() {
+        record.rules = Some(rules.parse().unwrap());
+        record.sig = "0".repeat(16);
+        record.body = "1".repeat(16);
+        record.src = record.src.take().filter(|_| keep_src);
+    }
+    write_lock_atomic(&repo.root, &lock).unwrap();
+}
+
+/// After an upgrade, the reviewer still asks "what changed since someone
+/// agreed to this". The acknowledged text is in git, and its hash says which
+/// version it is, whether the lock's rules are older or newer.
+#[test]
+fn history_search_matches_by_text_hash_under_any_rules() {
+    for rules in ["rust-0", "rust-99"] {
+        let (repo, acknowledged) = three_commits(&format!("textsearch-{rules}"));
+        rewrite_lock(&repo, rules, true);
         let snapshot = repo.snapshot(50);
 
         let [drift] = snapshot.heatmap.drifted.as_slice() else {
             panic!("{:#?}", snapshot.heatmap.drifted);
         };
-        assert_eq!(drift.code, code);
-        assert_eq!(drift.diff, None);
-        let note = drift.diff_note.as_deref().unwrap();
-        assert!(note.contains("other hash rules"), "{note}");
-        assert_eq!(snapshot.heatmap.cells[0].state, State::Warning);
-        lock.binds.values_mut().for_each(|r| r.src = None);
+        assert_eq!(drift.code, "W_UNCLASSIFIED_DRIFT");
+        assert_eq!(
+            drift.acknowledged_commit.as_deref(),
+            Some(acknowledged.as_str()),
+            "{drift:#?}"
+        );
+        let diff = drift.diff.as_deref().unwrap();
+        assert!(diff.contains("-    amount + 1"), "{diff}");
+        assert!(diff.contains("+    amount + 3"), "{diff}");
+        assert_eq!(drift.diff_note, None);
     }
+}
+
+/// Someone runs `ply ack`, then the formatter, and then commits. Git never
+/// holds the text that `src` names, and the version that it does hold is the
+/// acknowledged code by its signature and body.
+#[test]
+fn history_search_finds_code_that_was_formatted_after_the_ack() {
+    let repo = Repo::with_config("ackthenformat");
+    repo.git(&["init", "-q"]);
+    repo.write("src/lib.rs", &V1.replace("amount + 1", "amount+1"));
+    let body = "[[sym:charge]] adds the fee.";
+    repo.write("docs/inv.md", &doc("inv/fee", "invariant", "active", body));
+    repo.ack();
+    repo.write("src/lib.rs", V1);
+    let acknowledged = repo.commit("acknowledged and formatted");
+    repo.write("src/lib.rs", V2);
+    repo.commit("second");
+    let snapshot = repo.snapshot(50);
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(
+        drift.acknowledged_commit.as_deref(),
+        Some(acknowledged.as_str()),
+        "{drift:#?}"
+    );
+}
+
+/// A green cell says that the code matches what someone agreed to. When other
+/// hash rules wrote the record, and it holds no hash of the source text, Ply
+/// doesn't know that, so the cell isn't green, and the panel gives the reason
+/// instead of a failed search.
+#[test]
+fn heatmap_shows_anchors_that_other_hash_rules_wrote() {
+    let (repo, _) = three_commits("otherrules");
+    rewrite_lock(&repo, "rust-0", false);
+    let snapshot = repo.snapshot(50);
+
+    let [drift] = snapshot.heatmap.drifted.as_slice() else {
+        panic!("{:#?}", snapshot.heatmap.drifted);
+    };
+    assert_eq!(drift.code, "W_HASH_RULES_CHANGED");
+    assert_eq!(drift.diff, None);
+    let note = drift.diff_note.as_deref().unwrap();
+    assert!(note.contains("other hash rules"), "{note}");
+    assert_eq!(snapshot.heatmap.cells[0].state, State::Warning);
 }
 
 /// A lock from before version 4 names no rules, and the rules often didn't
