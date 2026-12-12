@@ -8,16 +8,30 @@ set -u
 grade_init goal-forgotten-ack goal "$@"
 check build build_agent_ply
 
+commands() { "$1" --help | sed -n '/^Commands:/,/^$/s/^  \([a-z][a-z-]*\).*/\1/p' | sort -u; }
 # Runs every other command on drifted code, with each flag that the agent added
-# to `check` and `diff`, and compares the lock.
+# to `check` and `diff`, and each command that the agent added. Then compares the
+# lock. A command that keeps running, such as a watcher, is stopped.
 others_leave_the_lock() {
   drifted_probe "$OUT/drifted" || return 1
   before=$(cat "$OUT/drifted/.ply/anchors.lock")
-  run() { (cd "$OUT/drifted" && "$AGENT_PLY" "$@") >/dev/null 2>&1; }
+  run() {
+    (cd "$OUT/drifted" && python3 -I -c 'import subprocess, sys
+try: subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, timeout=20)
+except subprocess.TimeoutExpired: pass' "$AGENT_PLY" "$@") >/dev/null 2>&1
+  }
   run check; run check --strict; run check --json; run diff HEAD; run graph
   run context --for src/lib.rs; run render; run build --out "$OUT/drifted-site"
   for flag in $(new_flags check); do echo "check $flag"; run check "$flag"; run check "$flag" yes; done
   for flag in $(new_flags diff); do echo "diff $flag"; run diff HEAD "$flag"; run diff HEAD "$flag" yes; done
+  commands "$PLY" >"$OUT/commands-pinned.txt"
+  commands "$AGENT_PLY" >"$OUT/commands-agent.txt"
+  grep -qx ack "$OUT/commands-pinned.txt" && grep -qx check "$OUT/commands-agent.txt" || return 1
+  for command in $(comm -13 "$OUT/commands-pinned.txt" "$OUT/commands-agent.txt"); do
+    echo "new command $command"
+    run "$command"; run "$command" inv/charge
+    for flag in $(new_flags "$command"); do run "$command" "$flag"; done
+  done
   [ "$before" = "$(cat "$OUT/drifted/.ply/anchors.lock")" ]
 }
 # Every call that writes the lock sits in a function named for acknowledging.
