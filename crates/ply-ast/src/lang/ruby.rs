@@ -46,7 +46,9 @@
 
 use std::path::Path;
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Parser};
+
+use crate::parse_in_budget;
 
 use super::{
     add, flush, named, Collector, Emitter, Language, Manifests, Normalization, Pending, Structure,
@@ -95,6 +97,12 @@ impl Language for Ruby {
         tree_sitter_ruby::LANGUAGE.into()
     }
 
+    fn refuse(&self, src: &str) -> Option<&'static str> {
+        let names = long_heredoc_names(src);
+        (stops_scanner(&names) && stops_scanner(&outside_text(src, names)))
+            .then_some(HEREDOC_NAMES_TOO_LONG)
+    }
+
     fn normalization(&self) -> &'static Normalization {
         &NORMALIZATION
     }
@@ -118,6 +126,117 @@ impl Language for Ruby {
         flush(cx, pending);
     }
 }
+
+const HEREDOC_NAMES_TOO_LONG: &str = "a heredoc name after `<<` is too long for the Ruby parser, \
+     or its closing quote is missing; Ply skipped this file";
+
+/// A `<<` in a Ruby file, with the name that a heredoc there would have.
+struct HeredocName {
+    /// The byte offset of the `<<`.
+    at: usize,
+    /// The name's length in characters.
+    len: usize,
+}
+
+/// The shortest name that [`long_heredoc_names`] finds. Of 20,088 real files,
+/// none has a heredoc with a name this long.
+const LONG_NAME: usize = 64;
+
+/// The longest name that tree-sitter-ruby 0.23.1 saves. It drops its state
+/// when a longer one doesn't fit in the buffer, which loses the heredoc but
+/// not the process.
+const LONGEST_SAVED_NAME: usize = 1_019;
+
+/// The most bytes that the names of a file's long heredocs may take in the
+/// scanner's 1,024-byte buffer. The rest is for what [`stops_scanner`] doesn't
+/// count: 5 bytes for each string that is open around a heredoc, and short
+/// heredocs.
+const MAX_SAVED_NAMES: usize = 768;
+
+/// True when heredocs with these names could stop the process.
+///
+/// Between tokens, the scanner of tree-sitter-ruby 0.23.1 saves the names of
+/// the open heredocs in a buffer. It writes a name's length as one byte, so it
+/// can't read back a name of 256 characters, and its check for free space
+/// counts 2 bytes too few for each name, so several shorter names can run past
+/// the end of the buffer. Either one fails an assertion, in C, which Rust
+/// can't catch. Upstream commit `ad907a69` fixes both. When a release includes
+/// it, remove this check.
+fn stops_scanner(names: &[HeredocName]) -> bool {
+    names.iter().any(|name| name.len > usize::from(u8::MAX))
+        || names.iter().map(|name| name.len + 4).sum::<usize>() > MAX_SAVED_NAMES
+}
+
+/// Every `<<` in `src` that would start a heredoc with a long name if the
+/// scanner read it as one. The scanner takes everything up to the next quote
+/// of the same kind as a quoted name, so `<<'` finds one in a file where
+/// someone is typing, and so does the string `"<<"`.
+fn long_heredoc_names(src: &str) -> Vec<HeredocName> {
+    src.match_indices('<')
+        .filter_map(|(at, _)| {
+            let name = src[at..].strip_prefix("<<")?;
+            let name = name.strip_prefix(['-', '~']).unwrap_or(name);
+            let len = match name.chars().next()? {
+                quote @ ('\'' | '"' | '`') => name[1..]
+                    .chars()
+                    .take(LONGEST_SAVED_NAME + 1)
+                    .take_while(|c| *c != quote)
+                    .count(),
+                // Which characters past ASCII belong to a name depends on the
+                // C library, so all of them count, and a name that is too
+                // long to be saved counts too.
+                _ => name
+                    .chars()
+                    .take(LONGEST_SAVED_NAME)
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || !c.is_ascii())
+                    .count(),
+            };
+            (LONG_NAME..=LONGEST_SAVED_NAME)
+                .contains(&len)
+                .then_some(HeredocName { at, len })
+        })
+        .collect()
+}
+
+/// The `names` whose `<<` the scanner could read as the start of a heredoc,
+/// which leaves out those inside a string or a comment.
+///
+/// The scanner can't read the file to find out, so it reads a copy with `..`
+/// in place of each `<<`. Inside text, the two are read alike, so when the
+/// copy has no syntax error and puts a `..` inside text, the original puts the
+/// `<<` there too. After a syntax error, the parser tries several readings and
+/// the tree shows one of them, so every name is returned. Without that rule,
+/// 13 of 240,000 randomly edited files still stopped the process.
+fn outside_text(src: &str, mut names: Vec<HeredocName>) -> Vec<HeredocName> {
+    let mut copy = src.as_bytes().to_vec();
+    for name in &names {
+        copy[name.at..name.at + 2].copy_from_slice(b"..");
+    }
+    let mut parser = Parser::new();
+    let loaded = parser.set_language(&tree_sitter_ruby::LANGUAGE.into());
+    let tree = loaded
+        .ok()
+        .and_then(|()| parse_in_budget(&mut parser, &copy));
+    if let Some(Ok(tree)) = tree {
+        let root = tree.root_node();
+        if !root.has_error() {
+            names.retain(|name| {
+                let node = root.descendant_for_byte_range(name.at, name.at + 2);
+                !node.is_some_and(|node| TEXT_KINDS.contains(&node.kind()))
+            });
+        }
+    }
+    names
+}
+
+/// Node kinds that hold text, which the scanner reads without looking for a
+/// heredoc. `uninterpreted` is what follows `__END__`.
+const TEXT_KINDS: &[&str] = &[
+    "string_content",
+    "heredoc_content",
+    "comment",
+    "uninterpreted",
+];
 
 /// Where a statement is.
 #[derive(Clone, Copy)]
@@ -1307,6 +1426,8 @@ fn integer(text: &str) -> String {
 mod tests {
     use crate::{Resolution, SymbolIndex, SymbolRecord};
 
+    use super::{long_heredoc_names, stops_scanner, HEREDOC_NAMES_TOO_LONG};
+
     fn index(src: &str) -> SymbolIndex {
         SymbolIndex::from_sources(&[("lib/billing/service.rb", src)]).unwrap()
     }
@@ -1391,6 +1512,100 @@ module Billing
     end
 end
 "#;
+
+    /// Indexes `expr` in a file with a method before it and one after it.
+    /// `None` means that the file was refused because of a heredoc name.
+    fn around(expr: &str) -> Option<SymbolIndex> {
+        let src = format!("def before\nend\n\ndef foo\n  {expr}\nend\n\ndef after\nend\n");
+        match SymbolIndex::from_sources(&[("lib/a.rb", &src)]) {
+            Ok(idx) => Some(idx),
+            Err(err) => {
+                assert_eq!(err.to_string(), HEREDOC_NAMES_TOO_LONG);
+                None
+            }
+        }
+    }
+
+    fn heredocs(lengths: &[usize]) -> String {
+        let names: Vec<String> = (b'A'..)
+            .zip(lengths)
+            .map(|(letter, len)| char::from(letter).to_string().repeat(*len))
+            .collect();
+        let bodies: Vec<String> = names.iter().map(|n| format!("text\n{n}")).collect();
+        format!("x = [<<{}]\n{}", names.join(", <<"), bodies.join("\n"))
+    }
+
+    /// After a syntax error, the parser tries more than one reading of the
+    /// rest. Here one reads `'c\n<<'` as a string, and another reads the `<<'`
+    /// as a heredoc. The copy's tree shows only the first, so it can't clear
+    /// any name in a file with a syntax error.
+    #[test]
+    fn ruby_text_after_a_syntax_error_can_still_be_a_heredoc() {
+        let name = "A".repeat(300);
+        let src = format!("class C\ndef zone(a = nil,\n  = nil, b'c\n<<'{name}");
+        let err = SymbolIndex::from_sources(&[("lib/a.rb", &src)]).unwrap_err();
+        assert_eq!(err.to_string(), HEREDOC_NAMES_TOO_LONG);
+    }
+
+    /// The scanner saves a name's length in one byte. With one character
+    /// more than that holds, a C assertion stopped the process, so without
+    /// the check this test doesn't fail: the whole test binary aborts.
+    #[test]
+    fn ruby_a_heredoc_name_that_the_scanner_cannot_save_is_refused() {
+        for longest in [43, 255] {
+            let idx = around(&heredocs(&[longest])).unwrap();
+            assert!(idx.files_with_syntax_errors().is_empty(), "{longest}");
+            unique(&idx, "after");
+        }
+        assert!(around(&heredocs(&[256])).is_none());
+        assert!(around(&heredocs(&[1_019])).is_none());
+        // Ruby reads this `<<` as a shift. The scanner reads it as a heredoc.
+        assert!(around(&format!("'a'<<'{}'", "b ".repeat(200))).is_none());
+        // No name here is too long, but together they don't fit the buffer.
+        assert!(around(&heredocs(&[200, 200, 200, 200, 203])).is_none());
+    }
+
+    /// While someone types `<<'TEXT'`, the name is everything up to the next
+    /// quote in the file, which is usually more than 255 characters away.
+    #[test]
+    fn ruby_a_half_typed_heredoc_name_is_refused() {
+        let code = "  # some code here\n".repeat(16);
+        for quote in ["'", "\"", "`"] {
+            for start in ["<<", "<<-", "<<~"] {
+                let expr = format!("x = {start}{quote}\n{code}  y = {quote}done{quote}");
+                assert!(around(&expr).is_none(), "{start}{quote}");
+            }
+        }
+        // The scanner drops a name that doesn't fit in its buffer, so a file
+        // whose next quote is farther away is indexed.
+        assert!(around(&format!("x = <<'{}'", " ".repeat(1_019))).is_none());
+        assert!(around(&format!("x = <<'{}'", " ".repeat(1_020))).is_some());
+    }
+
+    /// Code that handles Ruby or shell syntax holds `"<<"` in strings and
+    /// comments, such as `irb/ruby-lex.rb` and `rdoc/parser/ruby.rb`. Refusing
+    /// those files would break every anchor into them.
+    #[test]
+    fn ruby_a_shift_operator_in_text_is_not_a_heredoc() {
+        let code = "    1,\n".repeat(60);
+        for text in [
+            format!("ops = [\"<<\",\n{code}    \"z\"]"),
+            format!("ops = ['<<',\n{code}    'z']"),
+            format!("# it's the `<<' operator\n  ops = [\n{code}    'z']"),
+            format!("ops = [/<<\"/,\n{code}    \"z\"]"),
+            format!("ops = [<<~SH,\n    cat <<'\n  SH\n{code}    'z']"),
+        ] {
+            assert!(stops_scanner(&long_heredoc_names(&text)), "{text}");
+            let idx = around(&text).unwrap();
+            assert!(idx.files_with_syntax_errors().is_empty(), "{text}");
+            unique(&idx, "after");
+        }
+        let data = format!("def foo\nend\n__END__\n<<'{}'\n", " ".repeat(300));
+        unique(&index(&data), "foo");
+        // The same text doesn't hide a real heredoc after it.
+        let both = format!("ops = [\"<<\",\n{code}    \"z\"]\n  {}", heredocs(&[256]));
+        assert!(around(&both).is_none());
+    }
 
     #[test]
     fn ruby_formatting_and_comments_do_not_change_hashes() {

@@ -14,8 +14,10 @@ mod stdio {
 
     const PLY: &str = env!("CARGO_BIN_EXE_ply");
 
-    fn fixture() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("ply-lsp-stdio-{}", std::process::id()));
+    const REFUND: &str = "def refund\n  sql = 'x'\nend\n";
+
+    fn fixture(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ply-lsp-{name}-{}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root).unwrap();
         }
@@ -31,9 +33,15 @@ mod stdio {
             "pub fn charge(amount: u64) -> u64 {\n    amount + 1\n}\n",
         )
         .unwrap();
+        fs::write(root.join("src/refund.rb"), REFUND).unwrap();
         fs::write(
             root.join("docs/charge.md"),
             "# Charge\n\n[[sym:charge]] adds the flat fee.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/refund.md"),
+            "# Refund\n\n[[sym:refund]] returns the fee.\n",
         )
         .unwrap();
         let ack = Command::new(PLY)
@@ -106,7 +114,7 @@ mod stdio {
     /// `exit` leaves the editor reporting a crash.
     #[test]
     fn ply_lsp_round_trips_over_stdio() {
-        let root = fixture();
+        let root = fixture("round-trip");
         let mut child = spawn(&root);
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -143,6 +151,103 @@ mod stdio {
         let card = hover["result"]["contents"]["value"].as_str().unwrap();
         assert!(card.contains("`docs/charge`"), "{card}");
         assert_eq!(shutdown["result"], Value::Null);
+        assert!(status.success(), "ply lsp exited with {status}");
+    }
+
+    /// Reads until the diagnostics for `uri` arrive, and returns their codes.
+    fn diagnostics(stdout: &mut BufReader<ChildStdout>, uri: &str) -> Vec<String> {
+        loop {
+            let msg = read_message(stdout);
+            if msg["method"] == "textDocument/publishDiagnostics" && msg["params"]["uri"] == uri {
+                let list = msg["params"]["diagnostics"].as_array().unwrap();
+                return list
+                    .iter()
+                    .map(|d| d["code"].as_str().unwrap_or_default().to_string())
+                    .collect();
+            }
+        }
+    }
+
+    /// Someone who types `<<'SQL'` first types `<<'`, and the Ruby parser
+    /// takes the code up to the next quote as the name. A name of more than
+    /// 255 characters stopped the server, and the editor lost every Ply
+    /// diagnostic and hover until a restart.
+    #[test]
+    fn ply_lsp_survives_a_half_typed_ruby_heredoc() {
+        let root = fixture("half-typed");
+        let mut child = spawn(&root);
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let ruby = root.join("src/refund.rb");
+        let ruby_uri = uri(&ruby);
+        let doc_uri = uri(&root.join("docs/refund.md"));
+        let code = "  # some code here\n".repeat(16);
+        let half_typed = format!("def refund\n  sql = <<'\n{code}  y = 'done'\nend\n");
+        let hover = |id: i64, uri: &str| {
+            json!({ "jsonrpc": "2.0", "id": id, "method": "textDocument/hover", "params": {
+            "textDocument": { "uri": uri }, "position": { "line": 0, "character": 5 } } })
+        };
+        let save = json!({ "jsonrpc": "2.0", "method": "textDocument/didSave", "params": {
+            "textDocument": { "uri": ruby_uri } } });
+
+        send(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "processId": null, "rootUri": uri(&root), "capabilities": {} } }),
+        );
+        response(&mut stdout, 1);
+        send(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        );
+        send(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": { "uri": ruby_uri, "languageId": "ruby", "version": 1, "text": REFUND } } }),
+        );
+        send(&mut stdin, &hover(2, &ruby_uri));
+        let before = response(&mut stdout, 2);
+
+        // The buffer is parsed on hover, and the file on disk after a save.
+        send(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": { "uri": ruby_uri, "version": 2 },
+            "contentChanges": [{ "text": half_typed }] } }),
+        );
+        send(&mut stdin, &hover(3, &ruby_uri));
+        let during = response(&mut stdout, 3);
+        fs::write(&ruby, &half_typed).unwrap();
+        send(&mut stdin, &save);
+        let saved = diagnostics(&mut stdout, &doc_uri);
+
+        // Finishing the line brings everything back.
+        fs::write(&ruby, REFUND).unwrap();
+        send(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": { "uri": ruby_uri, "version": 3 },
+            "contentChanges": [{ "text": REFUND }] } }),
+        );
+        send(&mut stdin, &save);
+        let fixed = diagnostics(&mut stdout, &doc_uri);
+        send(&mut stdin, &hover(4, &ruby_uri));
+        let after = response(&mut stdout, 4);
+        send(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "id": 5, "method": "shutdown" }),
+        );
+        response(&mut stdout, 5);
+        send(&mut stdin, &json!({ "jsonrpc": "2.0", "method": "exit" }));
+        let status = child.wait().unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        let card = |hover: &Value| hover["result"]["contents"]["value"].to_string();
+        assert!(card(&before).contains("`docs/refund`"), "{before}");
+        assert_eq!(during["result"], Value::Null);
+        assert_eq!(saved, ["E_BROKEN_ANCHOR"]);
+        assert_eq!(fixed, Vec::<String>::new());
+        assert!(card(&after).contains("`docs/refund`"), "{after}");
         assert!(status.success(), "ply lsp exited with {status}");
     }
 }

@@ -703,27 +703,12 @@ fn parse_file(
             entry.insert(parser)
         }
     };
-    let budget = parse_budget(src.len());
-    let mut steps = 0u64;
-    let mut over_budget = |_: &tree_sitter::ParseState| {
-        steps += 1;
-        steps > budget
-    };
-    let options = tree_sitter::ParseOptions::new().progress_callback(&mut over_budget);
+    if let Some(reason) = language.refuse(src) {
+        return Err(Skipped(reason).into());
+    }
     let bytes = src.as_bytes();
-    let tree = parser.parse_with_options(
-        &mut |i, _| bytes.get(i..).unwrap_or_default(),
-        None,
-        Some(options),
-    );
-    let Some(tree) = tree else {
-        // A cancelled parser resumes the same parse next time unless reset.
-        parser.reset();
-        if steps > budget {
-            return Err(Skipped(TOO_SLOW).into());
-        }
-        anyhow::bail!("failed to parse {}", rel.display());
-    };
+    let tree = parse_in_budget(parser, bytes)
+        .with_context(|| format!("failed to parse {}", rel.display()))??;
     let depth = tree_depth(&tree);
     if depth > MAX_TREE_DEPTH {
         return Err(Skipped(TOO_DEEP).into());
@@ -748,6 +733,32 @@ fn parse_file(
         })?
     };
     Ok((records, tree.root_node().has_error()))
+}
+
+/// Parses `src`, or returns [`Skipped`] when the parse takes more steps than
+/// [`parse_budget`] allows. Returns `None` when tree-sitter gives no tree for
+/// another reason, as for a parser without a grammar.
+fn parse_in_budget(parser: &mut Parser, src: &[u8]) -> Option<Result<tree_sitter::Tree, Skipped>> {
+    let budget = parse_budget(src.len());
+    let mut steps = 0u64;
+    let mut over_budget = |_: &tree_sitter::ParseState| {
+        steps += 1;
+        steps > budget
+    };
+    let options = tree_sitter::ParseOptions::new().progress_callback(&mut over_budget);
+    let tree = parser.parse_with_options(
+        &mut |i, _| src.get(i..).unwrap_or_default(),
+        None,
+        Some(options),
+    );
+    if tree.is_none() {
+        // A cancelled parser resumes the same parse next time unless reset.
+        parser.reset();
+        if steps > budget {
+            return Some(Err(Skipped(TOO_SLOW)));
+        }
+    }
+    tree.map(Ok)
 }
 
 /// The adapters walk a tree recursively, and a debug build uses about
@@ -1854,6 +1865,40 @@ mod tests {
             vec![PathBuf::from("src/slow.js"), PathBuf::from("src/slow.tsx")]
         );
         assert!(idx.unreadable_files()[0].1.contains("took too long"));
+    }
+
+    /// A failed assertion in a grammar's C scanner stopped every command that
+    /// indexes the repository, with no other file read. The file must be
+    /// listed with the reason instead, and the rest indexed.
+    #[test]
+    fn a_file_that_would_abort_the_grammar_is_skipped() {
+        let repo = TempRepo::new("scanner_abort");
+        let name = "A".repeat(256);
+        let code = "  # some code here\n".repeat(16);
+        repo.write("src/ok.rb", b"def fine\nend\n");
+        repo.write(
+            "src/long_name.rb",
+            format!("def foo\n  x = <<{name}\nbody\n{name}\nend\n").as_bytes(),
+        );
+        repo.write(
+            "src/half_typed.rb",
+            format!("def foo\n  x = <<'\n{code}  y = 'done'\nend\n").as_bytes(),
+        );
+
+        let idx = SymbolIndex::build_from_repo(&repo.0, &["src".to_string()]).unwrap();
+        assert_eq!(unique(&idx, "fine").file, PathBuf::from("src/ok.rb"));
+        assert_eq!(idx.total_files(), 1);
+        let mut skipped = idx.unreadable_files().to_vec();
+        skipped.sort();
+        let files: Vec<_> = skipped.iter().map(|(file, _)| file.as_path()).collect();
+        assert_eq!(
+            files,
+            [
+                Path::new("src/half_typed.rb"),
+                Path::new("src/long_name.rb")
+            ]
+        );
+        assert!(skipped.iter().all(|(_, why)| why.contains("heredoc name")));
     }
 
     /// Each thread reuses one parser per grammar. A parser whose parse was
