@@ -67,8 +67,20 @@ pub struct IndexStats {
 }
 
 /// Source extensions that Ply recognizes but cannot index. Files with these
-/// extensions are counted and reported instead of being skipped silently.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["java"];
+/// extensions are counted and reported instead of being skipped silently, so
+/// that a repository written mostly in one of these languages doesn't pass
+/// `ply check` with nothing indexed and no reason given.
+///
+/// The list covers the languages that a `sym` anchor is most often written
+/// against and that no adapter in [`lang`] reads: C, C++, C#, Dart, Elixir,
+/// Java, Kotlin, Lua, Objective-C, PHP, Scala, Swift, and Zig, and the Svelte
+/// and Vue component files that hold TypeScript or JavaScript. Remove an
+/// extension from the list when an adapter starts to read it; a test fails
+/// while both name it.
+const UNSUPPORTED_EXTENSIONS: &[&str] = &[
+    "c", "cc", "cpp", "cs", "cxx", "dart", "ex", "exs", "h", "hh", "hpp", "java", "kt", "kts",
+    "lua", "m", "mm", "php", "scala", "svelte", "swift", "vue", "zig",
+];
 
 /// Directory names skipped during repository symbol indexing.
 pub const SKIPPED_DIRS: &[&str] = &[
@@ -455,6 +467,53 @@ impl SymbolIndex {
             .collect()
     }
 
+    /// The shortest anchor that names `symbol` and no other symbol of this
+    /// index, such as `sym:KnowledgeGraph::compile_context`, or `None` when
+    /// no anchor does.
+    ///
+    /// The kind is the most specific one that resolves to the symbol:
+    /// `proto` for a symbol from a `.proto` file, `table` for a SQL table,
+    /// view, column, or constraint, `test` for a test function, and `sym`
+    /// for the rest. The name is the fewest trailing segments that the
+    /// kind's resolver matches to this symbol alone, or else the full name
+    /// behind the file's path, as in `src/a.rs::billing::charge`.
+    ///
+    /// Every candidate is checked with the resolver that `ply check` uses,
+    /// so an anchor from this function resolves to `symbol`. No anchor names
+    /// a symbol that shares its full name and its file with another one, as
+    /// two `#[cfg]` variants of a function do.
+    pub fn anchor_for(&self, symbol: &SymbolRecord) -> Option<String> {
+        let (kind, separator) = if lang::proto::is_proto_anchor_target(symbol) {
+            ("proto", ".")
+        } else if is_table_anchor_target(symbol) {
+            ("table", ".")
+        } else if symbol.is_test {
+            ("test", "::")
+        } else {
+            ("sym", "::")
+        };
+        let names_symbol = |target: &str| {
+            let resolution = match kind {
+                "proto" => self.resolve_proto(target),
+                "table" => self.resolve_table(target),
+                "test" => self.resolve_test(target),
+                _ => self.resolve(target),
+            };
+            matches!(resolution, Resolution::Unique(found) if found == symbol)
+        };
+        let count = symbol.segments.len();
+        let in_file = format!(
+            "{}::{}",
+            normalize_rel_path(&symbol.file),
+            symbol.segments.join(separator)
+        );
+        (1..=count)
+            .map(|take| symbol.segments[count - take..].join(separator))
+            .chain(std::iter::once(in_file))
+            .find(|target| names_symbol(target))
+            .map(|target| format!("{kind}:{target}"))
+    }
+
     /// Attempts to find a renamed symbol whose body_hash still matches an old lockfile entry.
     ///
     /// Returns a symbol only when exactly one symbol has that body, so that
@@ -508,6 +567,23 @@ impl SymbolIndex {
     pub fn unreadable_files(&self) -> &[(PathBuf, String)] {
         &self.unreadable
     }
+}
+
+/// Counts the source files under `code_roots` that an adapter reads, without
+/// parsing them. It follows the same rules as the index walk, so the count is
+/// the number of files that [`SymbolIndex::build_from_repo`] would index:
+/// skipped directories, nested checkouts, and paths outside `repo_root` don't
+/// count.
+pub fn count_source_files(repo_root: &Path, code_roots: &[String]) -> usize {
+    let mut count = 0;
+    walk(
+        repo_root,
+        code_roots,
+        &mut BTreeMap::new(),
+        &mut Vec::new(),
+        |_| count += 1,
+    );
+    count
 }
 
 /// Passes each source file under `code_roots` that an adapter reads to
@@ -2337,5 +2413,126 @@ mod tests {
         assert!(path_matches(Path::new("crates/a/src/lib.rs"), "./"));
         assert!(path_matches(Path::new("crates/a/src/lib.rs"), "./."));
         assert!(!path_matches(Path::new("crates/a/src/lib.rs"), ""));
+    }
+
+    /// `ply symbols` prints the anchor from `anchor_for`, and an author
+    /// copies it into a doc. Each case is a way that a guessed name fails
+    /// `ply check`: a short name that two symbols share, a test and a
+    /// function with one name, a protobuf or SQL name written with `::`, and
+    /// two files that declare one full name.
+    #[test]
+    fn anchor_for_gives_the_shortest_name_that_only_the_symbol_matches() {
+        let repo = TempRepo::new("anchor_for");
+        repo.write(
+            "src/a.rs",
+            b"pub fn charge() {}\npub struct Ledger;\nimpl Ledger {\n    pub fn post(&self) {}\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn settles() {}\n}\n",
+        );
+        repo.write(
+            "src/b.rs",
+            b"pub fn charge() {}\npub fn settles() {}\n#[cfg(unix)]\npub fn os() {}\n#[cfg(windows)]\npub fn os() {}\n",
+        );
+        repo.write("src/x.rs", b"pub fn dup() {}\n");
+        repo.write("src/x/mod.rs", b"pub fn dup() {}\n");
+        repo.write(
+            "proto/billing.proto",
+            b"syntax = \"proto3\";\npackage billing.v1;\nmessage Invoice { int64 id = 1; }\nmessage Refund { int64 id = 1; }\n",
+        );
+        repo.write(
+            "db/schema.sql",
+            b"CREATE TABLE invoices (id int, amount_cents int);\nCREATE TABLE refunds (id int);\n",
+        );
+        let roots = ["src", "proto", "db"].map(String::from);
+        let idx = SymbolIndex::build_from_repo(&repo.0, &roots).unwrap();
+        let anchor = |file: &str, line: usize| {
+            let symbol = idx
+                .symbols()
+                .iter()
+                .find(|s| {
+                    s.file == Path::new(file)
+                        && s.line == line
+                        && s.kind != "column"
+                        && s.kind != "field"
+                })
+                .unwrap_or_else(|| panic!("no symbol at {file}:{line}"));
+            idx.anchor_for(symbol)
+        };
+        let some = |text: &str| Some(text.to_string());
+
+        // Unique short names need no qualifier, whatever they are nested in.
+        assert_eq!(anchor("src/a.rs", 2), some("sym:Ledger"));
+        assert_eq!(anchor("src/a.rs", 4), some("sym:post"));
+        // `charge` alone is ambiguous, so each gets one more segment.
+        assert_eq!(anchor("src/a.rs", 1), some("sym:a::charge"));
+        assert_eq!(anchor("src/b.rs", 1), some("sym:b::charge"));
+        // A `test` anchor matches test functions only, so the test keeps its
+        // short name. A `sym` anchor matches both, so the function doesn't.
+        assert_eq!(anchor("src/a.rs", 9), some("test:settles"));
+        assert_eq!(anchor("src/b.rs", 2), some("sym:b::settles"));
+        // Two files declare `x::dup`, so only the file's path tells them apart.
+        assert_eq!(anchor("src/x.rs", 1), some("sym:src/x.rs::x::dup"));
+        assert_eq!(anchor("src/x/mod.rs", 1), some("sym:src/x/mod.rs::x::dup"));
+        // Protobuf and SQL names take their own kinds and are written with dots.
+        assert_eq!(anchor("proto/billing.proto", 3), some("proto:Invoice"));
+        assert_eq!(anchor("db/schema.sql", 2), some("table:refunds"));
+        let named = |fqn: &str| {
+            let symbol = idx.symbols().iter().find(|s| s.fqn == fqn).unwrap();
+            idx.anchor_for(symbol)
+        };
+        assert_eq!(named("billing::v1::Refund::id"), some("proto:Refund.id"));
+        assert_eq!(named("invoices::id"), some("table:invoices.id"));
+        assert_eq!(named("invoices::amount_cents"), some("table:amount_cents"));
+        // Two `#[cfg]` variants share a full name and a file. No anchor names
+        // one of them, and an anchor that named "the first" would hide the other.
+        assert_eq!(anchor("src/b.rs", 4), None);
+        assert_eq!(anchor("src/b.rs", 6), None);
+    }
+
+    /// A file in a language that no adapter reads must be counted. If the
+    /// walk skipped it without a count, a repository written in Kotlin or
+    /// C++ would pass `ply check` with an empty index and no note that says
+    /// why its `sym` anchors can't resolve.
+    #[test]
+    fn common_languages_without_an_adapter_are_counted_not_skipped() {
+        let repo = TempRepo::new("unsupported_languages");
+        for ext in ["kt", "swift", "cpp", "cs", "php", "vue"] {
+            repo.write(&format!("src/a.{ext}"), b"x\n");
+            repo.write(&format!("src/b.{ext}"), b"x\n");
+        }
+        repo.write("src/notes.txt", b"not source\n");
+        repo.write("src/lib.rs", b"pub fn indexed() {}\n");
+
+        let idx = SymbolIndex::build_from_repo(&repo.0, &["src".to_string()]).unwrap();
+
+        let counted: Vec<(&str, usize)> = idx
+            .unsupported_files()
+            .iter()
+            .map(|(ext, n)| (ext.as_str(), *n))
+            .collect();
+        assert_eq!(
+            counted,
+            [
+                ("cpp", 2),
+                ("cs", 2),
+                ("kt", 2),
+                ("php", 2),
+                ("swift", 2),
+                ("vue", 2)
+            ],
+            "a text file is not source, and the Rust file is indexed"
+        );
+        assert_eq!(idx.total_files(), 1);
+    }
+
+    /// The walk asks the adapters first, so an extension on both lists is
+    /// indexed and never counted. Its entry in the unsupported list would
+    /// then claim a gap that no longer exists; drop it when an adapter lands.
+    #[test]
+    fn no_adapter_reads_an_extension_listed_as_unsupported() {
+        for ext in UNSUPPORTED_EXTENSIONS {
+            assert!(
+                lang::for_extension(ext).is_none(),
+                "`.{ext}` is listed as unsupported, but an adapter reads it"
+            );
+        }
     }
 }

@@ -117,6 +117,12 @@ fn search(
 
 /// The commits that changed `rel`, newest first, each with the file's path at
 /// that commit. `--follow` tracks a file across renames.
+///
+/// The path is passed as a `:(literal)` pathspec. Git otherwise reads `[`,
+/// `*`, and `?` in a pathspec as a pattern, so `app/[id]/page.tsx`, a common
+/// route folder name, would also match `app/i/page.tsx`. The commits of the
+/// other file would then use up the search depth, and the acknowledged
+/// version would be reported as not found.
 fn file_versions(root: &Path, rel: &str, depth: usize) -> Result<Vec<(String, String)>, String> {
     let out = Command::new("git")
         .arg("-C")
@@ -132,7 +138,7 @@ fn file_versions(root: &Path, rel: &str, depth: usize) -> Result<Vec<(String, St
         ])
         .arg(format!("-n{depth}"))
         .arg("--")
-        .arg(rel)
+        .arg(format!(":(literal){rel}"))
         .output()
         .map_err(|err| format!("git could not run: {err}"))?;
     if !out.status.success() {
