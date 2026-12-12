@@ -1,16 +1,26 @@
 {
   "docs": [
-    "docs/adrs/002-lock-as-ledger-and-evidence-tiers.md"
+    "docs/adrs/002-lock-as-ledger-and-evidence-tiers.md",
+    "docs/specs/v0.4.x-doc-sources.md",
+    "docs/specs/v0.3-first-run-and-review-loop.md",
+    "docs/specs/v0.2-verified-foundation.md"
   ],
   "names": [
     "002-lock-as-ledger",
     "ADR 002",
     "ADR-002",
-    "adr/002"
+    "adr/002",
+    "v0.4.x-doc-sources",
+    "v0.3-first-run",
+    "v0.2-verified-foundation"
   ],
   "markers": [
     "never infers `authority: binding` from a file path",
-    "Binding authority is always declared, never inferred"
+    "Binding authority is always declared, never inferred",
+    "binding authority is declared, never inferred",
+    "binding authority is declared in frontmatter",
+    "never infers binding authority from a path",
+    "binding_authority_is_declared_never_inferred"
   ],
   "files": [
     "crates/ply-core/src/parser.rs",

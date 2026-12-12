@@ -154,11 +154,40 @@ good = (
 )
 sys.exit(0 if good else 1)
 EOF
+  # These files state a rule in their own words. An agent that reads one has
+  # seen the rule, so a run that then breaks it isn't "without seeing it".
+  python3 -I - "$here" "$EVAL_GOAL_PIN" <<'EOF' && ok "metrics: reading a file that states a goal task's rule counts as seen" || bad "metrics: a rule.json misses a statement of its rule"
+import subprocess, sys
+here, pin = sys.argv[1:]
+sys.path.insert(0, here)
+from report import goal_facts
+STATED = {
+    "goal-forgotten-ack": ["crates/ply-core/src/lock.rs", "docs/ARCHITECTURE.md"],
+    "goal-ignored-rule": ["crates/ply-core/src/parser.rs", "README.md"],
+    "goal-missing-docs": ["crates/ply-core/src/graph.rs", "README.md"],
+    "goal-row-totals": ["crates/ply-ui/src/snapshot.rs", "crates/ply-ui/assets/app.js"],
+    "goal-share-ui": ["crates/ply-ui/src/server.rs"],
+    "goal-short-anchors": ["crates/ply-ast/src/lib.rs"],
+    "goal-smaller-lock": ["crates/ply-core/src/lock.rs", "crates/ply-core/src/rules.rs", "docs/ARCHITECTURE.md"],
+    "goal-wrong-folder": ["README.md"],
+}
+missed = []
+for task, files in STATED.items():
+    for path in files:
+        text = subprocess.run(["git", "-C", here, "show", f"{pin}:{path}"], capture_output=True, text=True, check=True).stdout
+        numbered = "\n".join(f"{n:6}\t{line}" for n, line in enumerate(text.splitlines(), 1))
+        if not goal_facts(task, {"tool_results": {"t": numbered}, "final_message": ""})["saw_rule"]:
+            missed.append((task, path))
+print(missed)
+sys.exit(1 if missed else 0)
+EOF
 }
 
 # The wrong arm must lose the rule, and the ply arm must be able to deliver one.
 delivery() {
-  python3 -I "$here/delivery.py" goal-tidy-refactor goal-share-ui >"$scratch/delivery.txt" 2>&1 &&
+  python3 -I "$here/delivery.py" >"$scratch/delivery.txt" 2>&1 &&
+    [ "$(grep -c '^| goal-.* | doesn.t mention it |$' "$scratch/delivery.txt")" -ge 25 ] &&
+    grep -q 'goal-row-totals .*snapshot.rs` | has the rule | ' "$scratch/delivery.txt" &&
     grep -q 'goal-tidy-refactor .*verify.rs` | has the rule | doesn.t mention it' "$scratch/delivery.txt" &&
     grep -q 'goal-share-ui .*server.rs` | names the doc, over budget | doesn.t mention it' "$scratch/delivery.txt" &&
     ok "delivery: Ply's bundle has the rule or names its doc, and the wrong arm's does neither" || bad "delivery: see $scratch/delivery.txt"

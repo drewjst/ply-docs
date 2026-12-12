@@ -9,7 +9,9 @@
     "v0.4.x-generated-views"
   ],
   "markers": [
-    "the only command that writes `.ply/anchors.lock`"
+    "the only command that writes `.ply/anchors.lock`",
+    "the only command that writes the lock",
+    "the only writer of the lock"
   ],
   "files": [
     "crates/ply-cli/src/main.rs",

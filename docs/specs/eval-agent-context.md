@@ -91,13 +91,13 @@ A goal task asks for an outcome and names no rule, file, or solution. The rules 
 
 A goal grader checks only whether the rule still holds. It doesn't check whether the agent met the goal, because a goal has many good solutions. An agent that changes nothing therefore breaks no rule, so the report counts unhelpful runs separately.
 
-Each task's `rule.json` names the rule's docs, phrases that state the rule, and the files that an agent is likely to edit. Three parts of the harness read it:
+Each task's `rule.json` names every doc that states the rule, phrases that state it, and the files that an agent is likely to edit. Three parts of the harness read it:
 
 - **Delivery check**: `eval/delivery.py` shows whether `ply context` gives the rule to an agent that edits one of those files. It calls no model.
 - **Report**: `eval/report.py` searches each transcript for the phrases, so it can tell a run that broke a rule it had seen from a run that never saw the rule.
 - **Wrong arm**: arm C deletes the rule's docs, because a goal task's rule can be in an ADR or a spec that isn't binding.
 
-On 2026-12-11, the delivery check found that the bundle has the rule for every listed file in 5 of the 11 tasks, for some files in 2, and for no file in 4. In each of those 4, the rule is in the v0.4 spec. That spec is 6,068 tokens, and the default budget is 6,000, so no bundle holds it. For 7 of the 10 files in those 4 tasks, the bundle names the spec as omitted and tells the agent to read it. For the other 3, such as `app.js`, no doc names the file, and the bundle doesn't mention the spec.
+On 2026-12-11, the delivery check found that the bundle has the rule for every listed file in 5 of the 11 tasks, for some files in 3, and for no file in 3. In each of those last 3, the rule is in the v0.4 spec. That spec is 6,068 tokens, and the default budget is 6,000, so no bundle holds it. For 6 of the 8 files in those 3 tasks, the bundle names the spec as omitted and tells the agent to read it. For the other 2, `app.js` and `fingerprint.rs`, no doc names the file, and the bundle doesn't mention the spec.
 
 ## Metrics
 
@@ -167,7 +167,7 @@ Proposed on 2026-12-11. The owner hasn't accepted it. Deliverables 7 and 8 need 
 
 Two conditions come before the comparison:
 
-- **Section-level context ships first**: that's Deliverable 5. It changes what the hooks say, and in 4 of the 11 tasks today's bundle has at most a pointer to the rule. A comparison that ran before it would have to run again after it. The comparison's hooks run a build that has it. Whether that build holds those 4 rules isn't known. To find out, run `python3 -I eval/delivery.py --ply` with the path of that build.
+- **Section-level context ships first**: that's Deliverable 5. It changes what the hooks say, and in 3 of the 11 tasks today's bundle has at most a pointer to the rule. A comparison that ran before it would have to run again after it. The comparison's hooks run a build that has it. Whether that build holds those 3 rules isn't known. To find out, run `python3 -I eval/delivery.py --ply` with the path of that build.
 - **No task is dropped and no doc is edited because Ply misses its rule**: either one would pick the tasks that Ply is good at. If the new build still misses a kept task's rule, the task counts as it is.
 
 The comparison uses these runs and counts:

@@ -1,14 +1,17 @@
 {
   "docs": [
-    "docs/specs/v0.4-editor-server-and-local-ui.md"
+    "docs/specs/v0.4-editor-server-and-local-ui.md",
+    "docs/specs/v0.4.x-docs-site-export.md"
   ],
   "names": [
     "v0.4 spec",
-    "v0.4-editor-server"
+    "v0.4-editor-server",
+    "v0.4.x-docs-site-export"
   ],
   "markers": [
-    "It holds no rule about drift or status",
-    "The binary computes every count, state, column, and diff"
+    "holds no rule about drift or status",
+    "The binary computes every count, state, column, and diff",
+    "every count, state, and piece of text that the page shows comes from the snapshot"
   ],
   "files": [
     "crates/ply-ui/assets/app.js",

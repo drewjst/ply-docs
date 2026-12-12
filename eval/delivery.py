@@ -10,8 +10,8 @@ never do either. Run it before any paid run.
 
 `--ply` reads the bundles with another build, such as one from a later commit.
 
-Exits 1 if a wrong arm's bundle holds a rule or names its doc, or if a doc that
-the task names doesn't state the rule. A rule that Ply doesn't deliver is a
+Exits 1 if a wrong arm's bundle holds a rule or names a doc that states it, or if
+a doc that the task names doesn't state the rule. A rule that Ply doesn't deliver is a
 finding, not an error.
 """
 
@@ -45,10 +45,12 @@ def bundle(ply, root, target):
 HOLDS, NAMES, NOTHING = "has the rule", "names the doc, over budget", "doesn't mention it"
 
 
-def describe(text, omitted, rule):
+def describe(root, text, omitted, rule):
     if report.has_marker(text, rule["markers"]):
         return HOLDS
-    return NAMES if omitted & set(rule["docs"]) else NOTHING
+    # Any doc can state the rule, not only the ones that rule.json names.
+    states_it = any(report.has_marker((root / doc).read_text(), rule["markers"]) for doc in omitted)
+    return NAMES if states_it else NOTHING
 
 
 def main():
@@ -78,8 +80,8 @@ def main():
         for target in rule["files"]:
             text, omitted = bundle(ply, clone, target)
             wrong, wrong_omitted = bundle(ply, shadow, target)
-            cells.append(describe(text, omitted, rule))
-            wrong_cell = describe(wrong, wrong_omitted, rule)
+            cells.append(describe(clone, text, omitted, rule))
+            wrong_cell = describe(shadow, wrong, wrong_omitted, rule)
             if wrong_cell != NOTHING:
                 errors.append(f"{task}: the wrong arm's bundle for {target} {wrong_cell}")
             print(f"| {task} | `{target}` | {cells[-1]} | {wrong_cell} |")

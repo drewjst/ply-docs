@@ -1,16 +1,25 @@
 {
   "docs": [
-    "docs/adrs/005-lock-records-name-their-hash-rules.md"
+    "docs/adrs/005-lock-records-name-their-hash-rules.md",
+    "docs/specs/v0.2.x-lock-engine-versions.md",
+    "docs/specs/v0.2.x-languages.md"
   ],
   "names": [
     "005-lock-records",
     "ADR 005",
     "ADR-005",
-    "adr/005"
+    "adr/005",
+    "v0.2.x-lock-engine",
+    "v0.2.x-languages"
   ],
   "markers": [
     "Rejected: one version in the lock's header",
-    "The rules are stored on each record"
+    "The rules are stored on each record",
+    "The fields are in each record and not in the header",
+    "Every record has a `rules` field that names the hash rules",
+    "They are stored on each record, not once for the lock",
+    "Every record names the [`HashRules`] that wrote its hashes",
+    "record names the hash rules that wrote it"
   ],
   "files": [
     "crates/ply-core/src/lock.rs",
