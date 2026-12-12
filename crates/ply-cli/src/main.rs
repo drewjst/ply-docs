@@ -16,14 +16,15 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
 use ply_core::report::{advisory_drift_line, clean_summary};
+use ply_core::verify::HASH_RULES_CHANGED;
 mod render_cmd;
 
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
-    parse_lock, render_job_summary_markdown, render_pr_markdown_with, unified_diff,
-    unified_diff_paths, verify, write_lock_atomic, AnchorKind, Diagnostic, DriftEvidence,
-    DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport,
-    RenderOptions, Severity, LOCK_PATH,
+    parse_document_str, parse_lock, render_job_summary_markdown, render_pr_markdown_with,
+    unified_diff, unified_diff_paths, verify, write_lock_atomic, AnchorKind, Diagnostic,
+    DriftEvidence, DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState,
+    PlyConfig, PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
 };
 
 /// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
@@ -865,7 +866,7 @@ fn build_diff_report_with_syms(
         Vec::new()
     };
 
-    let pr_report = build_pr_report(
+    let mut pr_report = build_pr_report(
         base,
         &kg,
         &verify_report,
@@ -873,7 +874,99 @@ fn build_diff_report_with_syms(
         &base_binding_docs,
         evidence,
     );
+    pr_report.rule_edits = collect_rule_edits(
+        root,
+        &resolved_base,
+        &kg,
+        &docs_with_altered_text(&pr_report, &verify_report),
+    )?;
     Ok((kg, syms, pr_report))
+}
+
+/// The binding docs whose text was edited, or might have been: the ones that
+/// the lock diff or `ply check` reports as edited, removed, or hashed under
+/// other rules.
+fn docs_with_altered_text(report: &PrReport, verify_report: &ply_core::Report) -> BTreeSet<String> {
+    let acknowledged = &report.acknowledged;
+    let unacknowledged = verify_report.diagnostics.iter().filter(|d| {
+        matches!(d.code, "W_INTENT_CHANGED" | "W_BINDING_DOC_REMOVED")
+            // Without an anchor, the record holds the text of a binding doc.
+            || (d.code == HASH_RULES_CHANGED && d.anchor.is_none())
+    });
+    let rehashed = acknowledged.rehashed.iter().filter(|r| r.anchor.is_none());
+    (acknowledged.intent_changed.iter())
+        .chain(&acknowledged.binding_removed)
+        .chain(&report.binding_removed)
+        .chain(rehashed.map(|r| &r.doc))
+        .chain(unacknowledged.filter_map(|d| d.doc.as_ref()))
+        .cloned()
+        .collect()
+}
+
+/// Compares the text of each doc in `doc_ids` at `base` with its text on disk.
+fn collect_rule_edits(
+    root: &Path,
+    base: &str,
+    kg: &KnowledgeGraph,
+    doc_ids: &BTreeSet<String>,
+) -> Result<Vec<RuleEdit>> {
+    // The docs that moved or were deleted, by ID. Read only when a doc isn't
+    // at the same path on the base.
+    let mut elsewhere: Option<HashMap<String, (String, String)>> = None;
+    let mut out = Vec::with_capacity(doc_ids.len());
+    for id in doc_ids {
+        let head = match kg.docs.get(id) {
+            Some(doc) => {
+                let text = fs::read_to_string(root.join(&doc.path))
+                    .with_context(|| format!("failed to read doc {}", doc.path.display()))?;
+                Some((doc.path.to_string_lossy().replace('\\', "/"), text))
+            }
+            None => None,
+        };
+        let same_path = match &head {
+            Some((path, _)) => base_doc(root, base, path)?
+                .filter(|(base_id, _)| base_id == id)
+                .map(|(_, text)| (path.clone(), text)),
+            None => None,
+        };
+        let old = match same_path {
+            Some(found) => Some(found),
+            None => {
+                if elsewhere.is_none() {
+                    let mut docs = HashMap::new();
+                    for path in changed_base_paths(root, base) {
+                        if !path.ends_with(".md") {
+                            continue;
+                        }
+                        if let Some((base_id, text)) = base_doc(root, base, &path)? {
+                            docs.insert(base_id, (path, text));
+                        }
+                    }
+                    elsewhere = Some(docs);
+                }
+                elsewhere.as_ref().and_then(|docs| docs.get(id)).cloned()
+            }
+        };
+        let path = (head.as_ref().or(old.as_ref())).map_or(id.as_str(), |(path, _)| path.as_str());
+        out.push(RuleEdit::between(
+            id,
+            path,
+            old.as_ref().map(|(_, text)| text.as_str()),
+            head.as_ref().map(|(_, text)| text.as_str()),
+        ));
+    }
+    Ok(out)
+}
+
+/// The ID and text of the doc at `path` on `base`, or `None` when the file
+/// isn't there or Ply can't read it as a doc.
+fn base_doc(root: &Path, base: &str, path: &str) -> Result<Option<(String, String)>> {
+    let BaseFile::Text(text) = git_show_file(root, base, path)? else {
+        return Ok(None);
+    };
+    Ok(parse_document_str(Path::new(path), &text)
+        .ok()
+        .map(|doc| (doc.id, text)))
 }
 
 #[cfg(test)]
@@ -1685,16 +1778,119 @@ mod tests {
         .map(|(base, head)| report(base, head, &edited))
         .to_vec();
         let upgrade_only = report(None, current, &original);
+        // The edit without an ack, under a lock that other rules wrote.
+        fs::write(&doc, &edited).unwrap();
+        name_rules(Some("doc-0"));
+        let (kg, unacked) = build_diff_report(&root, "HEAD", false).unwrap();
+        let unacked = render_pr_markdown(&unacked, &kg);
         fs::remove_dir_all(&root).unwrap();
+        // The hashes can't be compared. The text in git can.
+        let words = "<del>must always add</del> <ins><b>may skip</b></ins> the flat fee.";
+        assert!(unacked.contains("Can't compare"), "{unacked}");
+        assert!(unacked.contains(words), "{unacked}");
 
         for md in edits {
             assert!(md.starts_with("> [!CAUTION]"), "{md}");
             assert!(!md.contains("no rule edits"), "{md}");
             assert!(md.contains("might have been altered"), "{md}");
             assert!(md.contains("text Ply can't compare"), "{md}");
+            assert!(md.contains(words), "{md}");
             assert!(md.contains("<sub>binding</sub>"), "{md}");
         }
         assert!(!upgrade_only.contains("CAUTION"), "{upgrade_only}");
+    }
+
+    /// The comment is where a reviewer decides. It once said only that the
+    /// wording was edited, and its job summary link led to the same sentence,
+    /// so the reviewer had to find the weakened word in another tab.
+    #[test]
+    fn an_edited_rule_shows_its_changed_words_before_and_after_the_ack() {
+        let root = init_fixture_repo("rule-wording");
+        let doc = root.join("docs/invariants/charge.md");
+        let edited = fs::read_to_string(&doc)
+            .unwrap()
+            .replace("must always add", "should usually add");
+        fs::write(&doc, edited).unwrap();
+
+        let (kg, unacked) = build_diff_report(&root, "main", false).unwrap();
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let (_, acked) = build_diff_report(&root, "main", false).unwrap();
+        let comments = [&unacked, &acked].map(|report| render_pr_markdown(report, &kg));
+        let summary = render_job_summary_markdown(&acked, &kg, &RenderOptions::default());
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(unacked.counts.unacknowledged, 1, "{unacked:?}");
+        assert_eq!(acked.acknowledged.intent_changed, ["inv/charge"]);
+        let words = "<del>must always</del> <ins><b>should usually</b></ins> add the flat fee.";
+        for md in comments.iter().chain([&summary]) {
+            assert!(md.contains(words), "{md}");
+            assert!(md.contains("<sub>Line 12</sub>"), "{md}");
+        }
+    }
+
+    /// Moving a rule while weakening it, and deleting it, are the two edits
+    /// that leave nothing to compare at the doc's own path. Here the rule moves
+    /// over another doc, so its path on the base holds the wrong text.
+    #[test]
+    fn a_rule_that_moved_or_was_deleted_is_compared_with_its_earlier_file() {
+        let root = init_fixture_repo("rule-moved");
+        fs::write(
+            root.join("docs/billing.md"),
+            "---\nid: spec/billing\nkind: spec\n---\n\n# Billing\n\nAnother doc.\n",
+        )
+        .unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "another doc"]);
+        let old = root.join("docs/invariants/charge.md");
+        let text = fs::read_to_string(&old).unwrap();
+        fs::write(
+            root.join("docs/billing.md"),
+            text.replace("must always", "may"),
+        )
+        .unwrap();
+        fs::remove_file(&old).unwrap();
+        git(&root, &["add", "."]);
+        let (_, moved) = build_diff_report(&root, "main", false).unwrap();
+
+        fs::remove_file(root.join("docs/billing.md")).unwrap();
+        let (kg, deleted) = build_diff_report(&root, "main", false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(moved.rule_edits.len(), 1);
+        assert_eq!(moved.rule_edits[0].doc_path, "docs/billing.md");
+        assert_eq!(moved.rule_edits[0].passages.len(), 1);
+        assert!(moved.rule_edits[0].passages[0]
+            .before
+            .contains("must always"));
+        assert!(moved.rule_edits[0].passages[0].after.contains("may"));
+
+        let md = render_pr_markdown(&deleted, &kg);
+        assert!(md.contains("`docs/invariants/charge.md` (deleted)"), "{md}");
+        assert!(md.contains("must always add the flat fee.</del>"), "{md}");
+    }
+
+    /// An edit that reached the base without an ack is acknowledged by the
+    /// next `ply ack`, in a pull request that never touched the rule. Its
+    /// reviewer must not look for an edit that isn't there.
+    #[test]
+    fn acknowledging_an_edit_that_is_already_on_the_base_says_so() {
+        let root = init_fixture_repo("rule-late-ack");
+        let doc = root.join("docs/invariants/charge.md");
+        let edited = fs::read_to_string(&doc).unwrap().replace("must", "may");
+        fs::write(&doc, edited).unwrap();
+        git(&root, &["commit", "-am", "edit without an ack"]);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+
+        let (kg, report) = build_diff_report(&root, "main", false).unwrap();
+        let md = render_pr_markdown(&report, &kg);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(report.acknowledged.intent_changed, ["inv/charge"]);
+        assert!(
+            md.contains("doesn't change the wording of **Charge invariant**: the text is the same as on `main`"),
+            "{md}"
+        );
+        assert!(!md.contains("before and after"), "{md}");
     }
 
     /// A name that matches two symbols has no single card. Printing a merged
