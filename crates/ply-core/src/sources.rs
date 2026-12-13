@@ -1072,7 +1072,8 @@ mod repo_tests {
     /// Kiro puts the file that `#[[file:...]]` names into the agent's prompt, so
     /// the doc can't fall behind it, and Kiro resolves the path by its own
     /// rules. Read as anchors, four such lines failed `ply check` in
-    /// `sebsto/wispr`, which has no `ply.toml`.
+    /// `sebsto/wispr`, which has no `ply.toml`. A binding doc differs: see
+    /// [`a_binding_kiro_docs_file_references_are_anchors`].
     #[test]
     fn kiro_references_are_not_anchors_in_kiros_folders() {
         let body = "# Pay\n\nSee #[[file:../README.md]] and #[[folder:src]]. [[sym:charge]] and [[file:src/lib.rs]] hold. #[[sym:charge_twice]]\n";
@@ -1098,6 +1099,64 @@ mod repo_tests {
             assert_eq!(anchors("docs/pay").len(), 5);
             assert_eq!(anchors(".specify/memory/constitution").len(), 5);
         }
+    }
+
+    /// A team that declares a doc binding asks Ply to hold it to the code. Kiro
+    /// shows its agent the file as it is, and can't tell that the rule next to
+    /// it no longer fits. Read as text, the reference left the rule unchecked,
+    /// and `ply check --strict` passed after the file changed.
+    #[test]
+    fn a_binding_kiro_docs_file_references_are_anchors() {
+        let path = ".kiro/steering/limit.md";
+        let write = |repo: &Repo, yaml: &str, refs: &str| {
+            repo.write(path, &format!("---\n{yaml}\n---\n# Limit\n\nSee {refs}.\n"));
+        };
+        let ply_tomls = ["", "[project]\ndocs = [\".kiro/steering\"]\n"];
+
+        for yaml in ["kind: invariant", "kind: contract", "authority: binding"] {
+            for ply_toml in ply_tomls {
+                let repo = Repo::new("binding-references");
+                repo.write("ply.toml", ply_toml);
+                let cfg = repo.cfg();
+                // Ply has no anchor for a folder, so that reference stays text.
+                write(&repo, yaml, "#[[file:src/lib.rs]] and #[[folder:src]]");
+                let lock = repo.lock(&cfg);
+                let locked: Vec<&str> = lock.files.values().map(|f| f.anchor.as_str()).collect();
+                assert_eq!(locked, ["file:src/lib.rs"], "{yaml}, {ply_toml:?}");
+                let state = LockState::Loaded(lock);
+                assert_eq!(codes(&repo.check(&cfg, &state)), [""; 0], "{yaml}");
+
+                repo.write("src/lib.rs", "pub fn charge(amount: i64) {}\n");
+                let drifted = repo.check(&cfg, &state);
+                assert_eq!(codes(&drifted), ["W_FILE_DRIFT"], "{yaml}, {ply_toml:?}");
+                assert!(!drifted.passes(true), "{yaml}");
+
+                write(&repo, yaml, "#[[file:src/gone.rs]]");
+                let broken = repo.check(&cfg, &LockState::Loaded(repo.lock(&cfg)));
+                assert_eq!(codes(&broken), ["E_BROKEN_ANCHOR"], "{yaml}, {ply_toml:?}");
+            }
+        }
+
+        // What decides is the authority that the doc ends up with, and not a
+        // word in its frontmatter or the name of its folder.
+        let repo = Repo::new("advisory-references");
+        let cfg = repo.cfg();
+        write(
+            &repo,
+            "kind: invariant\nauthority: advisory",
+            "#[[file:src/gone.rs]]",
+        );
+        repo.write(
+            ".kiro/steering/contracts/api.md",
+            "# API\n\nSee #[[file:src/gone.rs]].\n",
+        );
+        repo.write(
+            ".kiro/steering/old.md",
+            "---\nauthority: historical\n---\n# Old\n\nSee #[[file:src/gone.rs]].\n",
+        );
+        let kg = repo.graph(&cfg);
+        assert_eq!(kg.docs.len(), 3);
+        assert!(kg.docs.values().all(|doc| doc.anchors.is_empty()));
     }
 
     /// Discovery walks `openspec/` only when it holds OpenSpec's folders, so a

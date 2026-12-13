@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use ply_core::lock::anchor_key;
+use ply_core::model::Authority;
 use ply_core::parser::{anchor_spans, parse_anchor_token, MARKDOWN_OPTIONS};
 use ply_core::render::{is_begin_marker, is_end_marker};
 use ply_core::{AnchorKind, Preset};
@@ -33,9 +34,10 @@ pub struct RenderContext<'a> {
     /// one entry. Empty when the doc has no live regions, and then markers
     /// are shown as text like any other raw HTML.
     pub regions: &'a [RegionView],
-    /// The preset whose folder holds the rendered doc, so the page reads the
-    /// same anchors as `ply check`.
+    /// The preset whose folder holds the rendered doc. With `authority`, it
+    /// makes the page read the same anchors as `ply check`.
     pub preset: Option<Preset>,
+    pub authority: Authority,
 }
 
 /// Renders `body` to HTML that is safe to insert into the page.
@@ -47,7 +49,7 @@ pub fn render_markdown(body: &str, cx: &RenderContext<'_>) -> String {
     let mut regions = Regions::new(cx.regions);
     let mut anchors = Anchors {
         body,
-        spans: anchor_spans(body, cx.preset),
+        spans: anchor_spans(body, cx.preset, cx.authority),
         next: 0,
         shown: false,
     };
@@ -400,6 +402,7 @@ mod tests {
                 doc_ids: &ids,
                 regions: &[],
                 preset: None,
+                authority: Authority::Advisory,
             },
         )
     }
@@ -492,6 +495,7 @@ mod tests {
                 doc_ids: &doc_ids,
                 regions: &[],
                 preset: None,
+                authority: Authority::Advisory,
             },
         );
 
@@ -528,6 +532,7 @@ mod tests {
                 doc_ids: &HashSet::new(),
                 regions,
                 preset: None,
+                authority: Authority::Advisory,
             },
         )
     }
@@ -710,7 +715,7 @@ mod tests {
         let body = "ab [[sym:i]][[sym:j]] cd";
         let mut anchors = Anchors {
             body,
-            spans: anchor_spans(body, None),
+            spans: anchor_spans(body, None, Authority::Advisory),
             next: 0,
             shown: false,
         };
@@ -724,6 +729,7 @@ mod tests {
             doc_ids: &ids,
             regions: &[],
             preset: None,
+            authority: Authority::Advisory,
         };
         let mut out = Vec::new();
         let taken = anchors.take(
