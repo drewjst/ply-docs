@@ -181,17 +181,18 @@ fn split_frontmatter(raw: &str) -> Result<(DocFrontmatter, &str, usize)> {
 
 /// True when the text of a frontmatter block declares a binding doc, with
 /// `kind: invariant`, `kind: contract`, or `authority: binding`. It reads
-/// words and not YAML, because it answers for blocks that don't parse.
+/// words and not YAML, because it answers for blocks that don't parse. The
+/// value can be what doesn't parse, so `Invariant` and `invariants` count too.
 fn declares_binding(yaml: &str) -> bool {
+    let yaml = yaml.to_lowercase();
     let words: Vec<&str> = yaml
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    words.windows(2).any(|pair| {
-        matches!(
-            pair,
-            ["kind", "invariant" | "contract"] | ["authority", "binding"]
-        )
+    words.windows(2).any(|pair| match pair[0] {
+        "kind" => pair[1].starts_with("invariant") || pair[1].starts_with("contract"),
+        "authority" => pair[1].starts_with("binding"),
+        _ => false,
     })
 }
 

@@ -974,6 +974,12 @@ mod repo_tests {
             "authority: binding\nkind: Flow",
             "{kind: invariant, status: completed}",
             "kind: invariant\nfileMatchPattern: **/*.ts",
+            // The author meant a binding doc, and the value itself is what
+            // Ply can't read.
+            "kind: Invariant",
+            "kind: CONTRACT",
+            "kind: invariants",
+            "authority: Binding",
         ] {
             let err = format!("{:#}", build(steering, yaml).err().expect(yaml));
             assert!(err.contains(steering), "{err}");
