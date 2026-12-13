@@ -435,7 +435,9 @@ mod tests {
     /// name that it prints must be the one that loads.
     #[test]
     fn each_presets_name_is_the_one_that_ply_toml_reads() {
-        for preset in default_presets() {
+        let presets = default_presets();
+        assert!(presets.len() >= 3, "{presets:?}");
+        for preset in presets {
             let raw = format!("presets = [\"{}\"]\n", preset.name());
             let cfg: SourcesConfig = toml::from_str(&raw).unwrap();
             assert_eq!(cfg.presets, [preset]);
@@ -943,7 +945,10 @@ mod repo_tests {
         };
 
         let steering = ".kiro/steering/pay.md";
+        // More brackets than Ply gives to the YAML parser.
+        let deep = format!("tags: {}", "[".repeat(1025));
         for yaml in [
+            deep.as_str(),
             "kind: Flow",
             "status: completed",
             "tags: payments",
@@ -953,6 +958,8 @@ mod repo_tests {
             let (kg, report) = build(steering, yaml).unwrap();
             assert_eq!(codes(&report), ["N_FRONTMATTER_NOT_READ"], "{yaml}");
             assert_eq!(report.diagnostics[0].path, steering);
+            // The file can be right for its own tool, so `--strict` passes.
+            assert!(report.passes(true), "{yaml}");
             // The body is still read, and its line numbers are the file's.
             let doc = &kg.docs[".kiro/steering/pay"];
             assert_eq!(doc.kind, DocKind::Doc);
@@ -979,13 +986,17 @@ mod repo_tests {
             "kind: Invariant",
             "kind: CONTRACT",
             "kind: invariants",
+            "kind: contracts",
             "authority: Binding",
+            "title: Pay rules\nkind: Invariant",
         ] {
             let err = format!("{:#}", build(steering, yaml).err().expect(yaml));
             assert!(err.contains(steering), "{err}");
         }
         // Outside a preset's folder, every mistake is still an error.
         assert!(build("docs/pay.md", "kind: Flow").is_err());
+        // The root of the repository decides, and not the folder's name.
+        assert!(build("docs/.kiro/specs/pay.md", "kind: Flow").is_err());
     }
 
     /// An archived doc reports nothing else, so without the note, a binding doc

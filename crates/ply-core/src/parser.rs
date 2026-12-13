@@ -191,7 +191,7 @@ fn declares_binding(yaml: &str) -> bool {
         .collect();
     words.windows(2).any(|pair| match pair[0] {
         "kind" => pair[1].starts_with("invariant") || pair[1].starts_with("contract"),
-        "authority" => pair[1].starts_with("binding"),
+        "authority" => pair[1] == "binding",
         _ => false,
     })
 }
