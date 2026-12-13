@@ -98,6 +98,46 @@ mod diff {
 
     const PRIVACY: &str = "---\nid: inv/privacy\nkind: invariant\nowners: [\"sec\"]\n---\n# Privacy\n\nNever log secrets.\n";
 
+    /// A rule in a Kiro steering file is held to the file that it references.
+    /// Each command answers a different person, so one that read the reference
+    /// as text would tell its reader that the rule is about no file.
+    #[test]
+    fn every_command_reads_a_binding_kiro_docs_file_reference() {
+        let root = repo(
+            "kiro-reference",
+            &[
+                (
+                    "ply.toml",
+                    &CONFIG.replace("[\"docs\"]", "[\".kiro/steering\"]"),
+                ),
+                (
+                    ".kiro/steering/limit.md",
+                    "---\nid: inv/limit\nkind: invariant\nexport: true\n---\n# Limit\n\nIn #[[file:src/lib.rs]].\n",
+                ),
+            ],
+        );
+        assert!(ply(&root, &["ack"]).status.success());
+        commit(&root);
+        git(&root, &["branch", "-f", "main"]);
+        assert!(ply(&root, &["check", "--strict"]).status.success());
+        write(&root, "src/lib.rs", "pub fn charge(limit: u8) {}\n");
+
+        let check = ply(&root, &["check", "--strict"]);
+        let gate = ply(&root, &["diff", "main", "--fail-on", "binding"]);
+        let report = report(&root);
+        let context = stdout(&root, &["context", "--for", "src/lib.rs"]);
+        let manifest = stdout(&root, &["manifest"]);
+        fs::remove_dir_all(&root).unwrap();
+
+        let checked = String::from_utf8_lossy(&check.stderr);
+        assert!(!check.status.success(), "{checked}");
+        assert!(checked.contains("W_FILE_DRIFT"), "{checked}");
+        assert!(!gate.status.success(), "{gate:?}");
+        assert!(report.to_string().contains("W_FILE_DRIFT"), "{report}");
+        assert!(context.contains("anchors file `src/lib.rs`"), "{context}");
+        assert!(manifest.contains("\"file:src/lib.rs\""), "{manifest}");
+    }
+
     /// A preset archives these docs on both sides. If the docs at the base were
     /// read without its rules, every archived change would be listed as retired
     /// in the report of every pull request.

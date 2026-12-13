@@ -113,7 +113,8 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
         }
     }
 
-    let (title, inline_anchors, query_blocks) = scan_markdown_body(body, body_line_offset, preset);
+    let (title, inline_anchors, query_blocks) =
+        scan_markdown_body(body, body_line_offset, preset, authority);
     anchors.extend(inline_anchors);
 
     let title = title.unwrap_or_else(|| id.clone());
@@ -300,6 +301,7 @@ fn scan_markdown_body(
     body: &str,
     line_offset: usize,
     preset: Option<Preset>,
+    authority: Authority,
 ) -> (Option<String>, Vec<Anchor>, Vec<GraphQueryBlock>) {
     let mut title = None;
     let mut current_section: Option<String> = None;
@@ -316,7 +318,7 @@ fn scan_markdown_body(
         .into_iter()
         .peekable();
     let layout = Layout::of(body);
-    let mut spans = spans_in(body, &layout.literal, preset)
+    let mut spans = spans_in(body, &layout.literal, preset, authority)
         .into_iter()
         .peekable();
     let mut headings = layout.headings.into_iter().peekable();
@@ -414,20 +416,29 @@ pub const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
 /// - In a doc that the Kiro preset reads, `#[[file:x]]` and `#[[folder:x]]`
 ///   are Kiro's references. Kiro gives the agent the file's text as it is, so
 ///   there is nothing for the doc to drift from, and Kiro resolves the path.
+///   In a binding doc, `#[[file:x]]` is an anchor: the doc is a rule, and a
+///   change to the file can break it.
 ///
-/// `preset` is [`Document::preset`] of the doc that holds `body`.
-pub fn anchor_spans(body: &str, preset: Option<Preset>) -> Vec<Range<usize>> {
-    spans_in(body, &Layout::of(body).literal, preset)
+/// `preset` and `authority` are those of the [`Document`] that holds `body`.
+pub fn anchor_spans(body: &str, preset: Option<Preset>, authority: Authority) -> Vec<Range<usize>> {
+    spans_in(body, &Layout::of(body).literal, preset, authority)
 }
 
-/// True when the brackets in `span` are a reference that Kiro resolves.
-fn is_kiro_reference(body: &str, span: &Range<usize>) -> bool {
+/// True when the brackets in `span` are a reference that only Kiro reads.
+fn is_kiro_reference(body: &str, span: &Range<usize>, authority: Authority) -> bool {
     let text = span_text(body, span);
-    body[..span.start].ends_with('#') && (text.starts_with("file:") || text.starts_with("folder:"))
+    body[..span.start].ends_with('#')
+        && (text.starts_with("folder:")
+            || (text.starts_with("file:") && authority != Authority::Binding))
 }
 
 /// The anchor spans of `body`, given its literal ranges.
-fn spans_in(body: &str, literal: &[Range<usize>], preset: Option<Preset>) -> Vec<Range<usize>> {
+fn spans_in(
+    body: &str,
+    literal: &[Range<usize>],
+    preset: Option<Preset>,
+    authority: Authority,
+) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut line_start = 0;
     for line in body.split_inclusive('\n') {
@@ -466,7 +477,7 @@ fn spans_in(body: &str, literal: &[Range<usize>], preset: Option<Preset>) -> Vec
             if overlaps(literal, &span) {
                 continue;
             }
-            if preset == Some(Preset::Kiro) && is_kiro_reference(body, &span) {
+            if preset == Some(Preset::Kiro) && is_kiro_reference(body, &span, authority) {
                 continue;
             }
             if parse_anchor_token(span_text(body, &span), 0, None).is_some() {
