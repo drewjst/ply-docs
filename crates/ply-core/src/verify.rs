@@ -273,20 +273,6 @@ pub fn verify(
                 }
             }
         }
-        if let Some(sup) = &doc.superseded_by {
-            if !kg.docs.contains_key(sup) {
-                emit(
-                    &mut report,
-                    broken,
-                    "E_BROKEN_DOC_LINK",
-                    1,
-                    Some(sup.clone()),
-                    format!("referenced doc `{sup}` not found"),
-                    None,
-                );
-            }
-        }
-
         // An inactive doc too: its `kind` could be a misspelled `invariant`.
         if let Some(reason) = &doc.unread_frontmatter {
             emit(
@@ -301,6 +287,19 @@ pub fn verify(
                         .to_string(),
                 ),
             );
+        }
+        if let Some(sup) = &doc.superseded_by {
+            if !kg.docs.contains_key(sup) {
+                emit(
+                    &mut report,
+                    broken,
+                    "E_BROKEN_DOC_LINK",
+                    1,
+                    Some(sup.clone()),
+                    format!("referenced doc `{sup}` not found"),
+                    None,
+                );
+            }
         }
 
         if !doc.is_inactive() {
