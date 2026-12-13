@@ -99,7 +99,7 @@ Ply reads the brackets as CommonMark reads the doc: a `[[...]]` in a code span, 
 
 Ply detects granular drift without writing hashes into Markdown files. It keeps a compact, git-committed **Lock v5** file at `.ply/anchors.lock`. The lock is JSON Lines starting with a `{"ply_lock":5}` version header, sorted with one record per line so branches that touch different anchors merge cleanly. Each record names the hash rules that wrote it, such as `rust-1`, so a Ply upgrade that changes a hash isn't reported as drift (see [ADR-005](./adrs/005-lock-records-name-their-hash-rules.md)). It holds three kinds of record:
 
-- A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, and `superseded_by`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
+- A **`doc` record** for every `authority: binding` doc, with a hash of the doc's text, kind, status, authority, `superseded_by`, `supersedes`, `export`, and `version`. An edit to a binding doc is reported as `W_INTENT_CHANGED` until a human acknowledges it.
 - A **`bind` record** for every `[[sym:...]]`, `[[test:...]]`, `[[proto:...]]`, and `[[table:...]]` anchor across indexed languages (Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL), with the fully qualified name of the symbol that the anchor resolved to and **two structural hashes** (comment- and formatter-stable), plus a hash of the source text:
   1. **`sig`**: Hash of the symbol's declaration (types, parameters, return type, fields), and of the headers of the scopes around it, such as a method's `impl` or class header. A change is a **Hard Drift** error (`E_SIGNATURE_DRIFT`).
   2. **`body`**: Hash of the implementation's token stream, without comments or formatting. A change is **Soft Drift** (`W_BODY_DRIFT`), reported as a warning for binding docs and as a note by default for non-binding docs (see [ADR-003](./adrs/003-drift-severity-by-authority.md)), which tells the human or agent: *"You changed the logic of `BillingService::charge`. Verify that section `## Retry Semantics` in `inv/idempotent-writes` still holds, then run `ply ack`."*
@@ -216,7 +216,7 @@ ply ui                        # serves the read-only graph, spec board, and drif
   - **Spec board:** Specs and ADRs in lifecycle columns, from `draft` to `verified`, with owners, tags, evidence tier, anchor count, and diagnostic counts. A card says whether the doc cites a test. Ply doesn't run tests, so the board shows no pass or fail.
   - **Drift heatmap:** Docs by the directories their anchors point into, each cell colored by its most severe unacknowledged state. A drifted anchor shows its doc section beside the diff from the version that `ply ack` accepted, which Ply finds in git history by matching the lock's hashes.
   - **Doc view:** The rendered doc, with each anchor marked by its state, and the doc's diagnostics.
-- **Pull request report (`ply diff <base> --format markdown`)**: Lists the unacknowledged drift and the acknowledgments since a base, and each `[drift]` setting or root in `ply.toml` that checks less than at the base. For each binding doc whose text changed, it shows the edited passages with the changed words marked. It also says in how many of the changed files Ply tracks code or rules. With `--json`, each drifted anchor also carries its doc section and code diff, and `rule_edits` holds the passages before and after.
+- **Pull request report (`ply diff <base> --format markdown`)**: Lists the unacknowledged drift and the acknowledgments since a base, and each `[drift]` setting, root, or `[sources]` path rule in `ply.toml` that checks less than at the base. It names each doc that was in force at the base and isn't on the branch, with the edit that retires it. For each binding doc whose text changed, it shows the edited passages with the changed words marked. It also says in how many of the changed files Ply tracks code or rules. With `--json`, each drifted anchor also carries its doc section and code diff, `rule_edits` holds the passages before and after, and `retired` holds the retired docs.
 - **Static export (`ply build --out ply-site`)**: Writes the same four views and a snapshot to `index.html`, `app.js`, `app.css`, and `snapshot.js`. The directory opens from disk or publishes to GitHub Pages or internal docs hosting, and loads nothing from a network. It has no search index. Publishing it publishes the text of every doc and the code excerpts of drifted anchors.
 - **In-Editor (`ply lsp`)**: Hover on the declaration of `fn charge(...)` to see the docs that bind it, each with its kind, authority, and drift state. Drift diagnostics appear on the doc's anchor line and on the drifted symbol's declaration.
 
@@ -224,10 +224,12 @@ ply ui                        # serves the read-only graph, spec board, and drif
 
 You wire agents into Ply in **two ways**:
 
-1. **MCP Server (`ply mcp`)** — Advertised tools today (the stdio server isn't built):
-   - `ply_context(paths, token_budget)` → Returns a ranked, de-duplicated, token-budgeted bundle of **binding invariants → active contracts → relevant specs → non-superseded ADRs**.
-   - `ply_check(strict)` → Verifies anchors and drift before the agent opens a PR or declares done.
-   - `ply_graph()` → Inspects the repository's document-to-symbol knowledge graph without grepping files.
+1. **MCP Server (`ply mcp`)**: Inspect the five planned read-only tools with `ply mcp --manifest` (bare `ply mcp` fails closed until Deliverable 7 ships the stdio server):
+   - `ply_context(paths, token_budget, exclude_doc_hashes, root)`: Returns a ranked, de-duplicated, token-budgeted bundle of binding invariants, active contracts, relevant specs, and active ADRs.
+   - `ply_search(query, kinds, authorities, include_inactive, limit, offset, root)`: Searches active repository docs with authority, kind, and graph-joined code-anchor filters.
+   - `ply_status(docs, work_item, include_inactive, limit, offset, root)`: Returns deterministic spec-status snapshots combining declared status, resolved versus planned anchor progress, evidence tier, and drift state.
+   - `ply_check(strict, collapsed, min_severity, limit, offset, root)`: Verifies anchors and drift before the agent opens a PR or declares done.
+   - `ply_diff(base, fail_on, include_evidence, min_severity, limit, offset, root)`: Compares repository drift, weakened `ply.toml` settings, and lock acknowledgments against a git base ref.
 2. **CLI Fallback + `AGENTS.md` rule** — Works with *any* agent (even shell-only ones):
    ```markdown
    ## Engineering Knowledge (Ply)

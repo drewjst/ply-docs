@@ -401,6 +401,7 @@ fn doc_views(
     doc_states: &HashMap<&str, State>,
 ) -> Vec<DocView> {
     let docs = inputs.kg.sorted_docs();
+    let inactive = inputs.kg.effective_inactive_docs();
     let doc_ids: HashSet<String> = docs.iter().map(|d| d.id.clone()).collect();
     let doc_ids_by_path: HashMap<String, String> =
         docs.iter().map(|d| (doc_path(d), d.id.clone())).collect();
@@ -435,7 +436,7 @@ fn doc_views(
                 kind: doc.kind,
                 status: doc.status,
                 authority: doc.authority,
-                inactive: doc.is_inactive(),
+                inactive: inactive.contains(doc.id.as_str()),
                 owners: doc.owners.clone(),
                 tags: doc.tags.clone(),
                 evidence: resolved_evidence(inputs.root, doc, inputs.syms),
@@ -849,11 +850,12 @@ fn heatmap_view(inputs: &Inputs<'_>, anchor_states: &AnchorStates) -> HeatmapVie
         state: State,
     }
     let mut hits: Vec<Hit<'_>> = Vec::new();
+    let inactive = inputs.kg.effective_inactive_docs();
     for doc in inputs.kg.sorted_docs() {
         // The verifier skips the anchors of inactive docs, and doesn't compare
         // an unlocked doc's anchors with the lock, so either state would read
         // as clean. Both stay off the heatmap.
-        if doc.is_inactive() || !doc.locked {
+        if inactive.contains(doc.id.as_str()) || !doc.locked {
             continue;
         }
         for (anchor, key) in unique_anchors(doc) {

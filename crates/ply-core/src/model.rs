@@ -175,6 +175,9 @@ pub struct Document {
     /// The glob of the path rule that matched the doc, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// True when the path rule set `status`, and not the frontmatter.
+    #[serde(skip)]
+    pub status_from_rule: bool,
     /// The inactive status that the path rule sets and that Ply didn't apply,
     /// because the doc is binding. `ply check` explains it in a note.
     #[serde(skip)]
@@ -205,5 +208,16 @@ impl Document {
     /// True when the document is superseded or deprecated and must be pruned from agent context.
     pub fn is_inactive(&self) -> bool {
         self.status.is_inactive() || self.superseded_by.is_some()
+    }
+
+    /// True when this doc has standing to retire another doc via `supersedes:`.
+    ///
+    /// Inactive docs, scratch/ephemeral docs, and unaccepted drafts or proposals
+    /// cannot silently retire active docs through a one-way `supersedes:` link.
+    pub fn can_supersede(&self) -> bool {
+        !self.is_inactive()
+            && self.kind != DocKind::Scratch
+            && self.authority != Authority::Ephemeral
+            && !matches!(self.status, DocStatus::Draft | DocStatus::Proposed)
     }
 }

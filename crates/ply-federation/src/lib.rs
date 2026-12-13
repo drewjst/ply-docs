@@ -33,12 +33,14 @@ pub struct LockedPackage {
     pub contracts: Vec<String>,
 }
 
-/// Builds a `ply-manifest.json` containing every document marked `export: true`.
+/// Builds a `ply-manifest.json` containing every active, non-scratch document
+/// marked `export: true`.
 pub fn build_manifest(package_name: &str, kg: &KnowledgeGraph) -> ContractManifest {
+    let inactive = kg.effective_inactive_docs();
     let mut contracts: Vec<ExportedContract> = kg
         .docs
         .values()
-        .filter(|d| d.export)
+        .filter(|d| d.export && !inactive.contains(d.id.as_str()) && d.kind != DocKind::Scratch)
         .map(|d| ExportedContract {
             id: d.id.clone(),
             title: d.title.clone(),
@@ -101,5 +103,43 @@ mod tests {
 
         assert_eq!(lock_before, lock_after);
         assert_ne!(exported_before, exported_after);
+    }
+
+    /// Inactive docs (explicitly or via one-way `supersedes:`) and scratch docs
+    /// must not be exported into `ply-manifest.json` even when they declare
+    /// `export: true`.
+    #[test]
+    fn manifest_omits_inactive_superseded_and_scratch_docs() {
+        let root =
+            std::env::temp_dir().join(format!("ply-federation-filter-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(
+            root.join("docs/live.md"),
+            "---\nid: contract/live\nkind: contract\nexport: true\nsupersedes: [contract/old]\n---\n# Live\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/old.md"),
+            "---\nid: contract/old\nkind: contract\nexport: true\n---\n# Old\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/archived.md"),
+            "---\nid: contract/archived\nkind: contract\nstatus: archived\nexport: true\n---\n# Archived\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/scratch.md"),
+            "---\nid: scratch/note\nkind: scratch\nexport: true\n---\n# Scratch\n",
+        )
+        .unwrap();
+
+        let kg = KnowledgeGraph::build_from_repo(&root, &PlyConfig::default()).unwrap();
+        let manifest = build_manifest("demo", &kg);
+        fs::remove_dir_all(&root).unwrap();
+
+        let ids: Vec<&str> = manifest.contracts.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["contract/live"]);
     }
 }

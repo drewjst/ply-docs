@@ -69,7 +69,8 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
     });
     // An inactive doc leaves the lock, the check, and agent context, so one
     // line in `ply.toml` could switch off a binding doc without touching it.
-    // Only the doc's own frontmatter retires it.
+    // Only an edit to a doc retires it: its own, or a binding one that
+    // supersedes it.
     let rule_status = rule.and_then(|r| r.status);
     let refused_status = rule_status.filter(|s| {
         authority == Authority::Binding && s.is_inactive() && frontmatter.status.is_none()
@@ -120,6 +121,9 @@ pub fn parse_document_str_with(rel_path: &Path, raw: &str, rules: &DocRules) -> 
         approx_tokens,
         locked,
         rule: rule.map(|r| r.path.clone()),
+        status_from_rule: frontmatter.status.is_none()
+            && refused_status.is_none()
+            && rule_status.is_some(),
         refused_status,
     })
 }

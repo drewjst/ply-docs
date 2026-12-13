@@ -105,7 +105,7 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 | `ply init` | Writes `ply.toml`, unless the file exists, with the code roots that hold source files, and prints them. It also lists the other folders that hold source files, which aren't indexed. |
 | `ply check` | Resolves every anchor and compares hashes with `.ply/anchors.lock`. `--strict` fails on warnings too. `--json` prints the report. |
 | `ply ack [DOC_ID...]` | Records the current docs and code in the lock, for the whole repository or for the named docs. `--dry-run` shows what it would record. |
-| `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref, and each setting in `ply.toml` that checks less than it did there. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. `--summary-out <file>` writes the full job summary, and `--fail-on` exits with code 3 when findings reach a threshold. |
+| `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref, each doc that the change retires, and each setting in `ply.toml` that checks less than it did there. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. `--summary-out <file>` writes the full job summary, and `--fail-on` exits with code 3 when findings reach a threshold. |
 | `ply context --for <file>...` | Prints the docs that govern the files, ranked by authority, inside the `--budget` token limit. |
 | `ply graph` | Prints the doc-to-symbol graph. |
 | `ply hover <symbol>` | Lists the docs bound to a symbol: the card that `ply lsp` shows on hover. |
@@ -115,7 +115,7 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 | `ply build --out <dir>` | Writes the same views to a directory that opens from disk or publishes as a static site. The default directory is `ply-site`. |
 | `ply render` | Writes the result of each `ply-graph` query into its doc. `--check` writes nothing and fails if any result is stale. |
 | `ply manifest` | Prints `ply-manifest.json`, the contracts that this repository exports. |
-| `ply mcp` | Prints the MCP tools that the planned server offers. The server isn't built. |
+| `ply mcp --manifest` | Prints the MCP tools that the planned server offers. The server isn't built, so `ply mcp` without the flag fails. |
 
 Every command takes `--root <dir>` to run on another repository.
 
@@ -229,7 +229,7 @@ cargo run -p ply-docs -- build --out ply-site
 
 ## Add the PR report to your repository
 
-The PR report action runs `ply diff` on each pull request. It writes the full report to the job summary, with each drifted doc section next to the code diff, and it creates or updates one triage comment on the pull request. When the pull request edits, downgrades, or deletes a binding doc, the comment shows each changed passage with the removed words struck through and the added words in bold. By default, drift doesn't fail the job. To fail the job on drift, set the `fail-on` input, or run `ply check --strict` in CI. A pull request can weaken `ply.toml` and pass `ply check`, so set `fail-on` to `binding` or `strict` to fail on that too.
+The PR report action runs `ply diff` on each pull request. It writes the full report to the job summary, with each drifted doc section next to the code diff, and it creates or updates one triage comment on the pull request. When the pull request edits, downgrades, or deletes a binding doc, the comment shows each changed passage with the removed words struck through and the added words in bold. It also names each doc that the pull request retires, and what retires it. By default, drift doesn't fail the job. To fail the job on drift, set the `fail-on` input, or run `ply check --strict` in CI. A pull request can weaken `ply.toml` and pass `ply check`, so set `fail-on` to `binding` or `strict` to fail on that too.
 
 The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. Each report says how many of the changed files Ply tracks. A file is tracked when the lock records something in it: the text of a binding doc, a symbol that a doc anchors, or a file that a doc anchors by its path. When Ply tracks none of them, as on a repository without anchors, the report says **No tracked files changed** instead of **All clear**.
 
@@ -305,7 +305,7 @@ ply-docs/
 │   ├── ply-core/         # Markdown parser, anchors, doc-source rules, lock, verifier, context compiler, generated views
 │   ├── ply-ast/          # Tree-sitter symbol index for eight languages, signature and body hashes, incremental cache
 │   ├── ply-federation/   # ply-manifest.json export
-│   ├── ply-mcp/          # MCP tool manifest that `ply mcp` prints
+│   ├── ply-mcp/          # MCP tool manifest that `ply mcp --manifest` prints
 │   ├── ply-lsp/          # Editor server (`ply lsp`)
 │   ├── ply-ui/           # Local UI (`ply ui`) and static export (`ply build`)
 │   └── ply-cli/          # `ply-docs` package that ships the `ply` binary

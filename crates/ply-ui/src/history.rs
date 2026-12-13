@@ -121,6 +121,12 @@ fn search(
     AckSearch::NotFound { searched }
 }
 
+fn git_command(root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
 /// The commits that changed `rel`, newest first, each with the file's path at
 /// that commit. `--follow` tracks a file across renames.
 ///
@@ -130,9 +136,7 @@ fn search(
 /// other file would then use up the search depth, and the acknowledged
 /// version would be reported as not found.
 fn file_versions(root: &Path, rel: &str, depth: usize) -> Result<Vec<(String, String)>, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let out = git_command(root)
         .args([
             "-c",
             "core.quotePath=false",
@@ -172,10 +176,11 @@ fn is_commit_id(line: &str) -> bool {
 }
 
 fn git_show(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .arg("show")
+    if !is_commit_id(commit) {
+        return None;
+    }
+    let out = git_command(root)
+        .args(["show", "--end-of-options"])
         .arg(format!("{commit}:./{path}"))
         .output()
         .ok()?;
@@ -184,9 +189,7 @@ fn git_show(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
 
 /// The commit at `HEAD`, if `root` is in a git repository.
 pub fn head_commit(root: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let out = git_command(root)
         .args(["rev-parse", "--verify", "--quiet", "HEAD"])
         .output()
         .ok()?;

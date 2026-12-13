@@ -102,8 +102,9 @@ pub(super) fn view_coverage(query: &Query, cx: &ViewContext<'_>) -> Result<Vec<S
         ));
     }
 
+    let inactive = cx.kg.effective_inactive_docs();
     for doc in cx.kg.sorted_docs() {
-        if doc.is_inactive() {
+        if inactive.contains(doc.id.as_str()) {
             continue;
         }
         for anchor in &doc.anchors {
