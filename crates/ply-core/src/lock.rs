@@ -25,7 +25,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use ply_ast::{Resolution, SymbolIndex};
@@ -562,24 +561,8 @@ pub fn write_lock_atomic(repo_root: &Path, lock: &Lock) -> Result<PathBuf> {
     if let Some(dir) = lock_path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
     }
-    static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
-    let tmp_path =
-        lock_path.with_file_name(format!(".anchors.lock.{}.{seq}.tmp", std::process::id()));
-    if let Err(err) = fs::write(&tmp_path, rendered) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| format!("failed to write {}", tmp_path.display()));
-    }
-    if let Err(err) = fs::rename(&tmp_path, &lock_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| {
-            format!(
-                "failed to replace {} with {}",
-                lock_path.display(),
-                tmp_path.display()
-            )
-        });
-    }
+    crate::write_atomic(repo_root, Path::new(LOCK_PATH), rendered.as_bytes())
+        .with_context(|| format!("failed to replace {}", lock_path.display()))?;
     Ok(lock_path)
 }
 

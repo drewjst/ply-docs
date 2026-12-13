@@ -1,3 +1,4 @@
+mod atomic_write;
 pub mod config;
 pub mod config_diff;
 pub mod graph;
@@ -12,6 +13,7 @@ pub mod sources;
 pub mod tracked;
 pub mod verify;
 
+pub use atomic_write::write_atomic;
 pub use config::PlyConfig;
 pub use graph::{CompiledContext, ContextSlice, KnowledgeGraph, OmittedDoc};
 pub use lock::{
