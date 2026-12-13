@@ -470,7 +470,7 @@ mod repo_tests {
     use crate::config::PlyConfig;
     use crate::graph::KnowledgeGraph;
     use crate::lock::{build_lock, build_scoped_lock, Lock, LockState};
-    use crate::model::{Authority, DocKind, DocStatus};
+    use crate::model::{Authority, DocKind, DocStatus, Document};
     use crate::parser::{parse_document_str, parse_document_str_with};
     use crate::verify::{verify, Report};
 
@@ -986,6 +986,23 @@ mod repo_tests {
         }
         // Outside a preset's folder, every mistake is still an error.
         assert!(build("docs/pay.md", "kind: Flow").is_err());
+    }
+
+    /// An archived doc reports nothing else, so without the note, a binding doc
+    /// whose `kind` is misspelled would leave the check without a word.
+    #[test]
+    fn unread_frontmatter_is_reported_in_an_archived_doc_too() {
+        let repo = Repo::new("foreign-archived");
+        let path = "openspec/changes/archive/2025-01-01-x/rule.md";
+        repo.write(path, "---\nkind: invarient\n---\n# T\n\n[[sym:gone]]\n");
+        let cfg = repo.cfg();
+        let kg = KnowledgeGraph::build_from_repo(&repo.root, &cfg).unwrap();
+        assert!(kg.docs.values().all(Document::is_inactive));
+
+        let report = repo.check(&cfg, &LockState::Loaded(Lock::default()));
+        assert_eq!(codes(&report), ["N_FRONTMATTER_NOT_READ"]);
+        assert_eq!(report.diagnostics[0].path, path);
+        assert!(report.diagnostics[0].message.contains("invarient"));
     }
 
     /// Kiro puts the file that `#[[file:...]]` names into the agent's prompt, so

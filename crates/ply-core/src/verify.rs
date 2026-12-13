@@ -287,6 +287,22 @@ pub fn verify(
             }
         }
 
+        // An inactive doc too: its `kind` could be a misspelled `invariant`.
+        if let Some(reason) = &doc.unread_frontmatter {
+            emit(
+                &mut report,
+                Some(Severity::Note),
+                "N_FRONTMATTER_NOT_READ",
+                1,
+                None,
+                format!("Ply can't read this file's frontmatter, so it took the kind and status from the path: {reason}"),
+                Some(
+                    "if the frontmatter is for another tool, there is nothing to do; if it's for Ply, correct it"
+                        .to_string(),
+                ),
+            );
+        }
+
         if !doc.is_inactive() {
             if let (Some(status), Some(rule)) = (doc.refused_status, &doc.rule) {
                 let status = format!("{status:?}").to_lowercase();
@@ -303,21 +319,6 @@ pub fn verify(
                     Some(format!(
                         "to retire the doc, set `status: {status}` in its own frontmatter"
                     )),
-                );
-            }
-
-            if let Some(reason) = &doc.unread_frontmatter {
-                emit(
-                    &mut report,
-                    Some(Severity::Note),
-                    "N_FRONTMATTER_NOT_READ",
-                    1,
-                    None,
-                    format!("Ply can't read this file's frontmatter, so it took the kind and status from the path: {reason}"),
-                    Some(
-                        "if the frontmatter is for another tool, there is nothing to do; if it's for Ply, correct it"
-                            .to_string(),
-                    ),
                 );
             }
 
