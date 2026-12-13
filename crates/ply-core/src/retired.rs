@@ -160,6 +160,8 @@ mod tests {
                 ("inv/c", "kind: invariant"),
                 ("old/d", spec),
                 ("e", spec),
+                // Two docs name it, and the report must not change from run to run.
+                ("inv/newer", "kind: invariant\nsupersedes: [inv/c]"),
                 ("inv/new", "kind: invariant\nsupersedes: [inv/c]"),
             ],
         );

@@ -273,8 +273,17 @@ mod diff {
             "---\nid: spec/new\nsupersedes: [spec/pay]\n---\n# New\n",
         );
         let listed = retired(&root);
+
+        // The earlier text is in the submodule's own history, which Ply
+        // doesn't read. The spec states this limit.
+        fs::remove_file(root.join("docs/new.md")).unwrap();
+        let archived = "---\nid: spec/pay\nstatus: archived\n---\n# Pay\n";
+        write(&shared, "pay.md", archived);
+        commit(&shared);
+        let by_update = retired(&root);
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(listed, ["spec/pay"]);
+        assert!(by_update.is_empty(), "{by_update:?}");
     }
 
     /// An empty list would tell the reviewer that no rule left force, so a

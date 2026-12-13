@@ -1569,13 +1569,6 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                     out,
                     "> Even though `ply ack` was run, binding rules changed. Confirm guardrails were not weakened to make the change pass."
                 );
-            } else if report.acknowledged.is_empty() {
-                // Retiring a doc can leave the lock as it was, so there might
-                // be no `ply ack` to name.
-                let _ = writeln!(
-                    out,
-                    "> This change includes {summary}. Confirm guardrails were not weakened before merging."
-                );
             } else {
                 let _ = writeln!(
                     out,
