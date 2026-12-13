@@ -134,8 +134,9 @@ exclude_kinds = ["scratch"]
 always_include_kinds = ["invariant", "contract"]
 
 [sources]
-# Built-in path rules; the default. `presets = []` turns them off.
-presets = ["openspec"]
+# Built-in path rules for spec-driven tools. Leave the key out to turn on
+# every preset. A list is exact, and `presets = []` turns them all off.
+presets = ["openspec", "speckit", "kiro"]
 
 # Path rules for docs without frontmatter. The first matching glob wins,
 # frontmatter overrides a rule field by field, and no rule sets authority,

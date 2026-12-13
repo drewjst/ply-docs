@@ -141,4 +141,30 @@ mod render {
         assert_eq!(doc(&root), QUERY);
         assert!(!ply(&root, &["render", "--check"]).status.success());
     }
+
+    /// `ply check` only notes another tool's frontmatter in a folder that a
+    /// preset reads. If `ply render` refused the same file, its view could
+    /// never be written, and the two commands would disagree about the doc.
+    #[test]
+    fn render_reads_each_doc_that_the_check_reads() {
+        let root = fixture("foreign");
+        fs::remove_file(root.join("ply.toml")).unwrap();
+        let foreign = "---\nkind: Flow\n---\n";
+        let steering = root.join(".kiro/steering/billing.md");
+        fs::create_dir_all(steering.parent().unwrap()).unwrap();
+        fs::write(&steering, format!("{foreign}{QUERY}")).unwrap();
+        assert!(ply(&root, &["check"]).status.success());
+
+        let out = ply(&root, &["render"]);
+        assert!(out.status.success(), "{out:?}");
+        let written = fs::read_to_string(&steering).unwrap();
+        assert!(written.starts_with(foreign), "{written}");
+        assert!(written.contains("`charge`"), "{written}");
+        assert!(ply(&root, &["render", "--check"]).status.success());
+
+        // Outside a preset's folder, the same file is still an error.
+        fs::write(root.join(DOC), format!("{foreign}{QUERY}")).unwrap();
+        assert!(!ply(&root, &["render"]).status.success());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

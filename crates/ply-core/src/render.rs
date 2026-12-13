@@ -38,7 +38,7 @@ use crate::config::PlyConfig;
 use crate::graph::KnowledgeGraph;
 use crate::lock::LockState;
 use crate::model::Document;
-use crate::parser::{parse_document_str, step_fence};
+use crate::parser::{parse_document_str_with, step_fence};
 use crate::verify::Report;
 
 /// The begin marker that `ply render` writes. Any line that starts with
@@ -800,7 +800,10 @@ fn plan<'r>(
     cx: &ViewContext<'_>,
 ) -> Result<Plan<'r>, Vec<ViewError>> {
     let path = file_key(rel_path);
-    let doc = parse_document_str(rel_path, raw).map_err(|err| {
+    // The rules that the graph read the doc with, so that a doc that `ply check`
+    // accepts renders.
+    let rules = cx.cfg.sources.doc_rules(cx.root);
+    let doc = parse_document_str_with(rel_path, raw, &rules).map_err(|err| {
         vec![ViewError {
             path: path.clone(),
             line: 1,

@@ -263,6 +263,26 @@ fn board_separates_archived_from_deprecated() {
     );
 }
 
+/// In a doc that the Kiro preset reads, `ply check` takes `#[[file:...]]` for
+/// Kiro's own syntax. A page that marked it as an anchor would show an anchor
+/// that the check doesn't report.
+#[test]
+fn kiros_references_are_text_on_the_page_as_in_the_check() {
+    let repo = Repo::new("kiro");
+    let body = "# Pay\n\nSee #[[file:../README.md]] and [[sym:charge]].\n";
+    repo.write("src/lib.rs", "pub fn charge() {}\n");
+    repo.write(".kiro/steering/pay.md", body);
+    repo.write("docs/pay.md", body);
+    let snapshot = repo.snapshot(50);
+
+    for (id, anchors) in [(".kiro/steering/pay", 1), ("docs/pay", 2)] {
+        let doc = snapshot.docs.iter().find(|d| d.id == id).unwrap();
+        assert!(doc.html.contains("file:../README.md"), "{}", doc.html);
+        assert_eq!(doc.html.matches("class=\"anchor ").count(), anchors, "{id}");
+        assert_eq!(doc.anchors, anchors, "{id}");
+    }
+}
+
 /// A cell that averaged its anchors, or showed the first one, would paint a
 /// broken contract the same color as a clean one.
 #[test]

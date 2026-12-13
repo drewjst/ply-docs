@@ -424,6 +424,7 @@ fn doc_views(
                     doc_ids_by_path: &doc_ids_by_path,
                     doc_ids: &doc_ids,
                     regions: live.as_ref().map_or(&[][..], |l| l.views.as_slice()),
+                    preset: doc.preset,
                 },
             );
             let (views, view_errors, regions_not_current) = live

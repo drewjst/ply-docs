@@ -139,8 +139,8 @@ pub fn weakened_settings(
         ));
     }
 
-    let base_rules = base.sources.doc_rules();
-    let head_rules = head.sources.doc_rules();
+    let base_rules = base.sources.doc_rules(repo_root);
+    let head_rules = head.sources.doc_rules(repo_root);
     if base_rules != head_rules {
         out.extend(weakened_source_rules(
             repo_root,
@@ -490,6 +490,28 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("doc root `openspec`"), "{found:?}");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A preset's rules count only for the folders that the repository has. Read
+    /// without them, a branch that turns a preset on would archive docs with no
+    /// finding, and one that writes the same rule out would get a false one.
+    #[test]
+    fn a_presets_rules_are_compared_as_the_repository_has_them() {
+        let root = repo("preset-rules", &["openspec/changes/archive/x/proposal.md"]);
+        let on = "[project]\ndocs = [\"openspec\"]\n";
+        let off = format!("{on}[sources]\npresets = []\n");
+        let found = messages(&root, &off, on);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("`openspec/changes/archive/**` marks 1 doc inactive"),
+            "{found:?}"
+        );
+
+        let written_out =
+            format!("{off}[[sources.rules]]\npath = \"openspec/**\"\nstatus = \"archived\"\n");
+        let found = messages(&root, on, &written_out);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(found.is_empty(), "{found:?}");
     }
 
     /// Ply can't count the docs under a root that it refuses to read. Taking

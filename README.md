@@ -154,7 +154,7 @@ Rules are also how you tell Ply to ignore an area: `lock = false` stops drift ch
 
 ```toml
 [sources]
-presets = ["openspec"]      # the default; set presets = [] to turn it off
+presets = ["openspec", "speckit"]   # optional; leave it out to turn on every preset
 
 [[sources.rules]]
 path = "notes/archive/**"
@@ -162,17 +162,25 @@ status = "archived"
 lock = false                # leave these docs' anchors out of the lock
 ```
 
-The `openspec` preset reads an [OpenSpec](https://github.com/Fission-AI/OpenSpec) folder as follows:
+Ply has a preset for each of three spec-driven tools: [OpenSpec](https://github.com/Fission-AI/OpenSpec), [GitHub Spec Kit](https://github.com/github/spec-kit), and [Kiro](https://kiro.dev/docs/specs/). Each preset is on by default and does nothing in a repository that doesn't use its tool. The presets read the tools' files as follows:
 
-| Path | Read as |
-| :--- | :--- |
-| `openspec/changes/archive/**` | Archived: not locked, left out of agent context, shown in the board's **Archived** column. |
-| `openspec/changes/**` | Proposed and unlocked: in agent context, with anchors resolved but not locked. |
-| `openspec/specs/**/spec.md` | An active, advisory spec. |
+| Preset | Path | Read as |
+| :--- | :--- | :--- |
+| `openspec` | `openspec/changes/archive/**` | Archived: not locked, left out of agent context, shown in the board's **Archived** column. |
+| `openspec` | `openspec/changes/**` | Proposed and unlocked: in agent context, with anchors resolved but not locked. |
+| `openspec` | `openspec/specs/**/spec.md` | An active, advisory spec. |
+| `speckit` | `specs/**/spec.md` | An active, advisory spec. |
+| `speckit` | Other files in `specs/`, and `.specify/memory/**` | An active, advisory doc. |
+| `kiro` | `.kiro/specs/**/requirements.md` and `bugfix.md` | An active, advisory spec. |
+| `kiro` | Other files in `.kiro/specs/`, and `.kiro/steering/**` | An active, advisory doc. |
 
-If `openspec/specs` or `openspec/changes` exists, Ply reads `openspec` along with the default doc roots. If `ply.toml` lists `docs`, Ply reads only what you list: `ply init` adds `openspec` to the list, and `ply check` prints an `N_PRESET_ROOT_NOT_LISTED` note if the list leaves it out. OpenSpec files carry no anchors, so the preset gives you lifecycle and context pruning, not drift checks. Drift checks start when you add anchors to a living spec.
+Without a `ply.toml`, Ply reads these folders along with the default doc roots. It reads `specs/` only if the repository also has `.specify/` and a folder in `specs/` holds a `spec.md`, because other projects use that name too. If `ply.toml` lists `docs`, Ply reads only what you list: `ply init` adds the folders to the list, and `ply check` prints an `N_PRESET_ROOT_NOT_LISTED` note if the list leaves out a preset's folders.
 
-Other spec-driven tools have no preset yet. To use one with Ply, add its folder to `docs`, and describe its layout with rules. For details, see the [doc sources spec](./docs/specs/v0.4.x-doc-sources.md).
+Spec Kit and Kiro don't record that a spec is finished, so Ply reads every one as active. If you retire specs, add a rule with `status = "archived"` for their folder. The tools' files carry no anchors, so a preset alone gives you no drift checks. Drift checks start when you add anchors to a spec.
+
+A `presets` list is exact, so a preset that a later version of Ply adds stays off until you list it. `ply init` leaves the key out. If your `ply.toml` has the line `presets = ["openspec"]` from an earlier build, delete it to turn on the other presets.
+
+To use another tool with Ply, add its folder to `docs`, and describe its layout with rules. For details, see the [doc sources spec](./docs/specs/v0.4.x-doc-sources.md).
 
 ---
 

@@ -153,7 +153,7 @@ mod tests {
             ("e", spec),
         ]);
         let head = graph_under(
-            &cfg.sources.doc_rules(),
+            &cfg.sources.doc_rules(Path::new("/nonexistent")),
             &[
                 ("a", "kind: spec\nstatus: deprecated"),
                 ("b", "kind: spec\nsuperseded_by: e"),

@@ -98,6 +98,32 @@ mod diff {
 
     const PRIVACY: &str = "---\nid: inv/privacy\nkind: invariant\nowners: [\"sec\"]\n---\n# Privacy\n\nNever log secrets.\n";
 
+    /// A preset archives these docs on both sides. If the docs at the base were
+    /// read without its rules, every archived change would be listed as retired
+    /// in the report of every pull request.
+    #[test]
+    fn a_doc_that_a_preset_archives_on_both_sides_is_not_listed() {
+        let config = CONFIG.replace("[\"docs\"]", "[\"docs\", \"openspec\"]");
+        let proposal = "openspec/changes/archive/2025-01-01-pay/proposal.md";
+        let root = repo(
+            "preset-archive",
+            &[
+                ("ply.toml", &config),
+                (proposal, "# Pay\n"),
+                ("docs/old.md", "# Old\n"),
+            ],
+        );
+        write(
+            &root,
+            "docs/old.md",
+            "---\nstatus: deprecated\n---\n# Old\n",
+        );
+        let listed = retired(&root);
+        fs::remove_dir_all(&root).unwrap();
+        // The doc that the branch does retire shows that the base was read.
+        assert_eq!(listed, ["docs/old"]);
+    }
+
     /// The retired rule has no anchor, so its lock record stays the same and no
     /// line of the diff is in its file. Only the report can tell the reviewer, and
     /// it must not open with a note that no rule was touched.

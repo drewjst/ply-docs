@@ -793,7 +793,7 @@ fn truncate_claim(text: &str, max_chars: usize) -> String {
     format!("{}…", text[..cut].trim_end())
 }
 
-fn join_english(parts: &[String]) -> String {
+pub(crate) fn join_english(parts: &[String]) -> String {
     match parts {
         [] => String::new(),
         [a] => a.clone(),
