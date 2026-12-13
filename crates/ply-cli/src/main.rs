@@ -4421,6 +4421,8 @@ mod tests {
         let shared = root.join("shared");
         fs::create_dir_all(&shared).unwrap();
         git(&shared, &["init", "-b", "main"]);
+        git(&shared, &["config", "user.email", "test@example.com"]);
+        git(&shared, &["config", "user.name", "Test"]);
         fs::write(shared.join("pay.md"), "# Pay\n\n[[sym:charge]]\n").unwrap();
         git(&shared, &["add", "-A"]);
         git(&shared, &["commit", "-m", "shared"]);
