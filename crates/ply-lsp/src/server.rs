@@ -378,11 +378,17 @@ impl Server {
                 r.is_empty() || r == "." || rel.starts_with(r)
             })
         };
-        let (docs, code) = match &self.analysis {
-            Some(a) => (a.cfg.doc_roots(&self.root), a.cfg.project.code.clone()),
+        let (docs, code, was_read) = match &self.analysis {
+            Some(a) => (
+                a.cfg.doc_roots(&self.root),
+                a.cfg.project.code.clone(),
+                // A deleted doc can be what made its folder a doc root.
+                a.kg.docs.values().any(|doc| doc.path == rel),
+            ),
             None => return !in_skipped_dir(is_skipped_dir_name),
         };
-        (ext == "md" && under(&docs) && !in_skipped_dir(is_skipped_doc_dir_name))
+        was_read
+            || (ext == "md" && under(&docs) && !in_skipped_dir(is_skipped_doc_dir_name))
             || (ply_ast::lang::for_extension(ext).is_some()
                 && under(&code)
                 && !in_skipped_dir(is_skipped_dir_name))
@@ -1153,6 +1159,27 @@ mod tests {
             assert!(!affects(&format!("src/{dir}/gen.rs")), "code under {dir}/");
         }
         assert!(!affects("docs/node_modules/pkg/README.md"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// `specs/` is a doc root only while a feature folder in it holds a
+    /// `spec.md`. Deleting the last one drops the root, and the diagnostics of
+    /// the feature's other files would otherwise stay in the editor.
+    #[test]
+    fn deleting_the_file_that_makes_a_doc_root_triggers_a_rebuild() {
+        let root = fixture("watch-last-spec");
+        fs::remove_file(root.join("ply.toml")).unwrap();
+        fs::create_dir_all(root.join(".specify")).unwrap();
+        fs::create_dir_all(root.join("specs/001-pay")).unwrap();
+        for file in ["spec.md", "plan.md"] {
+            fs::write(root.join("specs/001-pay").join(file), "# Pay\n").unwrap();
+        }
+        let mut server = Server::new(root.clone());
+        server.analysis = Some(analyze(&root).unwrap());
+        fs::remove_file(root.join("specs/001-pay/spec.md")).unwrap();
+
+        assert!(server.affects_analysis(&root.join("specs/001-pay/spec.md")));
+        assert!(!server.affects_analysis(&root.join("specs/notes.md")));
         fs::remove_dir_all(&root).unwrap();
     }
 
