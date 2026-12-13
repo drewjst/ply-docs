@@ -4,6 +4,7 @@ use ply_ast::SymbolIndex;
 
 use super::*;
 use crate::lock::doc_text_hash;
+use crate::parser::parse_document_str;
 use crate::verify::STALE_REGION;
 
 const CODE: &str = "pub struct Billing;\nimpl Billing {\n    pub fn charge(&self) {}\n    pub fn refund(&self) {}\n}\n#[test]\nfn charges() {}\n";
