@@ -13,7 +13,7 @@ use crate::lock::{
     anchor_key, doc_text_hash, file_target, resolve_anchor, resolved_evidence, FileTarget, Lock,
     LockState, LOCK_PATH,
 };
-use crate::model::{Anchor, AnchorKind, Document, Evidence};
+use crate::model::{Anchor, AnchorKind, Authority, DocKind, Document, Evidence};
 use crate::render::{generated_line_ranges, hidden_regions, RegionState, ViewContext};
 use crate::report::join_english;
 use crate::rules::{HashRules, Standing};
@@ -215,6 +215,7 @@ pub fn verify(
     let mut lockable = 0usize;
     // The rules of each record that passes only because its text is unchanged.
     let mut passed_by_text: Vec<Option<&HashRules>> = Vec::new();
+    let inactive_docs = kg.effective_inactive_docs();
 
     for doc in kg.sorted_docs() {
         let path = doc.path.to_string_lossy().to_string();
@@ -253,6 +254,19 @@ pub fn verify(
                     format!("referenced doc `{sup}` not found"),
                     None,
                 );
+            } else if sup == &doc.id {
+                emit(
+                    &mut report,
+                    Some(Severity::Warning),
+                    "W_INVALID_SUPERSESSION",
+                    1,
+                    Some(sup.clone()),
+                    format!("doc `{}` declares `supersedes` targeting itself", doc.id),
+                    Some(
+                        "remove the self-reference, or set `status` to `deprecated` or `archived` to retire the doc"
+                            .to_string(),
+                    ),
+                );
             } else if let Some(target) = kg.docs.get(sup) {
                 if target.is_binding() && !doc.is_binding() {
                     emit(
@@ -270,6 +284,58 @@ pub fn verify(
                                 .to_string(),
                         ),
                     );
+                } else if !inactive_docs.contains(target.id.as_str()) {
+                    if doc.can_supersede() {
+                        // Only a cycle keeps the target of a doc with standing
+                        // active.
+                        emit(
+                            &mut report,
+                            Some(Severity::Warning),
+                            "W_INVALID_SUPERSESSION",
+                            1,
+                            Some(sup.clone()),
+                            format!(
+                                "`{}` and `{sup}` supersede each other, directly or through other docs, so neither retires the other",
+                                doc.id
+                            ),
+                            Some(
+                                "remove `supersedes` from the older doc".to_string(),
+                            ),
+                        );
+                    } else if doc.is_inactive()
+                        || doc.kind == DocKind::Scratch
+                        || doc.authority == Authority::Ephemeral
+                    {
+                        emit(
+                            &mut report,
+                            Some(Severity::Warning),
+                            "W_INVALID_SUPERSESSION",
+                            1,
+                            Some(sup.clone()),
+                            format!(
+                                "inactive or ephemeral doc `{}` declares `supersedes: [{sup}]` targeting active doc `{sup}`, so it has no effect",
+                                doc.id
+                            ),
+                            Some(
+                                "remove `supersedes`, or retire the target from an active, non-ephemeral doc"
+                                    .to_string(),
+                            ),
+                        );
+                    } else {
+                        let status = format!("{:?}", doc.status).to_lowercase();
+                        emit(
+                            &mut report,
+                            Some(Severity::Note),
+                            "N_DRAFT_SUPERSESSION",
+                            1,
+                            Some(sup.clone()),
+                            format!(
+                                "`{}` is `{status}` and declares `supersedes: [{sup}]`; `{sup}` stays active until `{}` is accepted",
+                                doc.id, doc.id
+                            ),
+                            None,
+                        );
+                    }
                 }
             }
         }
@@ -302,7 +368,7 @@ pub fn verify(
             }
         }
 
-        if !doc.is_inactive() {
+        if !inactive_docs.contains(doc.id.as_str()) {
             if let (Some(status), Some(rule)) = (doc.refused_status, &doc.rule) {
                 let status = format!("{status:?}").to_lowercase();
                 emit(
@@ -950,11 +1016,14 @@ fn push_stale_regions(
     lock: &LockState,
     cfg: &PlyConfig,
 ) {
+    let inactive = kg.effective_inactive_docs();
     let docs: Vec<&Document> = kg
         .sorted_docs()
         .into_iter()
         .filter(|d| {
-            d.is_binding() && !d.is_inactive() && !generated_line_ranges(&d.body).is_empty()
+            d.is_binding()
+                && !inactive.contains(d.id.as_str())
+                && !generated_line_ranges(&d.body).is_empty()
         })
         .collect();
     if docs.is_empty() {
@@ -2631,6 +2700,108 @@ mod tests {
         ];
         let report = run(docs, CODE, &acked(docs, CODE));
         assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+
+    /// One-way `supersedes` retires the target across verification and locking,
+    /// matching `compile_context`, so broken anchors in a superseded doc stop
+    /// failing checks once acknowledged.
+    #[test]
+    fn one_way_supersedes_skips_anchor_verification_and_lock_records() {
+        let old = "---\nid: spec/old\nkind: spec\n---\n# Old\n\n[[sym:MissingSymbol]]\n";
+        let new = "---\nid: adr/new\nkind: adr\nsupersedes:\n  - spec/old\n---\n# New\n";
+        let docs: &[(&str, &str)] = &[("docs/specs/old.md", old), ("docs/adrs/new.md", new)];
+        let lock = build_lock(Path::new("/nonexistent"), &graph(docs), &index(CODE));
+        assert!(lock.binds.is_empty());
+        let report = run(docs, CODE, &LockState::Loaded(lock));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+
+    /// Inactive, scratch, ephemeral, or self-referencing docs emit
+    /// `W_INVALID_SUPERSESSION` when they declare `supersedes` against an
+    /// active target, while drafts and proposals emit a non-blocking note so
+    /// strict checks still pass until they are accepted.
+    #[test]
+    fn invalid_and_draft_supersessions_are_reported_at_matching_severity() {
+        let live = "---\nid: spec/live\nkind: spec\n---\n# Live\n\n[[sym:Billing::charge]]\n";
+        for (name, extra) in [
+            ("scratch", "kind: scratch\nsupersedes: [spec/live]\n"),
+            ("view", "kind: view\nsupersedes: [spec/live]\n"),
+            (
+                "archived",
+                "kind: adr\nstatus: archived\nsupersedes: [spec/live]\n",
+            ),
+            ("self", "kind: spec\nsupersedes: [other/x]\n"),
+        ] {
+            let other = format!("---\nid: other/x\n{extra}---\n# Other\n");
+            let docs: &[(&str, &str)] = &[("docs/specs/live.md", live), ("docs/other.md", &other)];
+            let report = run(docs, CODE, &acked(docs, CODE));
+            assert!(
+                report.has("W_INVALID_SUPERSESSION"),
+                "{name}: {:?}",
+                report.diagnostics
+            );
+            assert!(!report.passes(true), "{name}");
+        }
+
+        for status in ["draft", "proposed"] {
+            let draft = format!(
+                "---\nid: spec/next\nkind: spec\nstatus: {status}\nsupersedes: [spec/live]\n---\n# Next\n"
+            );
+            let docs: &[(&str, &str)] =
+                &[("docs/specs/live.md", live), ("docs/specs/next.md", &draft)];
+            let report = run(docs, CODE, &acked(docs, CODE));
+            assert!(
+                report.has("N_DRAFT_SUPERSESSION"),
+                "{status}: {:?}",
+                report.diagnostics
+            );
+            assert!(report.passes(true), "{status}: {:?}", report.diagnostics);
+        }
+
+        // Docs that supersede each other both stay checked, and each is
+        // reported, so a cycle can't take a broken anchor out of the check.
+        let a = "---\nid: inv/a\nkind: invariant\nsupersedes: [inv/b]\n---\n# A\n\n[[sym:MissingSymbol]]\n";
+        let b = "---\nid: inv/b\nkind: invariant\nsupersedes: [inv/a]\n---\n# B\n";
+        let docs: &[(&str, &str)] = &[("docs/a.md", a), ("docs/b.md", b)];
+        let report = run(docs, CODE, &acked(docs, CODE));
+        let reported: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "W_INVALID_SUPERSESSION")
+            .filter_map(|d| d.doc.as_deref())
+            .collect();
+        assert_eq!(reported, ["inv/a", "inv/b"]);
+        assert!(report.has("E_BROKEN_ANCHOR"), "{:?}", report.diagnostics);
+
+        // Valid historical chain `v3 -> v2 (superseded) -> v1` emits no warning.
+        let v1 = "---\nid: adr/v1\nkind: adr\n---\n# V1\n";
+        let v2 = "---\nid: adr/v2\nkind: adr\nstatus: superseded\nsuperseded_by: adr/v3\nsupersedes: [adr/v1]\n---\n# V2\n";
+        let v3 = "---\nid: adr/v3\nkind: adr\nsupersedes: [adr/v2]\n---\n# V3\n";
+        let docs: &[(&str, &str)] = &[
+            ("docs/adrs/v1.md", v1),
+            ("docs/adrs/v2.md", v2),
+            ("docs/adrs/v3.md", v3),
+        ];
+        let report = run(docs, CODE, &acked(docs, CODE));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    }
+
+    /// Flipping `export` or changing `version` on a binding contract alters the
+    /// published contract surface, so `verify` must report `W_INTENT_CHANGED`.
+    #[test]
+    fn changing_export_or_version_on_binding_doc_emits_intent_changed() {
+        let base = "---\nid: contract/pay\nkind: contract\n---\n# Pay\n";
+        let lock = acked(&[("docs/pay.md", base)], CODE);
+
+        let exported = "---\nid: contract/pay\nkind: contract\nexport: true\n---\n# Pay\n";
+        let report = run(&[("docs/pay.md", exported)], CODE, &lock);
+        assert!(report.has("W_INTENT_CHANGED"), "{:?}", report.diagnostics);
+
+        let lock_exported = acked(&[("docs/pay.md", exported)], CODE);
+        let versioned =
+            "---\nid: contract/pay\nkind: contract\nexport: true\nversion: \"2.0.0\"\n---\n# Pay\n";
+        let report = run(&[("docs/pay.md", versioned)], CODE, &lock_exported);
+        assert!(report.has("W_INTENT_CHANGED"), "{:?}", report.diagnostics);
     }
 
     /// A doc often cites the same symbol in several places. One broken

@@ -189,8 +189,11 @@ fn register_watchers() -> Request {
 }
 
 /// The workspace folder the editor sent, else `default_root`, then the
-/// nearest ancestor that holds `ply.toml`. The path is kept as the editor
-/// spelled it, so the URIs that the server publishes match the editor's.
+/// nearest ancestor inside the same git repository that holds `ply.toml`.
+/// Stops at the first `.git` entry so a git worktree or checkout without
+/// `ply.toml` never binds to an unrelated `ply.toml` in a parent directory.
+/// The path is kept as the editor spelled it, so the URIs that the server
+/// publishes match the editor's.
 fn workspace_root(params: &InitializeParams, default_root: &Path) -> PathBuf {
     #[expect(
         deprecated,
@@ -205,10 +208,15 @@ fn workspace_root(params: &InitializeParams, default_root: &Path) -> PathBuf {
         .or(root_uri)
         .and_then(|uri| uri_to_path(uri.as_str()))
         .unwrap_or_else(|| default_root.to_path_buf());
+    for dir in start.ancestors() {
+        if dir.join("ply.toml").is_file() {
+            return dir.to_path_buf();
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
     start
-        .ancestors()
-        .find(|dir| dir.join("ply.toml").is_file())
-        .map_or(start.clone(), Path::to_path_buf)
 }
 
 struct Analysis {
@@ -1194,5 +1202,27 @@ mod tests {
             Path::new("c:/src/lib.rs")
         );
         assert_eq!(uri_to_path("untitled:Untitled-1"), None);
+    }
+
+    /// A git worktree or nested checkout without `ply.toml` must not climb
+    /// past its `.git` boundary into an ancestor directory's `ply.toml`.
+    #[test]
+    fn workspace_root_stops_at_git_boundary_instead_of_climbing_to_parent_ply_toml() {
+        let base = std::env::temp_dir().join(format!("ply-lsp-worktree-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let wt = base.join("worktrees/feature");
+        let sub = wt.join("src");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(base.join("ply.toml"), "[project]\nname = \"parent\"\n").unwrap();
+        // Worktrees have a `.git` file; normal checkouts have a `.git` directory.
+        fs::write(wt.join(".git"), "gitdir: ../../.git/worktrees/feature\n").unwrap();
+
+        let params = InitializeParams::default();
+        assert_eq!(workspace_root(&params, &sub), sub);
+
+        // Once the worktree itself holds `ply.toml`, walking up finds it inside `.git`.
+        fs::write(wt.join("ply.toml"), "[project]\nname = \"wt\"\n").unwrap();
+        assert_eq!(workspace_root(&params, &sub), wt);
+        fs::remove_dir_all(&base).unwrap();
     }
 }

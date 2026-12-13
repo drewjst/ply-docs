@@ -1123,6 +1123,19 @@ fn read_dir_bytes(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+#[test]
+fn a_rebuild_leaves_unrelated_temporary_files_alone() {
+    let repo = Repo::with_config("rebuild-temp");
+    let site = repo.root.join("site");
+    build_site(&repo.root, &site).unwrap();
+    repo.write("site/app.js.ply-tmp", "unsaved work");
+    build_site(&repo.root, &site).unwrap();
+    assert_eq!(
+        fs::read_to_string(site.join("app.js.ply-tmp")).unwrap(),
+        "unsaved work"
+    );
+}
+
 /// A team that commits or publishes the export reviews it as a diff. If two
 /// builds of one tree differed, every build would look like a change.
 #[test]

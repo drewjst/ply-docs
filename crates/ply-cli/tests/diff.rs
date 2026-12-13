@@ -1,0 +1,342 @@
+//! End-to-end tests for how `ply diff` names the docs that a branch retires.
+//! Each one is about a doc that leaves force through an edit somewhere else,
+//! which no other finding names.
+
+// Helpers sit in a `cfg(test)` module so that the workspace lint that bans
+// `unwrap` in shipped code treats them as test code.
+#[cfg(test)]
+mod diff {
+    use std::env;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{self, Command, Output};
+
+    use serde_json::{json, Value};
+
+    const CONFIG: &str = "[project]\nname = \"fixture\"\ndocs = [\"docs\"]\ncode = [\"src\"]\n";
+
+    fn write(root: &Path, path: &str, text: &str) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn init(root: &Path) {
+        git(root, &["init", "-b", "main"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        git(root, &["config", "user.name", "Test"]);
+    }
+
+    fn commit(root: &Path) {
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-m", "change"]);
+    }
+
+    /// A repository whose `main` holds `files`, with the branch `feature` checked out.
+    fn repo(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = env::temp_dir().join(format!("ply-diff-{name}-{}", process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        write(&root, "ply.toml", CONFIG);
+        write(&root, "src/lib.rs", "pub fn charge() {}\n");
+        for (path, text) in files {
+            write(&root, path, text);
+        }
+        init(&root);
+        commit(&root);
+        git(&root, &["checkout", "-b", "feature"]);
+        root
+    }
+
+    fn ply(root: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_ply"))
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn stdout(root: &Path, args: &[&str]) -> String {
+        let out = ply(root, args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn report(root: &Path) -> Value {
+        serde_json::from_str(&stdout(root, &["diff", "main", "--format", "json"])).unwrap()
+    }
+
+    /// The IDs of the docs that the report lists as retired.
+    fn retired(root: &Path) -> Vec<String> {
+        let report = report(root);
+        assert_eq!(report.get("retired_unknown"), None, "{report}");
+        let listed = report.get("retired").and_then(Value::as_array);
+        (listed.into_iter().flatten())
+            .map(|doc| doc["doc"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    const PRIVACY: &str = "---\nid: inv/privacy\nkind: invariant\nowners: [\"sec\"]\n---\n# Privacy\n\nNever log secrets.\n";
+
+    /// A preset archives these docs on both sides. If the docs at the base were
+    /// read without its rules, every archived change would be listed as retired
+    /// in the report of every pull request.
+    #[test]
+    fn a_doc_that_a_preset_archives_on_both_sides_is_not_listed() {
+        let config = CONFIG.replace("[\"docs\"]", "[\"docs\", \"openspec\"]");
+        let proposal = "openspec/changes/archive/2025-01-01-pay/proposal.md";
+        let root = repo(
+            "preset-archive",
+            &[
+                ("ply.toml", &config),
+                (proposal, "# Pay\n"),
+                ("docs/old.md", "# Old\n"),
+            ],
+        );
+        write(
+            &root,
+            "docs/old.md",
+            "---\nstatus: deprecated\n---\n# Old\n",
+        );
+        let listed = retired(&root);
+        fs::remove_dir_all(&root).unwrap();
+        // The doc that the branch does retire shows that the base was read.
+        assert_eq!(listed, ["docs/old"]);
+    }
+
+    /// The retired rule has no anchor, so its lock record stays the same and no
+    /// line of the diff is in its file. Only the report can tell the reviewer, and
+    /// it must not open with a note that no rule was touched.
+    #[test]
+    fn a_rule_that_another_doc_retires_is_named_in_every_format() {
+        let root = repo("every-format", &[("docs/privacy.md", PRIVACY)]);
+        write(
+        &root,
+        "docs/new.md",
+        "---\nid: inv/new\nkind: invariant\nsupersedes: [inv/privacy]\n---\n# New\n\nLog less.\n",
+    );
+        assert!(ply(&root, &["ack"]).status.success());
+
+        let text = stdout(&root, &["diff", "main"]);
+        let summary = root.join("summary.md");
+        let markdown = stdout(
+            &root,
+            &[
+                "diff",
+                "main",
+                "--format",
+                "markdown",
+                "--summary-out",
+                summary.to_str().unwrap(),
+            ],
+        );
+        let summary = fs::read_to_string(&summary).unwrap();
+        let json = report(&root);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(
+        text.contains("docs retired since `main`:\n  inv/privacy: `inv/new` lists it in `supersedes` [binding]\n"),
+        "{text}"
+    );
+        for markdown in [markdown, summary] {
+            assert!(markdown.starts_with("> [!CAUTION]\n"), "{markdown}");
+            assert!(markdown.contains("1 binding rule retired"), "{markdown}");
+            assert!(markdown.contains("#### Docs retired (1)"), "{markdown}");
+            assert!(
+            markdown.contains("| **Privacy**<br><sub>`docs/privacy.md` · binding</sub> | `inv/new` lists it in `supersedes` | `sec` |"),
+            "{markdown}"
+        );
+        }
+        assert_eq!(
+            json["retired"],
+            json!([{
+                "doc": "inv/privacy",
+                "is_binding": true,
+                "cause": { "by": "supersedes", "doc": "inv/new" },
+            }])
+        );
+    }
+
+    /// The listing is for the reviewer. Retiring a doc is a normal change, so it
+    /// fails no gate by itself.
+    #[test]
+    fn a_retired_doc_is_listed_and_fails_no_gate() {
+        let root = repo(
+            "gates",
+            &[("docs/old.md", "---\nid: spec/old\n---\n# Old\n")],
+        );
+        write(
+            &root,
+            "docs/old.md",
+            "---\nid: spec/old\nstatus: archived\n---\n# Old\n",
+        );
+        let listed = retired(&root);
+        let markdown = stdout(&root, &["diff", "main", "--format", "markdown"]);
+        let gates = ["errors", "binding", "strict"].map(|gate| {
+            ply(&root, &["diff", "main", "--fail-on", gate])
+                .status
+                .code()
+        });
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(listed, ["spec/old"]);
+        assert_eq!(gates, [Some(0); 3]);
+        // Nobody ran `ply ack`, so the comment must not say that the author did.
+        assert!(
+            markdown.contains("No binding rules affected — 1 reference doc retired"),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("acknowledged by"), "{markdown}");
+    }
+
+    /// The base is read under its own `ply.toml`. Under the branch's, the doc that
+    /// supersedes would count as accepted on both sides.
+    #[test]
+    fn a_path_rule_that_puts_a_supersession_in_force_names_the_doc_that_it_retires() {
+        let rules = |status: &str| {
+            format!("{CONFIG}\n[[sources.rules]]\npath = \"docs/next/**\"\nstatus = \"{status}\"\n")
+        };
+        let root = repo(
+            "rule",
+            &[
+                ("ply.toml", &rules("proposed")),
+                ("docs/old.md", "---\nid: spec/old\n---\n# Old\n"),
+                (
+                    "docs/next/new.md",
+                    "---\nid: spec/new\nsupersedes: [spec/old]\n---\n# New\n",
+                ),
+            ],
+        );
+        let before = retired(&root);
+        write(&root, "ply.toml", &rules("active"));
+        let after = retired(&root);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(before.is_empty(), "{before:?}");
+        assert_eq!(after, ["spec/old"]);
+    }
+
+    /// The earlier text of a doc that moved is at its earlier path. A doc that the
+    /// branch deletes isn't retired.
+    #[test]
+    fn a_doc_that_moves_and_retires_is_compared_with_its_earlier_file() {
+        let body = "Keep the ledger balanced at all times, and never round a total.\n".repeat(8);
+        let doc = |status: &str| format!("---\nid: spec/ledger\n{status}---\n# Ledger\n\n{body}");
+        let root = repo(
+            "moved",
+            &[
+                ("docs/ledger.md", &doc("")),
+                ("docs/gone.md", "---\nid: spec/gone\n---\n# Gone\n"),
+            ],
+        );
+        git(&root, &["mv", "docs/ledger.md", "docs/archive.md"]);
+        write(&root, "docs/archive.md", &doc("status: archived\n"));
+        fs::remove_file(root.join("docs/gone.md")).unwrap();
+        commit(&root);
+        let listed = retired(&root);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(listed, ["spec/ledger"]);
+    }
+
+    /// Git doesn't list a file that nobody added, so Ply must not take it for a
+    /// doc that was at the base: the rule would look retired on both sides.
+    #[test]
+    fn a_doc_that_git_does_not_track_yet_counts_as_new() {
+        let root = repo("untracked", &[("docs/privacy.md", PRIVACY)]);
+        write(
+            &root,
+            "docs/new.md",
+            "---\nid: inv/new\nkind: invariant\nsupersedes: [inv/privacy]\n---\n# New\n",
+        );
+        let untracked = retired(&root);
+        commit(&root);
+        let committed = retired(&root);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(untracked, ["inv/privacy"]);
+        assert_eq!(committed, untracked);
+    }
+
+    /// Git lists a submodule without its files, and its docs were in force at the
+    /// base like any other.
+    #[test]
+    fn a_doc_in_a_submodule_that_the_branch_retires_is_listed() {
+        let root = repo(
+            "submodule",
+            &[(
+                "ply.toml",
+                &CONFIG.replace("[\"docs\"]", "[\"docs\", \"shared\"]"),
+            )],
+        );
+        let shared = root.join("shared");
+        write(&shared, "pay.md", "---\nid: spec/pay\n---\n# Pay\n");
+        init(&shared);
+        commit(&shared);
+        commit(&root);
+        git(&root, &["branch", "-f", "main", "feature"]);
+        write(
+            &root,
+            "docs/new.md",
+            "---\nid: spec/new\nsupersedes: [spec/pay]\n---\n# New\n",
+        );
+        let listed = retired(&root);
+
+        // The earlier text is in the submodule's own history, which Ply
+        // doesn't read. The spec states this limit.
+        fs::remove_file(root.join("docs/new.md")).unwrap();
+        let archived = "---\nid: spec/pay\nstatus: archived\n---\n# Pay\n";
+        write(&shared, "pay.md", archived);
+        commit(&shared);
+        let by_update = retired(&root);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(listed, ["spec/pay"]);
+        assert!(by_update.is_empty(), "{by_update:?}");
+    }
+
+    /// An empty list would tell the reviewer that no rule left force, so a
+    /// comparison that fails has to say so, in every format.
+    #[test]
+    fn a_base_that_ply_cannot_compare_is_never_reported_as_clean() {
+        let twin = "---\nid: spec/twin\n---\n# Twin\n";
+        let root = repo("unknown", &[("docs/a.md", twin), ("docs/b.md", twin)]);
+        write(&root, "docs/b.md", "---\nid: spec/other\n---\n# Other\n");
+        let text = stdout(&root, &["diff", "main"]);
+        let markdown = stdout(&root, &["diff", "main", "--format", "markdown"]);
+        let json = report(&root);
+        let strict = ply(&root, &["diff", "main", "--fail-on", "strict"]);
+        fs::remove_dir_all(&root).unwrap();
+
+        for report in [&text, &markdown] {
+            assert!(
+                report.contains("couldn't tell which docs this change retires: duplicate doc id"),
+                "{report}"
+            );
+        }
+        assert!(!markdown.contains("All clear"), "{markdown}");
+        assert!(
+            !markdown.contains("No binding rules affected"),
+            "{markdown}"
+        );
+        assert!(json["retired_unknown"].is_string(), "{json}");
+        assert_eq!(strict.status.code(), Some(0));
+    }
+}

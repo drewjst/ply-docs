@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// The version of the rules in [`crate::lock::doc_text_hash`]. Raise it when
 /// the same doc gets another hash.
-const DOC_VERSION: u32 = 1;
+const DOC_VERSION: u32 = 2;
 /// The version of the rules in [`crate::lock::file_content_hash`]. Raise it
 /// when the same bytes get another hash.
 const FILE_VERSION: u32 = 1;

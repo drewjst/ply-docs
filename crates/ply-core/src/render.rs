@@ -1099,11 +1099,8 @@ pub fn write_rendered(root: &Path, render: &RepoRender) -> Result<Vec<PathBuf>> 
     }
     let mut written = Vec::new();
     for doc in render.docs.iter().filter(|d| d.changed()) {
-        let abs = root.join(&doc.path);
-        let tmp = abs.with_extension("md.ply-render.tmp");
-        fs::write(&tmp, &doc.rendered)
-            .with_context(|| format!("failed to write {}", tmp.display()))?;
-        fs::rename(&tmp, &abs).with_context(|| format!("failed to replace {}", abs.display()))?;
+        crate::write_atomic(root, &doc.path, doc.rendered.as_bytes())
+            .with_context(|| format!("failed to replace {}", root.join(&doc.path).display()))?;
         written.push(doc.path.clone());
     }
     Ok(written)

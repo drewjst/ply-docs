@@ -1,3 +1,4 @@
+mod atomic_write;
 pub mod config;
 pub mod config_diff;
 pub mod graph;
@@ -6,12 +7,14 @@ pub mod model;
 pub mod parser;
 pub mod render;
 pub mod report;
+pub mod retired;
 pub mod rule_edit;
 pub mod rules;
 pub mod sources;
 pub mod tracked;
 pub mod verify;
 
+pub use atomic_write::write_atomic;
 pub use config::PlyConfig;
 pub use graph::{CompiledContext, ContextSlice, KnowledgeGraph, OmittedDoc};
 pub use lock::{
@@ -27,6 +30,7 @@ pub use report::{
     render_pr_markdown, render_pr_markdown_with, unified_diff, unified_diff_paths, DriftEvidence,
     DriftStatus, FailOn, PrReport, PrReportCounts, RenderOptions, UnacknowledgedItem,
 };
+pub use retired::{retired_docs, RetiredBy, RetiredDoc};
 pub use rule_edit::{Passage, RuleEdit};
 pub use rules::HashRules;
 pub use sources::{DocRule, DocRules, Preset, SourcesConfig};

@@ -9,7 +9,7 @@
   const { D, $, el, fmt, list, auth, KIND, blob, docsById, docsByNode, nodesByFile, filesByPath } = P;
   const view = $('#view-context');
   const q = (sel) => view.querySelector(sel);
-  const anchoring = (f) => f.slices.filter((s) => s.reason !== 'repo-wide invariant');
+  const anchoring = (f) => f.slices.filter((s) => !s.reason.startsWith('repo-wide '));
   const DEFAULT = 'crates/ply-core/src/graph.rs';
 
   let current = null;
@@ -75,7 +75,7 @@
     const got = anchoring(f);
     const n = got.length + f.omitted.length;
     const inv = f.slices.length - got.length;
-    const invText = `${inv === 1 ? 'the repo-wide invariant' : `the ${inv} repo-wide invariants`} that every bundle carries`;
+    const invText = `${inv === 1 ? 'the repo-wide rule' : `the ${inv} repo-wide rules`} that every bundle carries`;
     let head;
     if (!n) head = 'No doc anchors code in this file.';
     else if (!f.omitted.length) head = `An agent that edits this file gets ${n === 1 ? 'the one doc' : `all ${n} docs`} that ${n === 1 ? 'anchors' : 'anchor'} it.`;
@@ -194,7 +194,7 @@
   // People column
 
   function why(reason) {
-    if (reason === 'repo-wide invariant') return el('p', { class: 'why', text: 'Every bundle carries it, because it is a repo-wide invariant.' });
+    if (reason.startsWith('repo-wide ')) return el('p', { class: 'why', text: `Every bundle carries it, because it is a ${reason}.` });
     const names = [...reason.matchAll(/anchors `([^`]+)`/g)].map((m) => m[1]);
     if (!names.length) return el('p', { class: 'why', text: reason });
     const shown = names.slice(0, 4);

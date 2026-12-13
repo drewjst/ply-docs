@@ -43,6 +43,38 @@ mod render {
         fs::read_to_string(root.join(DOC)).unwrap()
     }
 
+    #[test]
+    fn render_leaves_an_existing_temporary_file_alone() {
+        let root = fixture("collision");
+        let other = root.join("docs/billing.md.ply-render.tmp");
+        fs::write(&other, "unsaved work").unwrap();
+        assert!(ply(&root, &["render"]).status.success());
+        assert!(doc(&root).contains("`charge`"));
+        assert_eq!(fs::read_to_string(other).unwrap(), "unsaved work");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A regenerated table must not make a private document readable by others.
+    #[cfg(unix)]
+    #[test]
+    fn render_preserves_the_documents_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = fixture("private");
+        let path = root.join(DOC);
+        for mode in [0o600, 0o640, 0o755] {
+            fs::write(&path, QUERY).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(ply(&root, &["render"]).status.success());
+            assert!(doc(&root).contains("`charge`"));
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// A committed region that no longer matches the code must fail the check,
     /// or an inventory drifts as silently as a hand-written one.
     #[test]

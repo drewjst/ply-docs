@@ -1,8 +1,10 @@
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
+use petgraph::graphmap::DiGraphMap;
 use ply_ast::{is_within, path_matches, Resolution, SymbolIndex};
 
 /// Directories skipped when walking documentation roots (keeps `docs/build/` or `docs/vendor/` intact
@@ -25,7 +27,7 @@ use walkdir::WalkDir;
 
 use crate::config::PlyConfig;
 use crate::lock::{anchor_key, resolve_anchor, resolved_evidence};
-use crate::model::{AnchorKind, Authority, DocKind, Document, Evidence};
+use crate::model::{AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 use crate::parser::parse_document_with;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,7 +104,7 @@ pub struct KnowledgeGraph {
 ///
 /// A root or a linked `.md` file that resolves outside `repo_root`, and a
 /// folder that can't be read, are errors.
-pub(crate) fn doc_files(repo_root: &Path, doc_roots: &[String]) -> Result<Vec<PathBuf>> {
+pub fn doc_files(repo_root: &Path, doc_roots: &[String]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let canonical_root = repo_root.canonicalize().ok();
     let inside = |path: &Path| {
@@ -149,6 +151,21 @@ pub(crate) fn doc_files(repo_root: &Path, doc_roots: &[String]) -> Result<Vec<Pa
         }
     }
     Ok(files)
+}
+
+/// Whether [`doc_files`] reads a file at `path`, which is relative to the
+/// repository. It tells for a file that isn't on disk, such as one in git.
+pub fn is_doc_path(path: &Path, doc_roots: &[String]) -> bool {
+    path.extension().is_some_and(|ext| ext == "md")
+        && doc_roots.iter().any(|root| {
+            let below_root = (Path::new(root).components())
+                .filter(|part| matches!(part, Component::Normal(_)))
+                .count();
+            let skipped = (path.parent().into_iter().flat_map(Path::components))
+                .skip(below_root)
+                .any(|dir| is_skipped_doc_dir_name(&dir.as_os_str().to_string_lossy()));
+            path_matches(path, root) && !skipped
+        })
 }
 
 impl KnowledgeGraph {
@@ -203,6 +220,97 @@ impl KnowledgeGraph {
         let mut docs: Vec<&Document> = self.docs.values().collect();
         docs.sort_by(|a, b| a.id.cmp(&b.id));
         docs
+    }
+
+    /// Every doc ID that is inactive: either marked inactive in its own
+    /// frontmatter or path rule, or retired by an authorized `supersedes:`
+    /// chain rooted at a doc with [`Document::can_supersede`] standing.
+    ///
+    /// Non-binding docs cannot retire binding docs, and docs that supersede
+    /// themselves or each other retire nothing. Chains traverse `superseded`
+    /// intermediates so `v3 -> v2 -> v1` does not resurrect `v1` without
+    /// letting orphaned archived, scratch, ephemeral, draft, or proposed docs
+    /// retire active docs.
+    pub fn effective_inactive_docs(&self) -> HashSet<&str> {
+        self.docs
+            .values()
+            .filter(|d| d.is_inactive())
+            .map(|d| d.id.as_str())
+            .chain(self.superseders().into_keys())
+            .collect()
+    }
+
+    /// Each doc that a `supersedes:` chain retires, with the doc that names
+    /// it. When several do, the one with the smallest ID stands for them.
+    pub(crate) fn superseders(&self) -> HashMap<&str, &str> {
+        let mut superseders: HashMap<&str, &str> = HashMap::new();
+
+        let may_relay = |doc: &Document| {
+            doc.kind != DocKind::Scratch
+                && doc.authority != Authority::Ephemeral
+                && !matches!(
+                    doc.status,
+                    DocStatus::Draft
+                        | DocStatus::Proposed
+                        | DocStatus::Deprecated
+                        | DocStatus::Archived
+                )
+        };
+
+        // An edge leads from a doc to one that it retires. A `superseded_by`
+        // link is the same edge written on the other end, so an active root
+        // `v3` reaches `v2` even when only `v2` names the other.
+        let mut retires: DiGraphMap<&str, ()> = DiGraphMap::new();
+        for doc in self.docs.values() {
+            let replaced = doc.supersedes.iter().map(|old| (&doc.id, old));
+            let replaced_by = doc.superseded_by.iter().map(|new| (new, &doc.id));
+            for (new, old) in replaced.chain(replaced_by) {
+                let (Some(new), Some(old)) = (self.docs.get(new), self.docs.get(old)) else {
+                    continue;
+                };
+                if may_relay(new) && (new.is_binding() || !old.is_binding()) {
+                    retires.add_edge(new.id.as_str(), old.id.as_str(), ());
+                }
+            }
+        }
+
+        // Docs on a cycle, which includes a doc that names itself, would
+        // retire each other and leave no doc in force, so an edge inside a
+        // cycle retires nothing. `verify` reports it.
+        let cycle_of: HashMap<&str, usize> = kosaraju_scc(&retires)
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, ids)| ids.into_iter().map(move |id| (id, i)))
+            .collect();
+
+        let mut queue: VecDeque<&str> = self
+            .docs
+            .values()
+            .filter(|d| d.can_supersede())
+            .map(|d| d.id.as_str())
+            .collect();
+        let mut visited: HashSet<&str> = queue.iter().copied().collect();
+        while let Some(new) = queue.pop_front() {
+            for old in retires.neighbors(new) {
+                if cycle_of.get(new) == cycle_of.get(old) {
+                    continue;
+                }
+                superseders
+                    .entry(old)
+                    .and_modify(|by| *by = new.min(by))
+                    .or_insert(new);
+                if visited.insert(old) {
+                    queue.push_back(old);
+                }
+            }
+        }
+
+        superseders
+    }
+
+    /// True when `id` is effectively inactive under [`Self::effective_inactive_docs`].
+    pub fn is_doc_inactive(&self, id: &str) -> bool {
+        self.effective_inactive_docs().contains(id)
     }
 
     fn intern(&mut self, key: String, node: GraphNode) -> NodeIndex {
@@ -307,17 +415,7 @@ impl KnowledgeGraph {
             always: bool,
         }
 
-        let mut superseded_by_other: HashSet<&str> = HashSet::new();
-        for other in self.docs.values() {
-            for target_id in &other.supersedes {
-                if let Some(target_doc) = self.docs.get(target_id) {
-                    if target_doc.is_binding() && !other.is_binding() {
-                        continue;
-                    }
-                }
-                superseded_by_other.insert(target_id.as_str());
-            }
-        }
+        let inactive_docs = self.effective_inactive_docs();
 
         let mut pruned_inactive_docs = 0usize;
         let mut excluded_docs = 0usize;
@@ -325,7 +423,7 @@ impl KnowledgeGraph {
         let mut candidates: Vec<Candidate> = Vec::new();
 
         for doc in self.sorted_docs() {
-            if doc.is_inactive() || superseded_by_other.contains(doc.id.as_str()) {
+            if inactive_docs.contains(doc.id.as_str()) {
                 pruned_inactive_docs += 1;
                 continue;
             }
@@ -488,6 +586,44 @@ mod tests {
 
     fn doc(id: &str, kind: &str, extra: &str, body: &str) -> String {
         format!("---\nid: {id}\nkind: {kind}\n{extra}---\n# {id}\n\n{body}\n")
+    }
+
+    /// `ply diff` picks the docs of an earlier commit by path. If it picked
+    /// other files than the walk does, a doc could look added or retired.
+    #[test]
+    fn a_doc_path_is_one_that_the_walk_reads() {
+        let root = std::env::temp_dir().join(format!("ply-doc-path-{}", std::process::id()));
+        let files = [
+            "README.md",
+            "docs/a.md",
+            "docs/notes.txt",
+            "docs/.md",
+            "docs/UPPER.MD",
+            "docs/build/b.md",
+            "docs/target/c.md",
+            "docs/deep/node_modules/d.md",
+            "docs-old/e.md",
+            "target/f.md",
+        ];
+        for file in files {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "# T\n").unwrap();
+        }
+        let mut read = Vec::new();
+        for doc_root in [".", "docs", "./docs/", "docs/target", "docs/a.md", "none"] {
+            let roots = [doc_root.to_string()];
+            let walked: HashSet<PathBuf> = (doc_files(&root, &roots).unwrap().iter())
+                .map(|file| file.strip_prefix(&root).unwrap().to_path_buf())
+                .collect();
+            let picked: HashSet<PathBuf> = (files.iter().map(PathBuf::from))
+                .filter(|file| is_doc_path(file, &roots))
+                .collect();
+            assert_eq!(picked, walked, "{doc_root}");
+            read.push(walked.len());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(read, [4, 2, 2, 1, 1, 0]);
     }
 
     fn compile(docs: &[(&str, &str)], budget: usize) -> CompiledContext {
@@ -940,6 +1076,194 @@ mod tests {
         // so non-binding `adr/new` cannot silently suppress it.
         assert_eq!(ids(&ctx), vec!["inv/live", "adr/new"]);
         assert_eq!(ctx.pruned_inactive_docs, 1);
+    }
+
+    /// Drafts, proposals, scratch notes, ephemeral views, archived/deprecated
+    /// docs, and self-supersession must not retire an active doc.
+    #[test]
+    fn unauthorized_or_inactive_docs_cannot_supersede_active_docs() {
+        let live = doc("spec/live", "spec", "", "[[sym:Billing::charge]]");
+        for (name, kind, extra) in [
+            ("draft", "spec", "status: draft\nsupersedes: [spec/live]\n"),
+            (
+                "proposed",
+                "spec",
+                "status: proposed\nsupersedes: [spec/live]\n",
+            ),
+            ("scratch", "scratch", "supersedes: [spec/live]\n"),
+            ("view", "view", "supersedes: [spec/live]\n"),
+            (
+                "archived",
+                "adr",
+                "status: archived\nsupersedes: [spec/live]\n",
+            ),
+            (
+                "deprecated",
+                "adr",
+                "status: deprecated\nsupersedes: [spec/live]\n",
+            ),
+            (
+                "orphaned-superseded",
+                "adr",
+                "status: superseded\nsupersedes: [spec/live]\n",
+            ),
+        ] {
+            let other = doc("other/x", kind, extra, "[[sym:Billing::charge]]");
+            let kg = graph(&[("docs/specs/live.md", &live), ("docs/other.md", &other)]);
+            assert!(
+                !kg.is_doc_inactive("spec/live"),
+                "{name} must not retire spec/live"
+            );
+        }
+
+        // Self-supersession does not retire the doc itself.
+        let self_sup = doc(
+            "spec/self",
+            "spec",
+            "supersedes: [spec/self]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let kg = graph(&[("docs/specs/self.md", &self_sup)]);
+        assert!(!kg.is_doc_inactive("spec/self"));
+    }
+
+    /// Docs that supersede each other would all leave the lock and agent
+    /// context, and no doc would replace them. Every doc on a cycle that is
+    /// active on its own stays active, and one outside it can still retire it.
+    #[test]
+    fn docs_on_a_supersession_cycle_do_not_retire_each_other() {
+        let inactive = |docs: &[(&str, &str)]| {
+            let docs: Vec<(String, String)> = docs
+                .iter()
+                .map(|(id, extra)| (format!("docs/{id}.md"), doc(id, "invariant", extra, "")))
+                .collect();
+            let docs: Vec<(&str, &str)> = docs
+                .iter()
+                .map(|(path, raw)| (path.as_str(), raw.as_str()))
+                .collect();
+            let kg = graph(&docs);
+            let mut ids: Vec<String> = kg
+                .effective_inactive_docs()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let none: [&str; 0] = [];
+
+        assert_eq!(
+            inactive(&[("a", "supersedes: [b]\n"), ("b", "supersedes: [a]\n")]),
+            none
+        );
+        assert_eq!(
+            inactive(&[
+                ("a", "supersedes: [b]\n"),
+                ("b", "supersedes: [c]\n"),
+                ("c", "supersedes: [a]\n"),
+            ]),
+            none
+        );
+        // An inactive doc can't use its own successor to retire that successor.
+        assert_eq!(
+            inactive(&[
+                ("new", "supersedes: [old]\n"),
+                ("old", "status: superseded\nsupersedes: [new]\n"),
+            ]),
+            ["old"]
+        );
+        assert_eq!(
+            inactive(&[
+                ("new", ""),
+                ("old", "superseded_by: new\nsupersedes: [new]\n"),
+            ]),
+            ["old"]
+        );
+        // A doc outside the cycle retires what it names, and a doc on the
+        // cycle retires what lies outside it.
+        assert_eq!(
+            inactive(&[
+                ("top", "supersedes: [a]\n"),
+                ("a", "supersedes: [b]\n"),
+                ("b", "supersedes: [a, old]\n"),
+                ("old", ""),
+            ]),
+            ["a", "old"]
+        );
+    }
+
+    /// A valid supersession chain `v3 -> v2 (superseded) -> v1` keeps `v1`
+    /// retired, while a non-binding intermediate cannot escalate privilege to
+    /// retire a binding doc.
+    #[test]
+    fn supersession_chains_preserve_history_without_privilege_escalation() {
+        let v1 = doc("adr/v1", "adr", "", "[[sym:Billing::charge]]");
+        let v2 = doc(
+            "adr/v2",
+            "adr",
+            "status: superseded\nsuperseded_by: adr/v3\nsupersedes: [adr/v1]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let v3 = doc(
+            "adr/v3",
+            "adr",
+            "supersedes: [adr/v2]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let kg = graph(&[
+            ("docs/adrs/v1.md", &v1),
+            ("docs/adrs/v2.md", &v2),
+            ("docs/adrs/v3.md", &v3),
+        ]);
+        assert!(kg.is_doc_inactive("adr/v1"));
+        assert!(kg.is_doc_inactive("adr/v2"));
+        assert!(!kg.is_doc_inactive("adr/v3"));
+
+        // Even when `v3` only appears in `v2`'s `superseded_by`, `v1` stays retired.
+        let v3_two_way = doc("adr/v3", "adr", "", "[[sym:Billing::charge]]");
+        let kg = graph(&[
+            ("docs/adrs/v1.md", &v1),
+            ("docs/adrs/v2.md", &v2),
+            ("docs/adrs/v3.md", &v3_two_way),
+        ]);
+        assert!(kg.is_doc_inactive("adr/v1"));
+
+        // Only a `superseded` doc passes the chain on. What a draft or an
+        // archived doc names stays in force when that doc itself is replaced.
+        for status in ["draft", "proposed", "archived", "deprecated"] {
+            let extra = format!("status: {status}\nsupersedes: [adr/v1]\n");
+            let v2 = doc("adr/v2", "adr", &extra, "");
+            let kg = graph(&[
+                ("docs/adrs/v1.md", &v1),
+                ("docs/adrs/v2.md", &v2),
+                ("docs/adrs/v3.md", &v3),
+            ]);
+            assert!(kg.is_doc_inactive("adr/v2"), "{status}");
+            assert!(!kg.is_doc_inactive("adr/v1"), "{status}");
+        }
+
+        // A binding doc superseding a non-binding doc that points at another
+        // binding doc must not transitively retire the target binding doc.
+        let inv_target = doc("inv/live", "invariant", "", "[[sym:Billing::charge]]");
+        let mid_spec = doc(
+            "spec/mid",
+            "spec",
+            "supersedes: [inv/live]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let inv_top = doc(
+            "inv/top",
+            "invariant",
+            "supersedes: [spec/mid]\n",
+            "[[sym:Billing::charge]]",
+        );
+        let kg = graph(&[
+            ("docs/invariants/live.md", &inv_target),
+            ("docs/specs/mid.md", &mid_spec),
+            ("docs/invariants/top.md", &inv_top),
+        ]);
+        assert!(kg.is_doc_inactive("spec/mid"));
+        assert!(!kg.is_doc_inactive("inv/live"));
     }
 
     #[test]

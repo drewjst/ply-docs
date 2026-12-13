@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use ply_core::lock::{parse_lock, BindRecord, DocRecord, FileRecord, Lock, LockState};
 use ply_core::parser::{parse_anchor_token, parse_document_str};
 use ply_core::render::{BEGIN_MARKER, END_MARKER};
+use ply_core::sources::glob_matches;
 use ply_core::{AnchorKind, HashRules};
 
 /// A small xorshift generator. A fixed seed makes every run see the same
@@ -497,4 +498,76 @@ fn parse_time_grows_linearly_with_the_doc() {
             4 * SMALL
         );
     }
+}
+
+/// Reference recursive glob matcher used only on tiny inputs to prove the
+/// two-pointer matcher in `ply_core::sources::glob_matches` agrees on every
+/// case.
+fn ref_glob_matches(pattern: &str, path: &str) -> bool {
+    fn ref_seg(pat: &[char], seg: &[char]) -> bool {
+        match pat.split_first() {
+            None => seg.is_empty(),
+            Some(('*', rest)) => (0..=seg.len()).any(|skip| ref_seg(rest, &seg[skip..])),
+            Some(('?', rest)) => !seg.is_empty() && ref_seg(rest, &seg[1..]),
+            Some((c, rest)) => seg.first() == Some(c) && ref_seg(rest, &seg[1..]),
+        }
+    }
+    fn ref_segs(pat: &[&str], path: &[&str]) -> bool {
+        match pat.split_first() {
+            None => path.is_empty(),
+            Some((&"**", rest)) => (0..=path.len()).any(|skip| ref_segs(rest, &path[skip..])),
+            Some((first, rest)) => match path.split_first() {
+                Some((seg, path_rest)) => {
+                    let p: Vec<char> = first.chars().collect();
+                    let s: Vec<char> = seg.chars().collect();
+                    ref_seg(&p, &s) && ref_segs(rest, path_rest)
+                }
+                None => false,
+            },
+        }
+    }
+    let pat: Vec<&str> = pattern.split('/').collect();
+    let segs: Vec<&str> = path.split('/').collect();
+    ref_segs(&pat, &segs)
+}
+
+#[test]
+fn glob_matches_agrees_with_reference_and_survives_pathological_wildcards() {
+    let mut rng = Rng::new(0x5eed_0099);
+    let pat_parts = ["a", "b", "*", "?", "**", "a*", "*a", "a?b", "*a*b*"];
+    let path_parts = ["a", "b", "aa", "ab", "ba", "aba", "aab"];
+    for _ in 0..3_000 {
+        let plen = 1 + rng.below(5);
+        let slen = 1 + rng.below(5);
+        let pat = (0..plen)
+            .map(|_| rng.pick(&pat_parts))
+            .collect::<Vec<_>>()
+            .join("/");
+        let path = (0..slen)
+            .map(|_| rng.pick(&path_parts))
+            .collect::<Vec<_>>()
+            .join("/");
+        assert_eq!(
+            glob_matches(&pat, &path),
+            ref_glob_matches(&pat, &path),
+            "mismatch for pat={pat:?} path={path:?}"
+        );
+    }
+
+    // Pathological backtracking inputs that hung the old recursive matcher:
+    // repeated `**` segments and repeated `*a` segments failing on the final
+    // mismatch must still return immediately.
+    let deep_pat = format!("{}/z", vec!["**"; 40].join("/"));
+    let deep_path = vec!["a"; 40].join("/");
+    let star_pat = format!("{}b", "*a".repeat(40));
+    let star_path = format!("{}c", "a".repeat(200));
+
+    let start = Instant::now();
+    assert!(!glob_matches(&deep_pat, &deep_path));
+    assert!(!glob_matches(&star_pat, &star_path));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "pathological glob match took {elapsed:?}"
+    );
 }

@@ -157,7 +157,7 @@
     const fileLinks = (paths) => el('ul', { class: 'side-reach' }, paths.map((p) => el('li', null, el('a', { href: `#/context/${encodeURI(p)}`, text: p.replace(/^crates\//, '') }))));
     const blockKids = [el('h2', { text: 'Agents that receive it' })];
     if (r.repoWide) {
-      blockKids.push(el('p', { text: `Every bundle carries it, because it is a repo-wide invariant. An agent gets it before it edits any of the ${fmt(D.files.length)} source files.` }));
+      blockKids.push(el('p', { text: `Every bundle carries it, because it is a repo-wide ${d.kind}. An agent gets it before it edits any of the ${fmt(D.files.length)} source files.` }));
     } else {
       blockKids.push(el('p', { text: r.gets.length
         ? `Ply gives this doc to an agent before it edits ${r.gets.length === 1 ? 'this file' : `one of these ${fmt(r.gets.length)} files`}:`

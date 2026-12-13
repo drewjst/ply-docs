@@ -25,7 +25,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use ply_ast::{Resolution, SymbolIndex};
@@ -385,9 +384,9 @@ pub fn resolved_evidence(repo_root: &Path, doc: &Document, syms: &SymbolIndex) -
 }
 
 /// Hashes what a doc claims: its text, and the fields that decide how much
-/// weight the text carries (kind, status, authority, `superseded_by`, and
-/// `supersedes`). Whitespace runs are collapsed, so rewrapping a
-/// paragraph is not an intent change.
+/// weight the text carries (kind, status, authority, `superseded_by`,
+/// `supersedes`, `export`, and `version`). Whitespace runs are collapsed, so
+/// rewrapping a paragraph is not an intent change.
 pub fn doc_text_hash(doc: &Document) -> String {
     let mut hasher = Sha256::new();
     hasher.update(doc.kind.as_str().as_bytes());
@@ -413,6 +412,14 @@ pub fn doc_text_hash(doc: &Document) -> String {
         retired.sort_unstable();
         hasher.update(format!("|supersedes:{}", retired.join(",")).as_bytes());
     }
+    // Export and version decide whether and under what contract version a
+    // binding doc is published to external consumers.
+    if doc.export {
+        hasher.update(b"|export:true");
+    }
+    if let Some(version) = &doc.version {
+        hasher.update(format!("|version:{version}").as_bytes());
+    }
     hex::encode(hasher.finalize())[..16].to_string()
 }
 
@@ -421,8 +428,15 @@ pub fn doc_text_hash(doc: &Document) -> String {
 /// readable file, get no record; `verify` reports those.
 pub fn build_lock(repo_root: &Path, kg: &KnowledgeGraph, syms: &SymbolIndex) -> Lock {
     let mut lock = Lock::default();
+    let inactive = kg.effective_inactive_docs();
     for doc in kg.sorted_docs() {
-        insert_doc_records(repo_root, doc, syms, &mut lock);
+        insert_doc_records(
+            repo_root,
+            doc,
+            inactive.contains(doc.id.as_str()),
+            syms,
+            &mut lock,
+        );
     }
     lock
 }
@@ -468,18 +482,31 @@ pub fn build_scoped_lock(
     }
 
     let mut lock = prev.clone();
+    let inactive = kg.effective_inactive_docs();
     for id in doc_ids {
         lock.docs.remove(id);
         lock.binds.retain(|(d, _), _| d != id);
         lock.files.retain(|(d, _), _| d != id);
         if let Some(doc) = kg.docs.get(id) {
-            insert_doc_records(repo_root, doc, syms, &mut lock);
+            insert_doc_records(
+                repo_root,
+                doc,
+                inactive.contains(doc.id.as_str()),
+                syms,
+                &mut lock,
+            );
         }
     }
     Ok(lock)
 }
 
-fn insert_doc_records(repo_root: &Path, doc: &Document, syms: &SymbolIndex, lock: &mut Lock) {
+fn insert_doc_records(
+    repo_root: &Path,
+    doc: &Document,
+    is_inactive: bool,
+    syms: &SymbolIndex,
+    lock: &mut Lock,
+) {
     if doc.is_binding() {
         lock.docs.insert(
             doc.id.clone(),
@@ -489,7 +516,7 @@ fn insert_doc_records(repo_root: &Path, doc: &Document, syms: &SymbolIndex, lock
             },
         );
     }
-    if doc.is_inactive() || !doc.locked {
+    if is_inactive || !doc.locked {
         return;
     }
     for anchor in &doc.anchors {
@@ -534,24 +561,8 @@ pub fn write_lock_atomic(repo_root: &Path, lock: &Lock) -> Result<PathBuf> {
     if let Some(dir) = lock_path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
     }
-    static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
-    let tmp_path =
-        lock_path.with_file_name(format!(".anchors.lock.{}.{seq}.tmp", std::process::id()));
-    if let Err(err) = fs::write(&tmp_path, rendered) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| format!("failed to write {}", tmp_path.display()));
-    }
-    if let Err(err) = fs::rename(&tmp_path, &lock_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| {
-            format!(
-                "failed to replace {} with {}",
-                lock_path.display(),
-                tmp_path.display()
-            )
-        });
-    }
+    crate::write_atomic(repo_root, Path::new(LOCK_PATH), rendered.as_bytes())
+        .with_context(|| format!("failed to replace {}", lock_path.display()))?;
     Ok(lock_path)
 }
 
@@ -967,7 +978,7 @@ mod tests {
     /// new hash here.
     #[test]
     fn doc_and_file_hash_versions_rise_when_a_hash_changes() {
-        let raw = "---\nid: inv/a\nkind: invariant\nstatus: active\nsupersedes: [inv/c, inv/b]\nsuperseded_by: inv/d\n---\n# A\n\nText  with\n[[sym:charge]].\n\n```ply-graph\nsymbols(path=\"src\")\n```\n\n<!-- ply:generated begin -->\nrows\n<!-- ply:generated end -->\n";
+        let raw = "---\nid: inv/a\nkind: invariant\nstatus: active\nexport: true\nversion: \"1.0.0\"\nsupersedes: [inv/c, inv/b]\nsuperseded_by: inv/d\n---\n# A\n\nText  with\n[[sym:charge]].\n\n```ply-graph\nsymbols(path=\"src\")\n```\n\n<!-- ply:generated begin -->\nrows\n<!-- ply:generated end -->\n";
         let doc = crate::parser::parse_document_str(Path::new("docs/a.md"), raw).unwrap();
         assert_eq!(
             [
@@ -978,10 +989,29 @@ mod tests {
                 ),
             ],
             [
-                ("doc-1".to_string(), "b40ac44877ee5a39".to_string()),
+                ("doc-2".to_string(), "efdde53b01939def".to_string()),
                 ("file-1".to_string(), "751845db6dbb17e2".to_string()),
             ]
         );
+    }
+
+    /// Flipping `export` or editing `version` changes what external consumers
+    /// see from a binding contract, so `doc_text_hash` must reflect both.
+    #[test]
+    fn doc_text_hash_tracks_export_and_version_changes() {
+        let parse = |extra: &str| {
+            let raw = format!("---\nid: contract/pay\nkind: contract\n{extra}---\n# Pay\n");
+            doc_text_hash(
+                &crate::parser::parse_document_str(Path::new("docs/pay.md"), &raw).unwrap(),
+            )
+        };
+        let base = parse("");
+        let exported = parse("export: true\n");
+        let v1 = parse("export: true\nversion: \"1.0.0\"\n");
+        let v2 = parse("export: true\nversion: \"2.0.0\"\n");
+        assert_ne!(base, exported);
+        assert_ne!(exported, v1);
+        assert_ne!(v1, v2);
     }
 
     /// After an upgrade, every record's hash can change at once. Listing those

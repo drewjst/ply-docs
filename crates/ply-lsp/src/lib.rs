@@ -59,8 +59,9 @@ pub fn hover_card(
     symbol: &SymbolRecord,
 ) -> SymbolHoverCard {
     let mut bound_docs = Vec::new();
+    let inactive = kg.effective_inactive_docs();
     for doc in kg.sorted_docs() {
-        if doc.is_inactive() {
+        if inactive.contains(doc.id.as_str()) {
             continue;
         }
         let mut entry: Option<BoundDocSummary> = None;
@@ -295,7 +296,15 @@ mod tests {
     fn hover_card_omits_inactive_docs() {
         let anchored = "[[sym:billing::charge]]";
         let kg = graph(&[
-            ("docs/a.md", doc("inv/live", "invariant", "", anchored)),
+            (
+                "docs/a.md",
+                doc(
+                    "inv/live",
+                    "invariant",
+                    "supersedes: [spec/one-way]\n",
+                    anchored,
+                ),
+            ),
             (
                 "docs/b.md",
                 doc("inv/old", "invariant", "status: superseded\n", anchored),
@@ -308,6 +317,7 @@ mod tests {
                 "docs/d.md",
                 doc("adr/1", "adr", "superseded_by: inv/live\n", anchored),
             ),
+            ("docs/e.md", doc("spec/one-way", "spec", "", anchored)),
         ]);
         let syms = index(CODE);
         let report = report(&kg, CODE, &syms);
