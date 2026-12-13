@@ -16,9 +16,11 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::config_diff::{config_not_compared, weakened_settings};
+use ply_core::graph::{doc_files, is_doc_path};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
 use ply_core::report::{
-    carried_over_line, clean_summary, noted_drift_line, reack_change_phrase, tracked_files_clause,
+    carried_over_line, clean_summary, noted_drift_line, reack_change_phrase, retired_unknown_line,
+    tracked_files_clause,
 };
 use ply_core::tracked::{tracked_files, EarlierLock};
 use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
@@ -26,10 +28,11 @@ mod render_cmd;
 
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
-    parse_document_str, parse_lock, render_job_summary_markdown, render_pr_markdown_with,
-    unified_diff, unified_diff_paths, verify, write_lock_atomic, AnchorKind, ChangedFiles,
-    Diagnostic, DriftEvidence, DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff,
-    LockState, PlyConfig, PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
+    parse_document_str, parse_document_str_with, parse_document_with, parse_lock,
+    render_job_summary_markdown, render_pr_markdown_with, retired_docs, unified_diff,
+    unified_diff_paths, verify, write_lock_atomic, AnchorKind, ChangedFiles, Diagnostic,
+    DriftEvidence, DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState,
+    PlyConfig, PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
 };
 
 /// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
@@ -965,6 +968,59 @@ fn paths_with_a_base(root: &Path, commit: &str) -> Result<HashSet<String>> {
     Ok(paths)
 }
 
+/// Whether `known`, from [`paths_with_a_base`], holds `path` or a submodule
+/// around it.
+fn has_a_base(known: &HashSet<String>, path: &Path) -> bool {
+    path.ancestors()
+        .any(|p| known.contains(&p.to_string_lossy().replace('\\', "/")))
+}
+
+/// The docs as they were at `commit`, under the settings `cfg` of that commit.
+/// `known` comes from [`paths_with_a_base`].
+///
+/// The text of a doc that differs comes from git, and any other doc is read
+/// from disk. That includes a doc in a submodule, whose earlier text git
+/// doesn't list here. A doc that Ply couldn't read at `commit` is left out,
+/// because it wasn't in force there.
+///
+/// # Errors
+///
+/// A doc that the commit has and that git can't read is an error, and so are
+/// two docs with the same ID at the commit.
+fn graph_at_base(
+    root: &Path,
+    commit: &str,
+    cfg: &PlyConfig,
+    known: &HashSet<String>,
+) -> Result<KnowledgeGraph> {
+    let roots = cfg.doc_roots(root);
+    let rules = cfg.sources.doc_rules();
+    let changed = changed_files(root, commit)?;
+    let differs: HashSet<&str> = changed.iter().filter_map(|f| f.head.as_deref()).collect();
+
+    let mut docs = Vec::new();
+    for file in doc_files(root, &roots)? {
+        let path = file.strip_prefix(root).unwrap_or(&file);
+        let name = path.to_string_lossy().replace('\\', "/");
+        if has_a_base(known, path) && !differs.contains(name.as_str()) {
+            docs.extend(parse_document_with(root, &file, &rules).ok());
+        }
+    }
+    for path in changed.iter().filter_map(|f| f.base.as_deref()) {
+        if !is_doc_path(Path::new(path), &roots) {
+            continue;
+        }
+        match git_show_file(root, commit, path)? {
+            BaseFile::Text(text) => {
+                docs.extend(parse_document_str_with(Path::new(path), &text, &rules).ok());
+            }
+            BaseFile::Binary => {}
+            BaseFile::Missing => bail!("git can't read `{path}` at the base"),
+        }
+    }
+    KnowledgeGraph::from_documents(docs)
+}
+
 /// Lists repository-relative paths at `commit` that were deleted, renamed, or
 /// modified relative to the working tree, used to locate symbols that moved
 /// across files.
@@ -1076,19 +1132,13 @@ fn build_diff_report_with_syms(
     // `verify` reads the branch's own `ply.toml`, so a branch that weakens it
     // passes the check that it weakened.
     let base_cfg = base_config(root, &resolved_base);
+    let at_base = paths_with_a_base(root, &resolved_base);
     let weakened = match &base_cfg {
-        Ok(base_cfg) => {
-            // An unknown base counts as holding every doc, so a git failure
-            // can't hide a rule that weakens one.
-            let at_base = paths_with_a_base(root, &resolved_base).ok();
-            weakened_settings(root, base_cfg, &cfg, &|path| {
-                at_base.as_ref().is_some_and(|known| {
-                    !path
-                        .ancestors()
-                        .any(|p| known.contains(&p.to_string_lossy().replace('\\', "/")))
-                })
-            })
-        }
+        // An unknown base counts as holding every doc, so a git failure can't
+        // hide a rule that weakens one.
+        Ok(base_cfg) => weakened_settings(root, base_cfg, &cfg, &|path| {
+            (at_base.as_ref()).is_ok_and(|known| !has_a_base(known, path))
+        }),
         Err(err) => vec![config_not_compared(&format!("{err:#}"))],
     };
     verify_report.diagnostics.extend(weakened);
@@ -1122,10 +1172,16 @@ fn build_diff_report_with_syms(
         &kg,
         &docs_with_altered_text(&pr_report, &verify_report),
     )?;
+    let old_cfg = base_cfg.as_ref().unwrap_or(&cfg);
+    // A doc leaves force without an edit to it, or to the lock, so neither the
+    // lock diff nor `verify` names it.
+    match at_base.and_then(|known| graph_at_base(root, &resolved_base, old_cfg, &known)) {
+        Ok(old_kg) => pr_report.retired = retired_docs(&old_kg, &kg),
+        Err(err) => pr_report.retired_unknown = Some(format!("{err:#}")),
+    }
     // The count says how much the report covers. It isn't a finding, so a
     // failure to count leaves the findings and the gate as they are, and the
     // report says that the count is missing.
-    let old_cfg = base_cfg.as_ref().unwrap_or(&cfg);
     pr_report.changed_files =
         match count_changed_files(root, &resolved_base, &old, old_cfg, &kg, &syms) {
             Ok(count) => Some(count),
@@ -1583,6 +1639,16 @@ fn cmd_diff(root: &Path, base: &str, opts: DiffOptions) -> Result<ExitCode> {
                 if !report.acknowledged.is_empty() {
                     println!("acknowledged since `{base}`:");
                     print_lock_diff(&report.acknowledged, &kg);
+                }
+                if !report.retired.is_empty() {
+                    println!("docs retired since `{base}`:");
+                    for retired in &report.retired {
+                        let tag = if retired.is_binding { " [binding]" } else { "" };
+                        println!("  {}: {}{tag}", retired.doc, retired.cause);
+                    }
+                }
+                if let Some(line) = retired_unknown_line(&report) {
+                    println!("{line}");
                 }
                 if !report.binding_added.is_empty() || !report.binding_removed.is_empty() {
                     println!("binding docs added or removed:");

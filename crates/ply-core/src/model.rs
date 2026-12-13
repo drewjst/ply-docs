@@ -175,6 +175,9 @@ pub struct Document {
     /// The glob of the path rule that matched the doc, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// True when the path rule set `status`, and not the frontmatter.
+    #[serde(skip)]
+    pub status_from_rule: bool,
     /// The inactive status that the path rule sets and that Ply didn't apply,
     /// because the doc is binding. `ply check` explains it in a note.
     #[serde(skip)]

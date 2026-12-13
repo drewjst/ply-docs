@@ -15,6 +15,7 @@ use crate::graph::KnowledgeGraph;
 use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
 use crate::parser::{heading_level, step_fence};
+use crate::retired::RetiredDoc;
 use crate::rule_edit::{mark_words, RuleEdit};
 use crate::tracked::ChangedFiles;
 use crate::verify::{
@@ -138,6 +139,14 @@ pub struct PrReport {
     /// because the earlier text is in git and not in the lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_edits: Vec<RuleEdit>,
+    /// The docs that the change takes out of force, binding docs first.
+    /// [`build_pr_report`] leaves it empty, because the earlier docs are in git.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired: Vec<RetiredDoc>,
+    /// Why Ply couldn't tell which docs the change retires, or `None` when it
+    /// could. An empty `retired` means "none" only in the latter case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_unknown: Option<String>,
     /// How much of the change the report covers, or `None` when the files
     /// couldn't be counted. [`build_pr_report`] leaves it `None`, because git
     /// lists the changed files.
@@ -146,12 +155,15 @@ pub struct PrReport {
 
 impl PrReport {
     /// True when the change neither left unacknowledged drift, nor accepted
-    /// anything in the lock ledger, nor altered the set of binding docs.
+    /// anything in the lock ledger, nor altered the set of binding docs, nor
+    /// retired a doc, as far as Ply can tell.
     pub fn is_clean(&self) -> bool {
         self.unacknowledged.is_empty()
             && self.acknowledged.is_empty()
             && self.binding_added.is_empty()
             && self.binding_removed.is_empty()
+            && self.retired.is_empty()
+            && self.retired_unknown.is_none()
     }
 
     /// Returns `true` when this report satisfies the requested `fail_on` gate.
@@ -307,6 +319,8 @@ pub fn build_pr_report(
         binding_evidence: verify_report.binding_docs.clone(),
         evidence,
         rule_edits: Vec::new(),
+        retired: Vec::new(),
+        retired_unknown: None,
         changed_files: None,
     }
 }
@@ -350,6 +364,15 @@ pub fn clean_summary(report: &PrReport) -> String {
             "no binding doc drifted and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line} {tracked}."
         ),
     }
+}
+
+/// Says that Ply couldn't tell which docs the change retires, or `None` when
+/// it could.
+pub fn retired_unknown_line(report: &PrReport) -> Option<String> {
+    let why = report.retired_unknown.as_ref()?;
+    Some(format!(
+        "Ply couldn't tell which docs this change retires: {why}."
+    ))
 }
 
 /// Whether drift on a binding doc, or a difference that might be drift, is
@@ -1099,6 +1122,8 @@ struct ReportAnalysis<'a> {
     /// Whether those items say only that Ply couldn't compare the settings.
     config_not_compared: bool,
     binding_anchors_removed_count: usize,
+    /// Docs that were binding at the base and are out of force on the branch.
+    retired_bindings: BTreeSet<&'a str>,
     binding_drift_docs: BTreeSet<&'a str>,
     ref_drift_docs: BTreeSet<&'a str>,
     /// Advisory docs outside `ref_drift_docs` whose code might have changed.
@@ -1301,6 +1326,10 @@ impl<'a> ReportAnalysis<'a> {
             config_items,
             config_not_compared,
             binding_anchors_removed_count,
+            retired_bindings: (report.retired.iter())
+                .filter(|r| r.is_binding)
+                .map(|r| r.doc.as_str())
+                .collect(),
             binding_drift_docs,
             ref_drift_docs,
             ref_uncertain_docs,
@@ -1312,9 +1341,12 @@ impl<'a> ReportAnalysis<'a> {
         }
     }
 
-    /// Whether a binding rule was certainly edited, removed, or downgraded.
+    /// Whether a binding rule was certainly edited, removed, downgraded, or
+    /// retired.
     fn is_altered(&self) -> bool {
-        !self.high_scrutiny_acked_docs.is_empty() || self.unack_binding_alteration
+        !self.high_scrutiny_acked_docs.is_empty()
+            || self.unack_binding_alteration
+            || !self.retired_bindings.is_empty()
     }
 
     /// Whether a binding rule was altered or might have been.
@@ -1370,6 +1402,7 @@ pub fn render_pr_markdown_with(
 
     render_alert_banner(&mut out, report, &analysis);
     render_unacknowledged_section(&mut out, report, kg, opts);
+    render_retired_section(&mut out, report, kg, opts);
     render_high_scrutiny_section(&mut out, report, kg, &analysis, opts);
     render_rule_edits_section(&mut out, report, kg, opts);
     render_binding_spot_check_section(&mut out, report, kg, &analysis, opts);
@@ -1435,6 +1468,12 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
             policy_parts.push(format!(
                 "{} removed or downgraded",
                 plural(removed_count, "binding rule", "binding rules")
+            ));
+        }
+        if !a.retired_bindings.is_empty() {
+            policy_parts.push(format!(
+                "{} retired",
+                plural(a.retired_bindings.len(), "binding rule", "binding rules")
             ));
         }
         if !a.edited_with_code_docs.is_empty() {
@@ -1529,6 +1568,13 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 let _ = writeln!(
                     out,
                     "> Even though `ply ack` was run, binding rules changed. Confirm guardrails were not weakened to make the change pass."
+                );
+            } else if report.acknowledged.is_empty() {
+                // Retiring a doc can leave the lock as it was, so there might
+                // be no `ply ack` to name.
+                let _ = writeln!(
+                    out,
+                    "> This change includes {summary}. Confirm guardrails were not weakened before merging."
                 );
             } else {
                 let _ = writeln!(
@@ -1639,8 +1685,15 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                     "lock records"
                 )
             );
-        } else if notes_on_binding(report) {
+        } else if notes_on_binding(report) || report.retired_unknown.is_some() {
             let _ = writeln!(out, "> **Ply: Binding rules might be affected**");
+        } else if report.acknowledged.is_empty() {
+            // Nothing in the lock changed, so there is no `ply ack` to name.
+            let _ = writeln!(
+                out,
+                "> **Ply: No binding rules affected — {} retired**",
+                plural(report.retired.len(), "reference doc", "reference docs")
+            );
         } else {
             let _ = writeln!(
                 out,
@@ -1679,6 +1732,12 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 "{} removed across {}",
                 plural(a.ref_links_removed_count, "link", "links"),
                 plural(a.ref_links_removed_docs.len(), "doc", "docs")
+            ));
+        }
+        if !report.retired.is_empty() && !report.acknowledged.is_empty() {
+            extra.push(format!(
+                "{} retired",
+                plural(report.retired.len(), "reference doc", "reference docs")
             ));
         }
 
@@ -1827,6 +1886,49 @@ fn render_unacknowledged_section(
         }
         let _ = writeln!(out, "```bash\n{cmd}\n```");
         let _ = writeln!(out, "\n</details>");
+    }
+}
+
+/// Every doc that the change takes out of force, with the edit that does it,
+/// because that edit is often in another file.
+fn render_retired_section(
+    out: &mut String,
+    report: &PrReport,
+    kg: &KnowledgeGraph,
+    opts: &RenderOptions<'_>,
+) {
+    if let Some(line) = retired_unknown_line(report) {
+        let _ = writeln!(out, "\n{}", md_text(&line));
+    }
+    if report.retired.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n#### Docs retired ({})\n", report.retired.len());
+    let _ = writeln!(
+        out,
+        "Agents no longer get these docs, and Ply no longer checks them for drift.\n"
+    );
+    let _ = writeln!(out, "| Doc | What retires it | Owners |");
+    let _ = writeln!(out, "| :--- | :--- | :--- |");
+    for retired in &report.retired {
+        let mut cell = format_doc_cell(kg, &retired.doc, None, opts);
+        let path = kg.docs.get(&retired.doc).map(doc_path_str);
+        let _ = write!(
+            cell,
+            "<br><sub>{}{}</sub>",
+            md_table_code(path.as_deref().unwrap_or(&retired.doc)),
+            if retired.is_binding {
+                " · binding"
+            } else {
+                ""
+            },
+        );
+        let _ = writeln!(
+            out,
+            "| {cell} | {} | {} |",
+            capitalize_first(&retired.cause.describe(md_table_code)),
+            format_owners(kg, &retired.doc),
+        );
     }
 }
 

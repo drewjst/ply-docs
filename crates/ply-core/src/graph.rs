@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use petgraph::algo::kosaraju_scc;
@@ -104,7 +104,7 @@ pub struct KnowledgeGraph {
 ///
 /// A root or a linked `.md` file that resolves outside `repo_root`, and a
 /// folder that can't be read, are errors.
-pub(crate) fn doc_files(repo_root: &Path, doc_roots: &[String]) -> Result<Vec<PathBuf>> {
+pub fn doc_files(repo_root: &Path, doc_roots: &[String]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let canonical_root = repo_root.canonicalize().ok();
     let inside = |path: &Path| {
@@ -151,6 +151,21 @@ pub(crate) fn doc_files(repo_root: &Path, doc_roots: &[String]) -> Result<Vec<Pa
         }
     }
     Ok(files)
+}
+
+/// Whether [`doc_files`] reads a file at `path`, which is relative to the
+/// repository. It tells for a file that isn't on disk, such as one in git.
+pub fn is_doc_path(path: &Path, doc_roots: &[String]) -> bool {
+    path.extension().is_some_and(|ext| ext == "md")
+        && doc_roots.iter().any(|root| {
+            let below_root = (Path::new(root).components())
+                .filter(|part| matches!(part, Component::Normal(_)))
+                .count();
+            let skipped = (path.parent().into_iter().flat_map(Path::components))
+                .skip(below_root)
+                .any(|dir| is_skipped_doc_dir_name(&dir.as_os_str().to_string_lossy()));
+            path_matches(path, root) && !skipped
+        })
 }
 
 impl KnowledgeGraph {
@@ -217,12 +232,18 @@ impl KnowledgeGraph {
     /// letting orphaned archived, scratch, ephemeral, draft, or proposed docs
     /// retire active docs.
     pub fn effective_inactive_docs(&self) -> HashSet<&str> {
-        let mut inactive: HashSet<&str> = self
-            .docs
+        self.docs
             .values()
             .filter(|d| d.is_inactive())
             .map(|d| d.id.as_str())
-            .collect();
+            .chain(self.superseders().into_keys())
+            .collect()
+    }
+
+    /// Each doc that a `supersedes:` chain retires, with the doc that names
+    /// it. When several do, the one with the smallest ID stands for them.
+    pub(crate) fn superseders(&self) -> HashMap<&str, &str> {
+        let mut superseders: HashMap<&str, &str> = HashMap::new();
 
         let may_relay = |doc: &Document| {
             doc.kind != DocKind::Scratch
@@ -274,14 +295,17 @@ impl KnowledgeGraph {
                 if cycle_of.get(new) == cycle_of.get(old) {
                     continue;
                 }
-                inactive.insert(old);
+                superseders
+                    .entry(old)
+                    .and_modify(|by| *by = new.min(by))
+                    .or_insert(new);
                 if visited.insert(old) {
                     queue.push_back(old);
                 }
             }
         }
 
-        inactive
+        superseders
     }
 
     /// True when `id` is effectively inactive under [`Self::effective_inactive_docs`].
@@ -562,6 +586,44 @@ mod tests {
 
     fn doc(id: &str, kind: &str, extra: &str, body: &str) -> String {
         format!("---\nid: {id}\nkind: {kind}\n{extra}---\n# {id}\n\n{body}\n")
+    }
+
+    /// `ply diff` picks the docs of an earlier commit by path. If it picked
+    /// other files than the walk does, a doc could look added or retired.
+    #[test]
+    fn a_doc_path_is_one_that_the_walk_reads() {
+        let root = std::env::temp_dir().join(format!("ply-doc-path-{}", std::process::id()));
+        let files = [
+            "README.md",
+            "docs/a.md",
+            "docs/notes.txt",
+            "docs/.md",
+            "docs/UPPER.MD",
+            "docs/build/b.md",
+            "docs/target/c.md",
+            "docs/deep/node_modules/d.md",
+            "docs-old/e.md",
+            "target/f.md",
+        ];
+        for file in files {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "# T\n").unwrap();
+        }
+        let mut read = Vec::new();
+        for doc_root in [".", "docs", "./docs/", "docs/target", "docs/a.md", "none"] {
+            let roots = [doc_root.to_string()];
+            let walked: HashSet<PathBuf> = (doc_files(&root, &roots).unwrap().iter())
+                .map(|file| file.strip_prefix(&root).unwrap().to_path_buf())
+                .collect();
+            let picked: HashSet<PathBuf> = (files.iter().map(PathBuf::from))
+                .filter(|file| is_doc_path(file, &roots))
+                .collect();
+            assert_eq!(picked, walked, "{doc_root}");
+            read.push(walked.len());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(read, [4, 2, 2, 1, 1, 0]);
     }
 
     fn compile(docs: &[(&str, &str)], budget: usize) -> CompiledContext {

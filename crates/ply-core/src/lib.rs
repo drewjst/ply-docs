@@ -7,6 +7,7 @@ pub mod model;
 pub mod parser;
 pub mod render;
 pub mod report;
+pub mod retired;
 pub mod rule_edit;
 pub mod rules;
 pub mod sources;
@@ -29,6 +30,7 @@ pub use report::{
     render_pr_markdown, render_pr_markdown_with, unified_diff, unified_diff_paths, DriftEvidence,
     DriftStatus, FailOn, PrReport, PrReportCounts, RenderOptions, UnacknowledgedItem,
 };
+pub use retired::{retired_docs, RetiredBy, RetiredDoc};
 pub use rule_edit::{Passage, RuleEdit};
 pub use rules::HashRules;
 pub use sources::{DocRule, DocRules, Preset, SourcesConfig};
