@@ -14,7 +14,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/drewjst/ply-docs"
+repository = "https://github.com/innerply/ply"
 # The oldest toolchain that builds the workspace. The `msrv` job in
 # .github/workflows/ci.yml reads this value and builds with that toolchain, so
 # the number is tested on every pull request. The floor is the highest

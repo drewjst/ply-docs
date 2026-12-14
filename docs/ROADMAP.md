@@ -11,7 +11,7 @@ tags: ["roadmap"]
 
 This page lists what Ply shipped, what comes next and what gates it, later work, failure modes to guard against, and what is out of scope. Version labels name milestones, not releases. No release is published, and the workspace version is `0.1.0`.
 
-The [Roadmap tab](https://drewjst.github.io/ply-docs/docs/#/roadmap) of the docs site shows this page with each step's title, built from `main`.
+The [Roadmap tab](https://innerply.github.io/ply/docs/#/roadmap) of the docs site shows this page with each step's title, built from `main`.
 
 ## Steps by spec
 

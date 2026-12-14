@@ -28,7 +28,7 @@ const os = require('os');
 const path = require('path');
 const { STATES, ROADMAP_ID, collect, countByState } = require('./steps.js');
 
-const REPO_URL = 'https://github.com/drewjst/ply-docs';
+const REPO_URL = 'https://github.com/innerply/ply';
 // Extensions that Ply's symbol index reads. A file with another extension
 // gets no symbols, so the site leaves it out.
 const INDEXED = new Set(['.rs', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.proto', '.sql']);
@@ -162,7 +162,7 @@ function main() {
     '',
     ...snap.docs
       .filter((d) => !d.inactive && d.kind !== 'scratch')
-      .map((d) => `- [${d.title}](https://raw.githubusercontent.com/drewjst/ply-docs/${snap.commit}/${d.path}): ` +
+      .map((d) => `- [${d.title}](https://raw.githubusercontent.com/innerply/ply/${snap.commit}/${d.path}): ` +
         `${d.kind}, ${d.authority}, ${d.status}`),
     '',
     '## Context bundles',
