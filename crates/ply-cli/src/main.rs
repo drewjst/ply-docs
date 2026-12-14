@@ -4257,12 +4257,14 @@ mod tests {
         };
         let link = targets(&["link.rs"]);
         let same_file_twice = targets(&["link.rs", "src/real/pay.rs"]);
+        let real_path_first = targets(&["src/real/pay.rs", "link.rs"]);
         let folder_link = targets(&["src/ln"]);
         // A folder and a file in it are two targets.
         let folder_and_file = targets(&["src", "src/real/pay.rs"]);
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(link, [("link.rs".to_string(), 3, true)]);
         assert_eq!(same_file_twice, link);
+        assert_eq!(real_path_first, [("src/real/pay.rs".to_string(), 3, true)]);
         assert_eq!(folder_link, [("src/ln".to_string(), 2, true)]);
         assert_eq!(
             folder_and_file,

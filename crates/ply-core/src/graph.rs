@@ -1476,6 +1476,22 @@ mod tests {
         assert!(!ctx.slices[1].current);
     }
 
+    /// Selecting a change must not weaken a rule in it: the agent that works on
+    /// the change is the one that the rule binds.
+    #[test]
+    fn a_binding_proposal_in_the_selected_change_is_still_required() {
+        let rule = doc(
+            "add-mfa/rule",
+            "invariant",
+            "status: proposed\n",
+            "[[sym:Billing::charge]]",
+        );
+        let docs = [("openspec/changes/add-mfa/rule.md", rule.as_str())];
+        let ctx = compile_change(&docs, "openspec/changes/add-mfa", 1);
+        assert_eq!(ids(&ctx), vec!["add-mfa/rule"]);
+        assert!(ctx.over_budget && ctx.omitted.is_empty());
+    }
+
     /// The budget never drops a required doc, so the order decides what the
     /// agent reads first. An invariant leads, however many anchors a binding
     /// spec has.
@@ -1583,6 +1599,23 @@ mod tests {
         assert_eq!(omitted_ids(&ctx), vec!["spec/big"]);
         assert_eq!(ctx.coverage.targets[0].linked_docs, 1);
         assert_eq!(ctx.coverage.unlinked_docs, 0);
+    }
+
+    /// A proposal or a stale doc about a file is still a doc about it. If it
+    /// didn't count, the bundle would say that no doc is linked, above the doc.
+    #[test]
+    fn coverage_counts_a_linked_doc_that_is_not_in_force() {
+        for status in ["draft", "proposed", "stale"] {
+            let spec = doc(
+                "spec/a",
+                "spec",
+                &format!("status: {status}\n"),
+                "[[sym:Billing::charge]]",
+            );
+            let ctx = compile(&[("docs/a.md", &spec)], 6000);
+            assert_eq!(ctx.coverage.targets[0].linked_docs, 1, "{status}");
+            assert_eq!(ctx.coverage.current_docs, 0, "{status}");
+        }
     }
 
     /// `exclude_kinds` decides what the agent gets, and not what is linked. If
