@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::config::PlyConfig;
-use crate::lock::{anchor_key, resolve_anchor, resolved_evidence};
+use crate::lock::{anchor_key, file_target, resolve_anchor, resolved_evidence, FileTarget};
 use crate::model::{AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 use crate::parser::parse_document_with;
 
@@ -604,12 +604,25 @@ impl KnowledgeGraph {
                                 path_matches(Path::new(&anchor.target), p)
                                     || path_matches(Path::new(p), &anchor.target)
                             })
-                            .map(|(i, _)| target_of[i])
+                            .map(|(i, _)| i)
                             .collect();
                         if !named.is_empty() {
                             score += 180;
                             reasons.push(format!("anchors file `{}`", anchor.target));
-                            linked_targets.extend(named);
+                            // A target folder also matches the path of a file
+                            // in it that is gone, and that anchor links nothing.
+                            let resolves = matches!(
+                                file_target(repo_root, &anchor.target),
+                                FileTarget::File(_) | FileTarget::Directory
+                            );
+                            linked_targets.extend(
+                                (named.into_iter())
+                                    .filter(|&i| {
+                                        let target = Path::new(&target_paths[i]);
+                                        resolves || path_matches(target, &anchor.target)
+                                    })
+                                    .map(|i| target_of[i]),
+                            );
                         }
                     }
                     _ => {}
@@ -631,14 +644,14 @@ impl KnowledgeGraph {
 
             let current = doc.status.is_current();
             let evidence = resolved_evidence(repo_root, doc, syms);
-            for target in linked_targets {
+            for &target in &linked_targets {
                 coverage.targets[target].linked_docs += 1;
             }
             if current {
                 coverage.current_docs += 1;
                 // An anchor that resolves ties the doc to code, which is what
                 // a tier above `prose` says.
-                if !direct && !always_include && evidence == Evidence::Prose {
+                if linked_targets.is_empty() && !always_include && evidence == Evidence::Prose {
                     coverage.unlinked_docs += 1;
                 }
             }
@@ -1527,6 +1540,34 @@ mod tests {
                 ("src", 2, true)
             ]
         );
+    }
+
+    /// A folder holds the path of a file that was deleted. If that counted as a
+    /// link, the bundle for the folder would say nothing, although the doc's
+    /// only tie to code is gone.
+    #[test]
+    fn coverage_counts_a_deleted_file_in_a_target_folder_as_no_link() {
+        let root = std::env::temp_dir().join(format!("ply-graph-gone-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/billing.rs"), CODE).unwrap();
+        let syms = SymbolIndex::from_sources(&[("src/billing.rs", CODE)]).unwrap();
+        let count = |anchored: &str| {
+            let spec = doc("spec/a", "spec", "", &format!("[[file:{anchored}]]"));
+            let coverage = graph(&[("docs/a.md", &spec)])
+                .compile_context(
+                    &root,
+                    &["src".to_string()],
+                    &syms,
+                    &PlyConfig::default(),
+                    None,
+                    None,
+                )
+                .coverage;
+            (coverage.targets[0].linked_docs, coverage.unlinked_docs)
+        };
+        let counts = ["src/billing.rs", "src", "src/gone.rs"].map(count);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(counts, [(1, 0), (1, 0), (0, 1)]);
     }
 
     /// A doc that didn't fit is still linked. Counting only the docs in the
