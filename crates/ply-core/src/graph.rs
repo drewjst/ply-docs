@@ -118,6 +118,8 @@ pub struct OmittedDoc {
 /// doc is linked, and not that no rule applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coverage {
+    /// One entry for each target. `target_paths` holds each spelling of a path
+    /// that goes through a link, and the first one names the entry.
     pub targets: Vec<TargetCoverage>,
     /// Docs with a current status that `exclude_kinds` doesn't leave out.
     pub current_docs: usize,
@@ -533,16 +535,29 @@ impl KnowledgeGraph {
         let mut omitted = Vec::new();
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut coverage = Coverage {
-            targets: (target_paths.iter())
-                .map(|path| TargetCoverage {
-                    path: path.clone(),
-                    linked_docs: 0,
-                    indexed: !syms.symbols_in_paths(std::slice::from_ref(path)).is_empty(),
-                })
-                .collect(),
+            targets: Vec::new(),
             current_docs: 0,
             unlinked_docs: 0,
         };
+        // The entry in `coverage.targets` for each path in `target_paths`.
+        let mut target_of: Vec<usize> = Vec::new();
+        let mut real_paths: Vec<PathBuf> = Vec::new();
+        for path in target_paths {
+            let full = repo_root.join(path);
+            let real = full.canonicalize().unwrap_or(full);
+            let at = (real_paths.iter().position(|p| *p == real)).unwrap_or_else(|| {
+                real_paths.push(real);
+                coverage.targets.push(TargetCoverage {
+                    path: path.clone(),
+                    linked_docs: 0,
+                    indexed: false,
+                });
+                coverage.targets.len() - 1
+            });
+            coverage.targets[at].indexed |=
+                !syms.symbols_in_paths(std::slice::from_ref(path)).is_empty();
+            target_of.push(at);
+        }
 
         for doc in self.sorted_docs() {
             if inactive_docs.contains(doc.id.as_str()) {
@@ -574,7 +589,7 @@ impl KnowledgeGraph {
                             // file decides.
                             let holding: Vec<usize> = (target_paths.iter().enumerate())
                                 .filter(|(_, p)| path_matches(&sym.file, p))
-                                .map(|(i, _)| i)
+                                .map(|(i, _)| target_of[i])
                                 .collect();
                             if !holding.is_empty() {
                                 score += 200;
@@ -589,7 +604,7 @@ impl KnowledgeGraph {
                                 path_matches(Path::new(&anchor.target), p)
                                     || path_matches(Path::new(p), &anchor.target)
                             })
-                            .map(|(i, _)| i)
+                            .map(|(i, _)| target_of[i])
                             .collect();
                         if !named.is_empty() {
                             score += 180;

@@ -4224,6 +4224,55 @@ mod tests {
         );
     }
 
+    /// A path through a link has two spellings, and a doc can anchor either one.
+    /// The bundle must not say that no doc is linked to a file whose docs it
+    /// holds, and a doc that anchors both spellings is one doc.
+    #[cfg(unix)]
+    #[test]
+    fn coverage_counts_a_file_behind_a_link_once() {
+        let root = env::temp_dir().join(format!("ply-cli-coverage-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["src/real", "docs"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("src/real/pay.rs"), "pub fn pay() {}\n").unwrap();
+        std::os::unix::fs::symlink("src/real/pay.rs", root.join("link.rs")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("src/ln")).unwrap();
+        for (file, body) in [
+            ("docs/symbol.md", "[[sym:pay]]"),
+            ("docs/link.md", "[[file:link.rs]]"),
+            ("docs/both.md", "[[file:link.rs]] [[sym:pay]]"),
+        ] {
+            fs::write(root.join(file), format!("# Doc\n\n{body}\n")).unwrap();
+        }
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let targets = |paths: &[&str]| -> Vec<(String, usize, bool)> {
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_string()).collect();
+            let bundle = context_for(&root, &cfg, &kg, &syms, &paths, None, None).unwrap();
+            (bundle.coverage.targets.into_iter())
+                .map(|t| (t.path, t.linked_docs, t.indexed))
+                .collect()
+        };
+        let link = targets(&["link.rs"]);
+        let same_file_twice = targets(&["link.rs", "src/real/pay.rs"]);
+        let folder_link = targets(&["src/ln"]);
+        // A folder and a file in it are two targets.
+        let folder_and_file = targets(&["src", "src/real/pay.rs"]);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(link, [("link.rs".to_string(), 3, true)]);
+        assert_eq!(same_file_twice, link);
+        assert_eq!(folder_link, [("src/ln".to_string(), 2, true)]);
+        assert_eq!(
+            folder_and_file,
+            [
+                ("src".to_string(), 2, true),
+                ("src/real/pay.rs".to_string(), 2, true)
+            ]
+        );
+    }
+
     /// The line is there only when there is something that the bundle can't
     /// know, and a long list of targets doesn't fill the bundle.
     #[test]
