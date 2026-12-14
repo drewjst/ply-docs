@@ -630,6 +630,7 @@ mod repo_tests {
             &repo.syms(&cfg),
             &cfg,
             None,
+            None,
         );
         assert_eq!(ctx.pruned_inactive_docs, 1);
     }
@@ -934,6 +935,7 @@ mod repo_tests {
                 &["src/other.rs".to_string()],
                 &repo.syms(&cfg),
                 &cfg,
+                None,
                 None,
             );
             let given: Vec<&str> = context.slices.iter().map(|s| s.doc_id.as_str()).collect();
@@ -1323,6 +1325,7 @@ mod repo_tests {
                 &["src".to_string()],
                 &repo.syms(&cfg),
                 &cfg,
+                None,
                 None,
             );
             let given: Vec<&str> = context.slices.iter().map(|s| s.doc_id.as_str()).collect();

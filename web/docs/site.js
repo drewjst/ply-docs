@@ -166,7 +166,7 @@ window.Ply = (function () {
       const m = line.match(/^## (\[[A-Z]+\])( .*)$/);
       if (m) return `<span class="k-slice">## <span class="k-kind">${esc(m[1])}</span>${inline(m[2])}</span>`;
       if (/^## Omitted/.test(line)) return `<span class="k-slice k-omit">${esc(line)}</span>`;
-      if (/^- \*\*Authority:\*\*/.test(line)) return `<span class="k-meta">${inline(line)}</span>`;
+      if (/^(- \*\*(Authority|Status)|\*\*Coverage):\*\*/.test(line)) return `<span class="k-meta">${inline(line)}</span>`;
       if (/^#{1,6} /.test(line)) return `<span class="k-h">${inline(line)}</span>`;
       return inline(line);
     }).join('\n');

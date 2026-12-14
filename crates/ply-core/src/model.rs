@@ -88,6 +88,52 @@ impl DocStatus {
             DocStatus::Superseded | DocStatus::Deprecated | DocStatus::Archived
         )
     }
+
+    /// True when the doc says what holds now. A draft or a proposal says what
+    /// might hold later, and a stale doc what held before. Both are live, so
+    /// agents still see them, after the current docs.
+    pub fn is_current(self) -> bool {
+        match self {
+            DocStatus::Accepted
+            | DocStatus::Active
+            | DocStatus::Approved
+            | DocStatus::Implemented
+            | DocStatus::Verified => true,
+            DocStatus::Draft
+            | DocStatus::Proposed
+            | DocStatus::Stale
+            | DocStatus::Deprecated
+            | DocStatus::Superseded
+            | DocStatus::Archived => false,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DocStatus::Draft => "draft",
+            DocStatus::Proposed => "proposed",
+            DocStatus::Accepted => "accepted",
+            DocStatus::Active => "active",
+            DocStatus::Approved => "approved",
+            DocStatus::Implemented => "implemented",
+            DocStatus::Verified => "verified",
+            DocStatus::Stale => "stale",
+            DocStatus::Deprecated => "deprecated",
+            DocStatus::Superseded => "superseded",
+            DocStatus::Archived => "archived",
+        }
+    }
+
+    /// The status as a reader sees it. A reader who doesn't know Ply's
+    /// statuses can't tell that `proposed` isn't a rule, so the label says so.
+    pub fn label(self) -> String {
+        let status = self.as_str();
+        if self.is_current() {
+            status.to_string()
+        } else {
+            format!("{status}, not in force")
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

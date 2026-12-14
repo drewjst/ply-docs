@@ -16,7 +16,10 @@ pub mod verify;
 
 pub use atomic_write::write_atomic;
 pub use config::PlyConfig;
-pub use graph::{CompiledContext, ContextSlice, KnowledgeGraph, OmittedDoc};
+pub use graph::{
+    ChangeSelection, CompiledContext, ContextSlice, Coverage, KnowledgeGraph, OmittedDoc,
+    Relevance, RelevanceOrigin, TargetCoverage,
+};
 pub use lock::{
     build_lock, build_scoped_lock, diff_locks, file_content_hash, load_lock, parse_lock,
     write_lock_atomic, BindRecord, DocRecord, FileRecord, Lock, LockDiff, LockState, LOCK_PATH,

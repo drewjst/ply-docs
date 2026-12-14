@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -46,17 +47,50 @@ pub enum GraphEdge {
     DependsOnExternal,
 }
 
+/// Why a bundle names a doc. It says nothing about the doc's status,
+/// authority, or evidence, which are fields of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelevanceOrigin {
+    /// An anchor in the doc names a target file or a symbol in one.
+    Anchor,
+    /// The doc's kind is in `always_include_kinds`, or it's a binding invariant
+    /// or contract that the list leaves out.
+    RepoWide,
+    /// The doc belongs to the change that the caller selected.
+    SelectedChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relevance {
+    pub origin: RelevanceOrigin,
+    /// The anchor's lock key, the doc's kind, or the path of the change.
+    pub detail: String,
+}
+
+/// The docs of one change, from [`KnowledgeGraph::select_change`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeSelection {
+    path: String,
+    docs: BTreeSet<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextSlice {
     pub doc_id: String,
     pub path: String,
     pub title: String,
     pub kind: DocKind,
+    pub status: DocStatus,
+    /// Whether `status` is current. See [`DocStatus::is_current`].
+    pub current: bool,
     pub authority: crate::model::Authority,
     pub editable_by_agent: bool,
     /// How the doc's claims are backed: by a test, by code anchors, or by prose alone.
     pub evidence: Evidence,
+    /// `relevance` as text for people.
     pub reason: String,
+    pub relevance: Vec<Relevance>,
     pub approx_tokens: usize,
     pub body: String,
 }
@@ -70,9 +104,35 @@ pub struct OmittedDoc {
     pub path: String,
     pub title: String,
     pub kind: DocKind,
+    pub status: DocStatus,
+    /// Whether `status` is current. See [`DocStatus::is_current`].
+    pub current: bool,
     pub authority: Authority,
     pub approx_tokens: usize,
     pub reason: String,
+    pub relevance: Vec<Relevance>,
+}
+
+/// What a bundle can't know. A doc that has no link to any code can apply to
+/// the target, and nothing says so. An empty bundle therefore means that no
+/// doc is linked, and not that no rule applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    pub targets: Vec<TargetCoverage>,
+    /// Docs with a current status that `exclude_kinds` doesn't leave out.
+    pub current_docs: usize,
+    /// The current docs that have no link to any code and aren't repo-wide.
+    pub unlinked_docs: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetCoverage {
+    pub path: String,
+    /// Live docs that are linked to the target, in the bundle or not.
+    pub linked_docs: usize,
+    /// Whether Ply has a symbol for the target. Without one, only a file
+    /// anchor can link a doc to it.
+    pub indexed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +147,10 @@ pub struct CompiledContext {
     pub pruned_inactive_docs: usize,
     /// Active docs that `exclude_kinds` left out. None of them is binding.
     pub excluded_docs: usize,
+    /// The path of the change that the caller selected, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_change: Option<String>,
+    pub coverage: Coverage,
     pub slices: Vec<ContextSlice>,
     pub omitted: Vec<OmittedDoc>,
 }
@@ -379,7 +443,56 @@ impl KnowledgeGraph {
         }
     }
 
+    /// The docs of the change at `paths`: every live doc at or below one of
+    /// them whose status isn't current. `paths` are spellings of one path,
+    /// relative to the repository, and the first one names the change.
+    ///
+    /// # Errors
+    ///
+    /// A path that holds no such doc is an error that says why. A selection
+    /// that is empty without a word would look like a change with no content.
+    pub fn select_change(&self, paths: &[String], cfg: &PlyConfig) -> Result<ChangeSelection> {
+        let path = paths.first().cloned().unwrap_or_default();
+        let inactive = self.effective_inactive_docs();
+        let found: Vec<&Document> = (self.sorted_docs().into_iter())
+            .filter(|doc| paths.iter().any(|p| path_matches(&doc.path, p)))
+            .collect();
+        if found.is_empty() {
+            bail!("`{path}` holds no doc that Ply reads; pass the folder or the doc of a change");
+        }
+        let live: Vec<&Document> = (found.into_iter())
+            .filter(|doc| !inactive.contains(doc.id.as_str()))
+            .collect();
+        if live.is_empty() {
+            bail!(
+                "every doc in `{path}` is archived, deprecated, or superseded, so there is no change to select"
+            );
+        }
+        let pending: Vec<&Document> = (live.into_iter())
+            .filter(|doc| !doc.status.is_current())
+            .collect();
+        if pending.is_empty() {
+            bail!(
+                "every doc in `{path}` is current, so there is no change to select; leave out the selection"
+            );
+        }
+        let docs: BTreeSet<String> = (pending.into_iter())
+            .filter(|doc| !is_excluded(doc, cfg))
+            .map(|doc| doc.id.clone())
+            .collect();
+        if docs.is_empty() {
+            bail!("`exclude_kinds` in ply.toml leaves out every doc of the change in `{path}`");
+        }
+        Ok(ChangeSelection { path, docs })
+    }
+
     /// Compiles an authority-ranked, token-budgeted context bundle for agents editing `target_paths`.
+    ///
+    /// Docs come in this order: binding docs that anchor the target, current
+    /// docs of the kinds in `always_include_kinds`, the docs of `change`,
+    /// other current docs, and then docs that aren't current. A proposal
+    /// therefore never takes the budget of a doc that is in force, unless the
+    /// caller selects it or it binds the target itself.
     ///
     /// A binding doc that anchors code in the target files is always included,
     /// even when it exceeds the budget. Every other relevant doc that does not
@@ -398,6 +511,7 @@ impl KnowledgeGraph {
         syms: &SymbolIndex,
         cfg: &PlyConfig,
         budget_override: Option<usize>,
+        change: Option<&ChangeSelection>,
     ) -> CompiledContext {
         let budget = budget_override.unwrap_or(cfg.agent.default_token_budget);
         let naive_repo_doc_tokens: usize = self.docs.values().map(|d| d.approx_tokens).sum();
@@ -411,7 +525,9 @@ impl KnowledgeGraph {
             doc: &'a Document,
             score: u32,
             reason: String,
-            required: bool,
+            relevance: Vec<Relevance>,
+            evidence: Evidence,
+            place: Place,
             always: bool,
         }
 
@@ -421,52 +537,76 @@ impl KnowledgeGraph {
         let mut excluded_docs = 0usize;
         let mut omitted = Vec::new();
         let mut candidates: Vec<Candidate> = Vec::new();
+        let mut coverage = Coverage {
+            targets: (target_paths.iter())
+                .map(|path| TargetCoverage {
+                    path: path.clone(),
+                    linked_docs: 0,
+                    indexed: !syms.symbols_in_paths(std::slice::from_ref(path)).is_empty(),
+                })
+                .collect(),
+            current_docs: 0,
+            unlinked_docs: 0,
+        };
 
         for doc in self.sorted_docs() {
             if inactive_docs.contains(doc.id.as_str()) {
                 pruned_inactive_docs += 1;
                 continue;
             }
-            if !doc.is_binding()
-                && cfg
-                    .agent
-                    .exclude_kinds
-                    .iter()
-                    .any(|k| k.eq_ignore_ascii_case(doc.kind.as_str()))
-            {
+            if is_excluded(doc, cfg) {
                 excluded_docs += 1;
                 continue;
             }
 
             let mut score = 0u32;
             let mut reasons = Vec::new();
+            let mut relevance = Vec::new();
+            let mut linked_targets: HashSet<usize> = HashSet::new();
             let mut seen: HashSet<String> = HashSet::new();
 
             // Anchors into the target files are the strongest relevance signal.
             for anchor in &doc.anchors {
                 let key = anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone());
-                if !seen.insert(key) {
+                if !seen.insert(key.clone()) {
                     continue;
                 }
+                let score_before = score;
                 match anchor.kind {
                     AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
                         if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
                             if target_symbols.contains(sym.fqn.as_str()) {
                                 score += 200;
                                 reasons.push(format!("anchors `{}`", anchor.target));
+                                linked_targets.extend(
+                                    (target_paths.iter().enumerate())
+                                        .filter(|(_, p)| path_matches(&sym.file, p))
+                                        .map(|(i, _)| i),
+                                );
                             }
                         }
                     }
-                    AnchorKind::File
-                        if target_paths.iter().any(|p| {
-                            path_matches(Path::new(&anchor.target), p)
-                                || path_matches(Path::new(p), &anchor.target)
-                        }) =>
-                    {
-                        score += 180;
-                        reasons.push(format!("anchors file `{}`", anchor.target));
+                    AnchorKind::File => {
+                        let named: Vec<usize> = (target_paths.iter().enumerate())
+                            .filter(|(_, p)| {
+                                path_matches(Path::new(&anchor.target), p)
+                                    || path_matches(Path::new(p), &anchor.target)
+                            })
+                            .map(|(i, _)| i)
+                            .collect();
+                        if !named.is_empty() {
+                            score += 180;
+                            reasons.push(format!("anchors file `{}`", anchor.target));
+                            linked_targets.extend(named);
+                        }
                     }
                     _ => {}
+                }
+                if score > score_before {
+                    relevance.push(Relevance {
+                        origin: RelevanceOrigin::Anchor,
+                        detail: key,
+                    });
                 }
             }
             let direct = score > 0;
@@ -477,21 +617,61 @@ impl KnowledgeGraph {
                 .iter()
                 .any(|k| k.eq_ignore_ascii_case(doc.kind.as_str()));
 
+            let current = doc.status.is_current();
+            let evidence = resolved_evidence(repo_root, doc, syms);
+            for target in linked_targets {
+                coverage.targets[target].linked_docs += 1;
+            }
+            if current {
+                coverage.current_docs += 1;
+                // An anchor that resolves ties the doc to code, which is what
+                // a tier above `prose` says.
+                if !direct && !always_include && evidence == Evidence::Prose {
+                    coverage.unlinked_docs += 1;
+                }
+            }
+
+            let selected = change.filter(|c| c.docs.contains(&doc.id));
+            let repo_wide = || Relevance {
+                origin: RelevanceOrigin::RepoWide,
+                detail: doc.kind.as_str().to_string(),
+            };
+            if let Some(change) = selected {
+                reasons.push(format!("in the selected change `{}`", change.path));
+                relevance.push(Relevance {
+                    origin: RelevanceOrigin::SelectedChange,
+                    detail: change.path.clone(),
+                });
+            }
             if always_include {
-                score += doc.kind.rank_weight();
                 if reasons.is_empty() {
                     reasons.push(format!("repo-wide {}", doc.kind.as_str()));
                 }
-            } else if direct {
+                relevance.push(repo_wide());
+            }
+            if always_include || direct || selected.is_some() {
                 score += doc.kind.rank_weight();
             }
 
             if score > 0 {
+                let place = if direct && doc.is_binding() {
+                    Place::Required
+                } else if selected.is_some() {
+                    Place::SelectedChange
+                } else if !current {
+                    Place::NotCurrent
+                } else if always_include {
+                    Place::RepoWide
+                } else {
+                    Place::Current
+                };
                 candidates.push(Candidate {
                     doc,
                     score,
                     reason: reasons.join(", "),
-                    required: direct && doc.is_binding(),
+                    relevance,
+                    evidence,
+                    place,
                     always: always_include,
                 });
             } else if doc.is_binding() && matches!(doc.kind, DocKind::Invariant | DocKind::Contract)
@@ -500,20 +680,24 @@ impl KnowledgeGraph {
                     "repo-wide {}; left out by `always_include_kinds`",
                     doc.kind.as_str()
                 );
-                omitted.push(omitted_doc(doc, reason));
+                omitted.push(omitted_doc(doc, reason, vec![repo_wide()]));
             }
         }
 
-        // Required docs first, then the kinds that `always_include_kinds`
-        // names (invariants and contracts by default), then by relevance;
-        // ties break on doc ID. Authority comes before relevance, so a long
-        // advisory spec can't take the budget that a short invariant needs.
-        candidates.sort_by(|a, b| {
-            b.required
-                .cmp(&a.required)
-                .then(b.always.cmp(&a.always))
-                .then(b.score.cmp(&a.score))
-                .then_with(|| a.doc.id.cmp(&b.doc.id))
+        // The place comes before relevance. Scores add up for each anchor, so
+        // a proposal with many anchors would otherwise pass the doc that is in
+        // force, and a long advisory spec would take the budget that a short
+        // invariant needs. Only among required docs do the repo-wide kinds
+        // lead: a proposed contract isn't repo-wide guidance. Ties break on
+        // doc ID.
+        candidates.sort_by_key(|c| {
+            (
+                c.place,
+                !c.doc.status.is_current(),
+                c.place == Place::Required && !c.always,
+                Reverse(c.score),
+                c.doc.id.as_str(),
+            )
         });
 
         let mut slices = Vec::new();
@@ -521,9 +705,9 @@ impl KnowledgeGraph {
 
         for candidate in candidates {
             let doc = candidate.doc;
-            if !candidate.required && tokens_used + doc.approx_tokens > budget {
+            if candidate.place != Place::Required && tokens_used + doc.approx_tokens > budget {
                 let reason = format!("{}; over the token budget", candidate.reason);
-                omitted.push(omitted_doc(doc, reason));
+                omitted.push(omitted_doc(doc, reason, candidate.relevance));
                 continue;
             }
             tokens_used += doc.approx_tokens;
@@ -534,10 +718,13 @@ impl KnowledgeGraph {
                 path: doc.path.to_string_lossy().to_string(),
                 title: doc.title.clone(),
                 kind: doc.kind,
+                status: doc.status,
+                current: doc.status.is_current(),
                 authority: doc.authority,
                 editable_by_agent,
-                evidence: resolved_evidence(repo_root, doc, syms),
+                evidence: candidate.evidence,
                 reason: candidate.reason,
+                relevance: candidate.relevance,
                 approx_tokens: doc.approx_tokens,
                 body: doc.body.clone(),
             });
@@ -551,21 +738,46 @@ impl KnowledgeGraph {
             naive_repo_doc_tokens,
             pruned_inactive_docs,
             excluded_docs,
+            selected_change: change.map(|c| c.path.clone()),
+            coverage,
             slices,
             omitted,
         }
     }
 }
 
-fn omitted_doc(doc: &Document, reason: String) -> OmittedDoc {
+/// Where a doc stands in a bundle, first to last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// A binding doc that anchors the target. The budget never drops it, and a
+    /// proposed one isn't an exception: only its author can say that it
+    /// doesn't bind yet.
+    Required,
+    RepoWide,
+    SelectedChange,
+    Current,
+    NotCurrent,
+}
+
+/// Whether `exclude_kinds` leaves the doc out. It never applies to a binding
+/// doc.
+fn is_excluded(doc: &Document, cfg: &PlyConfig) -> bool {
+    !doc.is_binding()
+        && (cfg.agent.exclude_kinds.iter()).any(|k| k.eq_ignore_ascii_case(doc.kind.as_str()))
+}
+
+fn omitted_doc(doc: &Document, reason: String, relevance: Vec<Relevance>) -> OmittedDoc {
     OmittedDoc {
         doc_id: doc.id.clone(),
         path: doc.path.to_string_lossy().to_string(),
         title: doc.title.clone(),
         kind: doc.kind,
+        status: doc.status,
+        current: doc.status.is_current(),
         authority: doc.authority,
         approx_tokens: doc.approx_tokens,
         reason,
+        relevance,
     }
 }
 
@@ -642,6 +854,7 @@ mod tests {
             &syms,
             cfg,
             budget,
+            None,
         )
     }
 
@@ -1006,6 +1219,346 @@ mod tests {
         assert!(!ctx.over_budget);
     }
 
+    fn select(docs: &[(&str, &str)], path: &str) -> Result<ChangeSelection> {
+        graph(docs).select_change(&[path.to_string()], &PlyConfig::default())
+    }
+
+    fn compile_change(docs: &[(&str, &str)], path: &str, budget: usize) -> CompiledContext {
+        let syms = SymbolIndex::from_sources(&[("src/billing.rs", CODE)]).unwrap();
+        let change = select(docs, path).unwrap();
+        graph(docs).compile_context(
+            Path::new("/nonexistent"),
+            &["src/billing.rs".to_string()],
+            &syms,
+            &PlyConfig::default(),
+            Some(budget),
+            Some(&change),
+        )
+    }
+
+    fn omitted_ids(ctx: &CompiledContext) -> Vec<&str> {
+        ctx.omitted.iter().map(|o| o.doc_id.as_str()).collect()
+    }
+
+    /// A proposal often names more of the code than the spec that it would
+    /// change, and each anchor adds to its score. An agent that reads it first,
+    /// with nothing that marks it as a proposal, builds what nobody agreed to.
+    #[test]
+    fn a_current_spec_ranks_ahead_of_a_proposal_with_more_anchors() {
+        for status in ["draft", "proposed", "stale"] {
+            let current = doc("spec/now", "spec", "", "[[sym:Billing::charge]]");
+            let pending = doc(
+                "spec/a-next",
+                "spec",
+                &format!("status: {status}\n"),
+                "[[sym:Billing::charge]] [[sym:Billing]] [[file:src/billing.rs]]",
+            );
+            let ctx = compile(&[("docs/a.md", &pending), ("docs/b.md", &current)], 6000);
+            assert_eq!(ids(&ctx), vec!["spec/now", "spec/a-next"], "{status}");
+            assert!(ctx.slices[0].current);
+            assert!(!ctx.slices[1].current);
+            assert_eq!(ctx.slices[1].status.as_str(), status);
+        }
+    }
+
+    /// Every status that says what holds now ranks as current. If one didn't,
+    /// a team that marks its finished specs with it would see them after
+    /// proposals.
+    #[test]
+    fn every_status_in_force_ranks_by_relevance_alone() {
+        for status in ["accepted", "active", "approved", "implemented", "verified"] {
+            let one = doc("spec/a", "spec", "", "[[sym:Billing::charge]]");
+            let two = doc(
+                "spec/b",
+                "spec",
+                &format!("status: {status}\n"),
+                "[[sym:Billing::charge]] [[sym:Billing]]",
+            );
+            let ctx = compile(&[("docs/a.md", &one), ("docs/b.md", &two)], 6000);
+            assert_eq!(ids(&ctx), vec!["spec/b", "spec/a"], "{status}");
+        }
+    }
+
+    /// A file in a `contracts/` folder of a change gets the kind `contract`,
+    /// and that kind reaches every bundle. A proposal must not pass a current
+    /// spec, nor a more relevant proposal, because of its folder's name.
+    #[test]
+    fn a_proposed_contract_is_not_repo_wide_guidance() {
+        let contract = doc(
+            "contract/next",
+            "contract",
+            "status: proposed\nauthority: advisory\n",
+            "Tokens last 1 hour.",
+        );
+        let delta = doc(
+            "spec/delta",
+            "spec",
+            "status: proposed\n",
+            "[[sym:Billing::charge]]",
+        );
+        let current = doc("spec/now", "spec", "", "[[sym:Billing::charge]]");
+        let docs = [
+            ("docs/a.md", contract.as_str()),
+            ("docs/b.md", delta.as_str()),
+            ("docs/c.md", current.as_str()),
+        ];
+        let ctx = compile(&docs, 6000);
+        assert_eq!(ids(&ctx), vec!["spec/now", "spec/delta", "contract/next"]);
+
+        let room_for_one = ctx.slices[0].approx_tokens;
+        let ctx = compile(&docs, room_for_one);
+        assert_eq!(ids(&ctx), vec!["spec/now"]);
+    }
+
+    /// With room for one doc, the one in force gets it. The proposal is listed
+    /// with its status, so the agent knows that a change is in flight.
+    #[test]
+    fn a_proposal_never_takes_budget_from_a_current_doc() {
+        let body = format!("[[sym:Billing::charge]] {}", "word ".repeat(40));
+        let current = doc("spec/z-now", "spec", "", &body);
+        let proposal = doc("spec/a-next", "spec", "status: proposed\n", &body);
+        let ctx = compile(&[("docs/a.md", &proposal), ("docs/b.md", &current)], 80);
+        assert_eq!(ids(&ctx), vec!["spec/z-now"]);
+        assert_eq!(omitted_ids(&ctx), vec!["spec/a-next"]);
+        assert_eq!(ctx.omitted[0].status, DocStatus::Proposed);
+        assert!(!ctx.omitted[0].current);
+        assert_eq!(ctx.omitted[0].relevance[0].origin, RelevanceOrigin::Anchor);
+    }
+
+    /// An agent that works on a change needs its docs, whether or not they
+    /// anchor the file. They still don't override a rule that is in force, and
+    /// the agent still learns of the current spec that the change replaces.
+    #[test]
+    fn a_selected_change_ranks_ahead_of_other_current_docs() {
+        let anchored = "[[sym:Billing::charge]]";
+        let rule = doc("inv/direct", "invariant", "", anchored);
+        let wide = doc("inv/wide", "invariant", "", "Never log card numbers.");
+        let current = doc(
+            "spec/now",
+            "spec",
+            "",
+            &format!("{anchored} [[sym:Billing]]"),
+        );
+        let delta = doc("add-mfa/spec", "spec", "status: proposed\n", anchored);
+        let tasks = doc("add-mfa/tasks", "doc", "status: proposed\n", "Do it.");
+        let guide = doc("add-mfa/guide", "doc", "", "In force.");
+        let other = doc("other/spec", "spec", "status: proposed\n", anchored);
+        let docs = [
+            ("docs/inv/a.md", rule.as_str()),
+            ("docs/inv/b.md", wide.as_str()),
+            ("docs/specs/now.md", current.as_str()),
+            ("openspec/changes/add-mfa/spec.md", delta.as_str()),
+            ("openspec/changes/add-mfa/tasks.md", tasks.as_str()),
+            ("openspec/changes/add-mfa/guide.md", guide.as_str()),
+            ("openspec/changes/add-mfa-2/spec.md", other.as_str()),
+        ];
+        let ctx = compile_change(&docs, "openspec/changes/add-mfa", 6000);
+        assert_eq!(
+            ids(&ctx),
+            vec![
+                "inv/direct",
+                "inv/wide",
+                "add-mfa/spec",
+                "add-mfa/tasks",
+                "spec/now",
+                "other/spec"
+            ]
+        );
+        assert_eq!(
+            ctx.selected_change.as_deref(),
+            Some("openspec/changes/add-mfa")
+        );
+        let tasks = &ctx.slices[3];
+        assert_eq!(
+            tasks.reason,
+            "in the selected change `openspec/changes/add-mfa`"
+        );
+        assert_eq!(
+            tasks.relevance,
+            vec![Relevance {
+                origin: RelevanceOrigin::SelectedChange,
+                detail: "openspec/changes/add-mfa".to_string(),
+            }]
+        );
+
+        // The change takes the budget, and the current spec is still named.
+        let used: usize = ctx.slices[..4].iter().map(|s| s.approx_tokens).sum();
+        let ctx = compile_change(&docs, "openspec/changes/add-mfa", used);
+        assert_eq!(ids(&ctx).len(), 4);
+        assert_eq!(omitted_ids(&ctx), vec!["spec/now", "other/spec"]);
+
+        // Without the selection, an unlinked doc of a change isn't relevant.
+        let ctx = compile(&docs, 6000);
+        assert!(!ids(&ctx).contains(&"add-mfa/tasks"));
+        assert_eq!(ctx.selected_change, None);
+    }
+
+    /// A selection that holds nothing must not read as a change with no
+    /// content. Rule 1 of `inv/agent-authority-boundaries` also holds for a
+    /// selection: naming an archived doc doesn't bring it back.
+    #[test]
+    fn selecting_an_archived_or_unknown_change_is_an_error() {
+        let shipped = doc("old/spec", "spec", "status: archived\n", "text");
+        let replaced = doc("new/spec", "spec", "supersedes: [old/draft]\n", "text");
+        let one_way = doc("old/draft", "doc", "", "text");
+        let current = doc("spec/now", "spec", "", "text");
+        let scratch = doc("x/notes", "scratch", "status: draft\n", "text");
+        let pending = doc("mix/next", "spec", "status: proposed\n", "text");
+        let docs = [
+            ("changes/archive/old/spec.md", shipped.as_str()),
+            ("changes/archive/old/draft.md", one_way.as_str()),
+            ("docs/new.md", replaced.as_str()),
+            ("docs/now.md", current.as_str()),
+            ("changes/x/notes.md", scratch.as_str()),
+            ("changes/mix/next.md", pending.as_str()),
+        ];
+        let err = |path: &str| select(&docs, path).unwrap_err().to_string();
+        assert!(err("changes/archive/old").contains("is archived, deprecated, or superseded"));
+        assert!(err("changes/gone").contains("holds no doc"));
+        assert!(err("docs/now.md").contains("is current"));
+        assert!(err("changes/x").contains("`exclude_kinds`"));
+
+        // A folder that holds both gives the live docs only.
+        let ctx = compile_change(&docs, "changes", 6000);
+        assert_eq!(ids(&ctx), vec!["mix/next"]);
+    }
+
+    /// A link gives a path two spellings, and a doc sits under only one.
+    #[test]
+    fn a_change_is_found_under_every_spelling_of_its_path() {
+        let pending = doc("a/next", "spec", "status: proposed\n", "text");
+        let kg = graph(&[("changes/a/next.md", &pending)]);
+        let spellings = ["link".to_string(), "changes/a".to_string()];
+        let change = kg.select_change(&spellings, &PlyConfig::default()).unwrap();
+        assert_eq!(change.path, "link");
+        assert_eq!(change.docs.len(), 1);
+    }
+
+    /// Dropping a rule is worse than showing one early, and only the author of
+    /// a binding doc can say that it doesn't bind yet. The order among required
+    /// docs still puts the rule that is in force first.
+    #[test]
+    fn a_binding_proposal_that_governs_the_target_is_still_required() {
+        let anchored = "[[sym:Billing::charge]]";
+        let next = doc("inv/a-next", "invariant", "status: proposed\n", anchored);
+        let now = doc("spec/now", "spec", "authority: binding\n", anchored);
+        let ctx = compile(&[("docs/a.md", &next), ("docs/b.md", &now)], 1);
+        assert_eq!(ids(&ctx), vec!["spec/now", "inv/a-next"]);
+        assert!(ctx.over_budget);
+        assert!(!ctx.slices[1].current);
+    }
+
+    /// The budget never drops a required doc, so the order decides what the
+    /// agent reads first. An invariant leads, however many anchors a binding
+    /// spec has.
+    #[test]
+    fn a_required_invariant_leads_a_binding_spec_with_more_anchors() {
+        let spec = doc(
+            "spec/bound",
+            "spec",
+            "authority: binding\n",
+            "[[sym:Billing::charge]] [[sym:Billing]] [[file:src/billing.rs]]",
+        );
+        let rule = doc("inv/charge", "invariant", "", "[[sym:Billing::charge]]");
+        let ctx = compile(&[("docs/a.md", &spec), ("docs/b.md", &rule)], 6000);
+        assert_eq!(ids(&ctx), vec!["inv/charge", "spec/bound"]);
+    }
+
+    /// Coverage tells an agent how far to trust an empty bundle. A doc whose
+    /// only anchor is broken reaches no file, so counting it as linked would
+    /// hide a doc that nothing can find.
+    #[test]
+    fn coverage_counts_a_broken_anchor_as_no_link() {
+        let linked = doc("spec/linked", "spec", "", "[[sym:Billing::charge]]");
+        let elsewhere = doc("spec/elsewhere", "spec", "", "[[sym:unrelated]]");
+        let broken = doc("spec/broken", "spec", "", "[[sym:gone]]");
+        let prose = doc("spec/prose", "spec", "", "text [[spec/linked]]");
+        // These four aren't docs that an agent could miss for lack of a link.
+        let wide = doc("inv/wide", "invariant", "", "text");
+        let proposal = doc("spec/next", "spec", "status: proposed\n", "text");
+        let archived = doc("spec/old", "spec", "status: archived\n", "text");
+        let scratch = doc("scratch/x", "scratch", "", "text");
+        let syms = SymbolIndex::from_sources(&[
+            ("src/billing.rs", CODE),
+            ("src/other.rs", "pub fn unrelated() {}"),
+        ])
+        .unwrap();
+        let targets = ["src/billing.rs", "src/new.rs", "src"].map(str::to_string);
+        let ctx = graph(&[
+            ("docs/a.md", &linked),
+            ("docs/b.md", &elsewhere),
+            ("docs/c.md", &broken),
+            ("docs/d.md", &prose),
+            ("docs/e.md", &wide),
+            ("docs/f.md", &proposal),
+            ("docs/g.md", &archived),
+            ("docs/h.md", &scratch),
+        ])
+        .compile_context(
+            Path::new("/nonexistent"),
+            &targets,
+            &syms,
+            &PlyConfig::default(),
+            None,
+            None,
+        );
+        assert_eq!(ctx.coverage.current_docs, 5);
+        assert_eq!(ctx.coverage.unlinked_docs, 2, "broken and prose");
+        let targets: Vec<(&str, usize, bool)> = (ctx.coverage.targets.iter())
+            .map(|t| (t.path.as_str(), t.linked_docs, t.indexed))
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                ("src/billing.rs", 1, true),
+                ("src/new.rs", 0, false),
+                ("src", 2, true)
+            ]
+        );
+    }
+
+    /// A doc that didn't fit is still linked. Counting only the docs in the
+    /// bundle would report the target as uncovered.
+    #[test]
+    fn coverage_counts_a_linked_doc_that_did_not_fit() {
+        let body = format!("[[file:src/billing.rs]] {}", "word ".repeat(40));
+        let spec = doc("spec/big", "spec", "", &body);
+        let ctx = compile(&[("docs/a.md", &spec)], 1);
+        assert_eq!(omitted_ids(&ctx), vec!["spec/big"]);
+        assert_eq!(ctx.coverage.targets[0].linked_docs, 1);
+        assert_eq!(ctx.coverage.unlinked_docs, 0);
+    }
+
+    /// Why a doc is here, what backs it, and whether it binds are separate
+    /// questions. Each reason is an entry of its own, so an agent doesn't have
+    /// to read prose to tell a link from a rule that reaches every file.
+    #[test]
+    fn relevance_names_each_reason_apart_from_evidence_and_authority() {
+        let rule = doc("inv/a", "invariant", "", "[[sym:Billing::charge]]");
+        let wide = doc("inv/b", "invariant", "", "text");
+        let ctx = compile(&[("docs/a.md", &rule), ("docs/b.md", &wide)], 6000);
+        let entry = |origin, detail: &str| Relevance {
+            origin,
+            detail: detail.to_string(),
+        };
+        assert_eq!(
+            ctx.slices[0].relevance,
+            vec![
+                entry(RelevanceOrigin::Anchor, "sym:Billing::charge"),
+                entry(RelevanceOrigin::RepoWide, "invariant"),
+            ]
+        );
+        assert_eq!(
+            ctx.slices[1].relevance,
+            vec![entry(RelevanceOrigin::RepoWide, "invariant")]
+        );
+        assert_eq!(ctx.slices[1].evidence, Evidence::Prose);
+        let json = serde_json::to_value(&ctx.slices[1]).unwrap();
+        assert_eq!(json["relevance"][0]["origin"], "repo_wide");
+        assert_eq!(json["status"], "active");
+        assert_eq!(json["current"], true);
+    }
+
     /// Relevance comes from where an anchor resolves, not from a name match:
     /// a doc about `other::Billing::charge` says nothing about this file.
     #[test]
@@ -1021,6 +1574,7 @@ mod tests {
             &["src/billing.rs".to_string()],
             &syms,
             &PlyConfig::default(),
+            None,
             None,
         );
         assert!(ctx.slices.is_empty());

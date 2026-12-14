@@ -6,7 +6,7 @@ pub mod server;
 use anyhow::{bail, Result};
 use ply_ast::{Resolution, SymbolIndex, SymbolRecord};
 use ply_core::lock::{anchor_key, resolve_anchor};
-use ply_core::{Authority, DocKind, KnowledgeGraph, Report, Severity};
+use ply_core::{Authority, DocKind, DocStatus, KnowledgeGraph, Report, Severity};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +25,7 @@ pub struct BoundDocSummary {
     pub id: String,
     pub title: String,
     pub kind: DocKind,
+    pub status: DocStatus,
     pub authority: Authority,
     pub path: String,
     /// The anchor that binds the doc to the symbol, for example `sym:Billing::charge`.
@@ -83,6 +84,7 @@ pub fn hover_card(
                         id: doc.id.clone(),
                         title: doc.title.clone(),
                         kind: doc.kind,
+                        status: doc.status,
                         authority: doc.authority,
                         path: doc.path.to_string_lossy().replace('\\', "/"),
                         anchor: key,
@@ -242,6 +244,7 @@ mod tests {
         let card = hover_card(&kg, &syms, &report, billing);
         assert_eq!(card_ids(&card), vec!["spec/a", "spec/c"]);
         assert_eq!(card.line, 2);
+        assert_eq!(card.bound_docs[0].status, DocStatus::Active);
         assert_eq!(card.file, "src/lib.rs");
     }
 
