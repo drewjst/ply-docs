@@ -564,10 +564,6 @@ impl KnowledgeGraph {
                 pruned_inactive_docs += 1;
                 continue;
             }
-            if is_excluded(doc, cfg) {
-                excluded_docs += 1;
-                continue;
-            }
 
             let mut score = 0u32;
             let mut reasons = Vec::new();
@@ -635,6 +631,15 @@ impl KnowledgeGraph {
                     });
                 }
             }
+            for &target in &linked_targets {
+                coverage.targets[target].linked_docs += 1;
+            }
+            // After the links are counted: a doc that the bundle leaves out is
+            // still linked.
+            if is_excluded(doc, cfg) {
+                excluded_docs += 1;
+                continue;
+            }
             let direct = score > 0;
 
             let always_include = cfg
@@ -645,9 +650,6 @@ impl KnowledgeGraph {
 
             let current = doc.status.is_current();
             let evidence = resolved_evidence(repo_root, doc, syms);
-            for &target in &linked_targets {
-                coverage.targets[target].linked_docs += 1;
-            }
             if current {
                 coverage.current_docs += 1;
                 // An anchor that resolves ties the doc to code, which is what
@@ -1581,6 +1583,24 @@ mod tests {
         assert_eq!(omitted_ids(&ctx), vec!["spec/big"]);
         assert_eq!(ctx.coverage.targets[0].linked_docs, 1);
         assert_eq!(ctx.coverage.unlinked_docs, 0);
+    }
+
+    /// `exclude_kinds` decides what the agent gets, and not what is linked. If
+    /// an excluded doc didn't count, the bundle would say that no doc is linked
+    /// to a file that has one.
+    #[test]
+    fn coverage_counts_a_linked_doc_that_exclude_kinds_leaves_out() {
+        let note = doc("scratch/a", "scratch", "", "[[sym:Billing::charge]]");
+        let spec = doc("spec/a", "spec", "", "[[sym:Billing::charge]]");
+        let mut cfg = PlyConfig::default();
+        cfg.agent.exclude_kinds = vec!["scratch".to_string(), "spec".to_string()];
+        let docs = [("docs/a.md", note.as_str()), ("docs/b.md", spec.as_str())];
+        let ctx = compile_with(&docs, &cfg, None);
+        assert_eq!(ctx.coverage.targets[0].linked_docs, 2);
+        assert_eq!(ctx.coverage.current_docs, 0);
+        assert_eq!(ctx.coverage.unlinked_docs, 0);
+        assert_eq!(ctx.excluded_docs, 2);
+        assert!(ctx.slices.is_empty() && ctx.omitted.is_empty());
     }
 
     /// Why a doc is here, what backs it, and whether it binds are separate
