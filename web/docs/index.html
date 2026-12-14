@@ -16,10 +16,17 @@
 
   <header class="bar">
     <a class="brand" href="../" aria-label="Ply home">
-      <svg viewBox="0 0 28 28" width="22" height="22" fill="none" aria-hidden="true">
-        <rect x="2" y="18" width="20" height="5" rx="1.5" fill="currentColor" opacity="0.3"/>
-        <rect x="4" y="11.5" width="20" height="5" rx="1.5" fill="#8b5cf6"/>
-        <rect x="6" y="5" width="20" height="5" rx="1.5" fill="#fc6d26"/>
+      <svg viewBox="0 0 120 120" width="22" height="22" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="ply-docs-mark-grad" x1="22" y1="74" x2="98" y2="44" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#8b5cf6"/>
+            <stop offset="48%" stop-color="#d946ef"/>
+            <stop offset="100%" stop-color="#fc6d26"/>
+          </linearGradient>
+        </defs>
+        <path fill="currentColor" d="M42 18H104L86 42H76L69.4 30H47.4L54 42H24Z"/>
+        <path fill="url(#ply-docs-mark-grad)" d="M37 48H62L54.3 34H66.9L74.6 48H101L83 72H58L65.7 86H53.1L45.4 72H19Z"/>
+        <path fill="currentColor" d="M34 78H44L50.6 90H72.6L66 78H96L78 102H16Z"/>
       </svg>
       <span>Ply</span>
     </a>
@@ -32,7 +39,7 @@
     <p class="bar-meta" id="meta"></p>
     <nav class="bar-links" aria-label="Elsewhere">
       <a href="llms.txt">llms.txt</a>
-      <a href="https://github.com/drewjst/ply-docs" rel="noopener">GitHub</a>
+      <a href="https://github.com/innerply/ply" rel="noopener">GitHub</a>
     </nav>
   </header>
 

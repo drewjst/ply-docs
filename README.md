@@ -3,9 +3,9 @@
 > **When a pull request changes code that your docs describe, Ply shows the reviewer which docs.**
 > Plain Markdown in git, linked to real symbols, files, and tests in your codebase. Ply reports drift in the pull request, in your editor, and in a local or static docs site. Agents that `AGENTS.md` tells to run `ply context` get the docs for the files they edit.
 
-**Interactive walkthrough:** https://drewjst.github.io/ply-docs/
+**Interactive walkthrough:** https://innerply.github.io/ply/
 
-**Docs site:** https://drewjst.github.io/ply-docs/docs/ shows this repository's docs, the context that `ply context` gives an agent for each source file, the doc-to-code graph, and the roadmap. Ply builds it on every push to `main`.
+**Docs site:** https://innerply.github.io/ply/docs/ shows this repository's docs, the context that `ply context` gives an agent for each source file, the doc-to-code graph, and the roadmap. Ply builds it on every push to `main`.
 
 ---
 
@@ -34,7 +34,7 @@ Ply doesn't judge whether a doc is still true. It reports that the code a doc ci
 Ply builds with Rust 1.90 or later, and CI builds it with that version on every pull request. No release binary is published, so install from source:
 
 ```bash
-cargo install --locked --git https://github.com/drewjst/ply-docs ply-docs
+cargo install --locked --git https://github.com/innerply/ply ply-docs
 ```
 
 The command installs the `ply` binary.
@@ -261,7 +261,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: drewjst/ply-docs@main
+      - uses: innerply/ply@main
 ```
 
 The action needs the full history to find the merge base, so `fetch-depth: 0` is required. If the checkout is shallow, the action fails and says so. The action doesn't push or fetch, so `persist-credentials: false` keeps the token out of `.git/config` and costs nothing.
@@ -270,7 +270,7 @@ The action runs with a token that can write pull request comments. To make sure 
 
 The action gets `ply` in one of two ways:
 
-- **Release tag**: if you pin the action to a release tag, such as `drewjst/ply-docs@v0.1.0`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64. No release is published, so pin a branch or a commit.
+- **Release tag**: if you pin the action to a release tag, such as `innerply/ply@v0.1.0`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64. No release is published, so pin a branch or a commit.
 - **Branch or commit**: if you pin the action to a branch or a commit SHA, it builds `ply` from that source with the pinned Rust toolchain. The runner caches the binary by a hash of the source, so the build runs once for each version. It also caches the compiled dependencies by `Cargo.lock` and the toolchain, so a new version recompiles only Ply's own crates.
 
 GitHub scopes a cache to the branch that saved it, and a pull request can also restore caches from its base branch. A run on a pull request alone never fills the cache for the next pull request. To share it, also run the workflow on pushes to the default branch, with `base: ${{ github.event.before }}` and `comment: false` for that event. This repository's [`ply-report.yml`](.github/workflows/ply-report.yml) does that.
@@ -336,7 +336,7 @@ Version labels name milestones, not releases. No release is published, and the w
 
 The roadmap is in [docs/ROADMAP.md](./docs/ROADMAP.md). It lists what shipped on `main`, the next deliverables in build order with the gate for each, later work, and what is out of scope. It also gives the state of every spec step: shipped, next, later, or dropped.
 
-The [Roadmap tab](https://drewjst.github.io/ply-docs/docs/#/roadmap) of the docs site shows the same page, built from `main`.
+The [Roadmap tab](https://innerply.github.io/ply/docs/#/roadmap) of the docs site shows the same page, built from `main`.
 
 ---
 
