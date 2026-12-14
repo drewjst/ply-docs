@@ -515,11 +515,6 @@ impl KnowledgeGraph {
     ) -> CompiledContext {
         let budget = budget_override.unwrap_or(cfg.agent.default_token_budget);
         let naive_repo_doc_tokens: usize = self.docs.values().map(|d| d.approx_tokens).sum();
-        let target_symbols: HashSet<&str> = syms
-            .symbols_in_paths(target_paths)
-            .into_iter()
-            .map(|s| s.fqn.as_str())
-            .collect();
 
         struct Candidate<'a> {
             doc: &'a Document,
@@ -575,14 +570,16 @@ impl KnowledgeGraph {
                 match anchor.kind {
                     AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
                         if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
-                            if target_symbols.contains(sym.fqn.as_str()) {
+                            // Two files can declare one full name, so the
+                            // file decides.
+                            let holding: Vec<usize> = (target_paths.iter().enumerate())
+                                .filter(|(_, p)| path_matches(&sym.file, p))
+                                .map(|(i, _)| i)
+                                .collect();
+                            if !holding.is_empty() {
                                 score += 200;
                                 reasons.push(format!("anchors `{}`", anchor.target));
-                                linked_targets.extend(
-                                    (target_paths.iter().enumerate())
-                                        .filter(|(_, p)| path_matches(&sym.file, p))
-                                        .map(|(i, _)| i),
-                                );
+                                linked_targets.extend(holding);
                             }
                         }
                     }
@@ -1578,6 +1575,40 @@ mod tests {
             None,
         );
         assert!(ctx.slices.is_empty());
+    }
+
+    /// The library and the program of one crate can each declare `run`. A rule
+    /// about one of them, binding or not, says nothing about the other, and a
+    /// binding one would pass the budget of a file that it doesn't govern.
+    #[test]
+    fn a_doc_about_a_symbol_does_not_reach_a_file_with_a_symbol_of_the_same_name() {
+        let syms = SymbolIndex::from_sources(&[
+            ("src/lib.rs", "pub fn run() {}"),
+            ("src/main.rs", "fn run() {}"),
+        ])
+        .unwrap();
+        let names: HashSet<&str> = (syms.symbols().iter()).map(|s| s.fqn.as_str()).collect();
+        assert_eq!((syms.symbols().len(), names.len()), (2, 1), "{names:?}");
+        let rule = doc(
+            "spec/lib",
+            "spec",
+            "authority: binding\n",
+            "[[sym:src/lib.rs::run]]",
+        );
+        let bundle = |target: &str| {
+            graph(&[("docs/s.md", &rule)]).compile_context(
+                Path::new("/nonexistent"),
+                &[target.to_string()],
+                &syms,
+                &PlyConfig::default(),
+                None,
+                None,
+            )
+        };
+        assert_eq!(ids(&bundle("src/lib.rs")), vec!["spec/lib"]);
+        let other = bundle("src/main.rs");
+        assert!(other.slices.is_empty() && other.omitted.is_empty());
+        assert_eq!(other.coverage.targets[0].linked_docs, 0);
     }
 
     /// A doc that anchors the whole file being edited, such as a spec for a
