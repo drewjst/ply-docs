@@ -9,20 +9,16 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,9 +42,40 @@ jobs:
         run: node scripts/site/build-docs.js --ply target/debug/ply --out _site/docs
       - name: Add the landing page
         run: cp -R web/landing/. _site/
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: "_site"
+
+  deploy:
+    needs: build
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      # Work around actions/deploy-pages#451 and #458: artifact metadata can
+      # lag behind upload finalization, causing deploy-pages to report
+      # "Found 0 artifact(s)". Separate jobs add runner spin-up separation and
+      # keep deploy re-runs from uploading a duplicate artifact; this loop
+      # waits until the github-pages artifact is indexed before deploying.
+      - name: Wait for github-pages artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 20); do
+            count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+              --jq '[.artifacts[] | select(.name == "github-pages" and (.expired | not))] | length')
+            if [ "$count" -ge 1 ]; then
+              echo "github-pages artifact indexed (count=$count, attempt=$attempt)"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::warning::github-pages artifact still not visible in REST list after 60s; proceeding to deploy-pages"
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
