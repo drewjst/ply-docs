@@ -599,10 +599,11 @@ impl KnowledgeGraph {
                         }
                     }
                     AnchorKind::File => {
+                        // `path_matches` ignores a leading `./` only on its query.
+                        let file = Path::new(anchor.target.trim_start_matches("./"));
                         let named: Vec<usize> = (target_paths.iter().enumerate())
                             .filter(|(_, p)| {
-                                path_matches(Path::new(&anchor.target), p)
-                                    || path_matches(Path::new(p), &anchor.target)
+                                path_matches(file, p) || path_matches(Path::new(p), &anchor.target)
                             })
                             .map(|(i, _)| i)
                             .collect();
@@ -1677,6 +1678,31 @@ mod tests {
         let ctx = compile(&[("docs/s.md", &spec)], 6000);
         assert_eq!(ids(&ctx), vec!["spec/billing"]);
         assert_eq!(ctx.slices[0].reason, "anchors file `src/billing.rs`");
+    }
+
+    /// `ply check` accepts `./src/billing.rs` and `src/billing.rs` as one file,
+    /// so an agent that edits the file, its folder, or the repository gets the
+    /// doc either way.
+    #[test]
+    fn a_file_anchor_with_a_leading_dot_reaches_the_file_and_its_folder() {
+        let syms = SymbolIndex::from_sources(&[("src/billing.rs", CODE)]).unwrap();
+        for anchored in ["src/billing.rs", "./src/billing.rs", "././src/billing.rs"] {
+            let spec = doc("spec/a", "spec", "", &format!("[[file:{anchored}]]"));
+            for target in ["src/billing.rs", "src", "."] {
+                let ctx = graph(&[("docs/a.md", &spec)]).compile_context(
+                    Path::new("/nonexistent"),
+                    &[target.to_string()],
+                    &syms,
+                    &PlyConfig::default(),
+                    None,
+                    None,
+                );
+                assert_eq!(ids(&ctx), vec!["spec/a"], "{anchored} for {target}");
+            }
+        }
+        // A path that names nothing in the repository isn't the repository.
+        let spec = doc("spec/a", "spec", "", "[[file:/]]");
+        assert!(ids(&compile(&[("docs/a.md", &spec)], 6000)).is_empty());
     }
 
     /// If a second doc could reuse an ID, it would replace a binding doc in
