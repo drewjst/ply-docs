@@ -225,7 +225,7 @@ ply ui                        # serves the read-only graph, spec board, and drif
 
 You wire agents into Ply in **two ways**:
 
-1. **MCP Server (`ply mcp`)**: Inspect the five planned read-only tools with `ply mcp --manifest` (bare `ply mcp` fails closed until Deliverable 7 ships the stdio server):
+1. **MCP Server (`ply mcp`)**: Inspect the five planned read-only tools with `ply mcp --manifest` (bare `ply mcp` fails closed until Deliverable 7 ships the stdio server). The server starts with four of them, and `ply_status` joins it with progress tracking:
    - `ply_context(paths, token_budget, exclude_doc_hashes, root)`: Returns a ranked, de-duplicated, token-budgeted bundle of binding invariants, active contracts, relevant specs, and active ADRs.
    - `ply_search(query, kinds, authorities, include_inactive, limit, offset, root)`: Searches active repository docs with authority, kind, and graph-joined code-anchor filters.
    - `ply_status(docs, work_item, include_inactive, limit, offset, root)`: Returns deterministic spec-status snapshots combining declared status, resolved versus planned anchor progress, evidence tier, and drift state.
