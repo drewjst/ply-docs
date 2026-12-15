@@ -513,3 +513,5 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"a83b960fa6487683","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"030ee9f6f965bd92","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"b78fd87613b0cbce","rules":"file-1"}
+{"bind":"spec/v0.3.x-section-level-context","anchor":"file:scripts/context/measure.py","content":"0901364b9e10a70d","rules":"file-1"}
+{"bind":"spec/v0.3.x-section-level-context","anchor":"file:scripts/context/test_measure.py","content":"e0d0f53c4dc3fd42","rules":"file-1"}
