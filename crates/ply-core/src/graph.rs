@@ -132,6 +132,10 @@ pub struct TargetCoverage {
     pub path: String,
     /// Live docs that are linked to the target, in the bundle or not.
     pub linked_docs: usize,
+    /// The docs among `linked_docs` that `exclude_kinds` leaves out. The
+    /// agent gets none of them, and without this count it wouldn't learn that
+    /// they exist.
+    pub excluded_docs: usize,
     /// Whether Ply has a symbol for the target. Without one, only a file
     /// anchor can link a doc to it.
     pub indexed: bool,
@@ -550,6 +554,7 @@ impl KnowledgeGraph {
                 coverage.targets.push(TargetCoverage {
                     path: path.clone(),
                     linked_docs: 0,
+                    excluded_docs: 0,
                     indexed: false,
                 });
                 coverage.targets.len() - 1
@@ -637,6 +642,9 @@ impl KnowledgeGraph {
             // After the links are counted: a doc that the bundle leaves out is
             // still linked.
             if is_excluded(doc, cfg) {
+                for &target in &linked_targets {
+                    coverage.targets[target].excluded_docs += 1;
+                }
                 excluded_docs += 1;
                 continue;
             }
@@ -1625,15 +1633,28 @@ mod tests {
     fn coverage_counts_a_linked_doc_that_exclude_kinds_leaves_out() {
         let note = doc("scratch/a", "scratch", "", "[[sym:Billing::charge]]");
         let spec = doc("spec/a", "spec", "", "[[sym:Billing::charge]]");
+        // Excluded, and linked to nothing: it says nothing about the target.
+        let other = doc("scratch/b", "scratch", "", "Unrelated.");
         let mut cfg = PlyConfig::default();
         cfg.agent.exclude_kinds = vec!["scratch".to_string(), "spec".to_string()];
-        let docs = [("docs/a.md", note.as_str()), ("docs/b.md", spec.as_str())];
+        let docs = [
+            ("docs/a.md", note.as_str()),
+            ("docs/b.md", spec.as_str()),
+            ("docs/c.md", other.as_str()),
+        ];
         let ctx = compile_with(&docs, &cfg, None);
         assert_eq!(ctx.coverage.targets[0].linked_docs, 2);
+        assert_eq!(ctx.coverage.targets[0].excluded_docs, 2);
         assert_eq!(ctx.coverage.current_docs, 0);
         assert_eq!(ctx.coverage.unlinked_docs, 0);
-        assert_eq!(ctx.excluded_docs, 2);
+        assert_eq!(ctx.excluded_docs, 3);
         assert!(ctx.slices.is_empty() && ctx.omitted.is_empty());
+
+        // With the default settings, only the scratch note is left out.
+        let ctx = compile(&docs, 6000);
+        assert_eq!(ctx.coverage.targets[0].linked_docs, 2);
+        assert_eq!(ctx.coverage.targets[0].excluded_docs, 1);
+        assert_eq!(ids(&ctx), vec!["spec/a"]);
     }
 
     /// Why a doc is here, what backs it, and whether it binds are separate

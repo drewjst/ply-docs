@@ -1719,21 +1719,31 @@ fn context_for(
 }
 
 /// What the bundle can't know, as one line, or `None` when every target has a
-/// linked doc and every current doc is linked or repo-wide.
+/// linked doc, no linked doc is left out by `exclude_kinds`, and every current
+/// doc is linked or repo-wide.
 fn coverage_line(coverage: &Coverage) -> Option<String> {
     const SHOWN: usize = 5;
-    let bare: Vec<String> = (coverage.targets.iter())
-        .filter(|t| t.linked_docs == 0)
-        .map(|t| format!("`{}`", t.path))
-        .collect();
-    let mut parts = Vec::new();
-    if !bare.is_empty() {
-        let mut names = bare[..bare.len().min(SHOWN)].join(", ");
-        if bare.len() > SHOWN {
-            let _ = write!(names, ", and {} more", bare.len() - SHOWN);
+    // The targets that `pick` selects, as a list that names at most `SHOWN`.
+    let names = |pick: fn(&ply_core::TargetCoverage) -> bool| {
+        let all: Vec<String> = (coverage.targets.iter())
+            .filter(|t| pick(t))
+            .map(|t| format!("`{}`", t.path))
+            .collect();
+        let mut names = all[..all.len().min(SHOWN)].join(", ");
+        if all.len() > SHOWN {
+            let _ = write!(names, ", and {} more", all.len() - SHOWN);
         }
+        (!all.is_empty()).then_some(names)
+    };
+    let mut parts = Vec::new();
+    if let Some(names) = names(|t| t.linked_docs == 0) {
         parts.push(format!(
             "No doc is linked to {names}. A rule can still apply."
+        ));
+    }
+    if let Some(names) = names(|t| t.excluded_docs > 0) {
+        parts.push(format!(
+            "The `exclude_kinds` setting leaves out at least one doc that is linked to {names}."
         ));
     }
     if coverage.unlinked_docs > 0 {
@@ -4284,6 +4294,7 @@ mod tests {
                 .map(|i| TargetCoverage {
                     path: format!("src/{i}.rs"),
                     linked_docs,
+                    excluded_docs: 0,
                     indexed: true,
                 })
                 .collect(),
@@ -4299,6 +4310,37 @@ mod tests {
         let seven = coverage_line(&coverage(0, 7, 0)).unwrap();
         assert!(seven.contains("`src/4.rs`, and 2 more."), "{seven}");
         assert!(!seven.contains("current docs"), "{seven}");
+
+        let mut excluded = coverage(1, 2, 0);
+        excluded.targets[1].excluded_docs = 1;
+        assert_eq!(
+            coverage_line(&excluded).as_deref(),
+            Some("**Coverage:** The `exclude_kinds` setting leaves out at least one doc that is linked to `src/1.rs`.")
+        );
+    }
+
+    /// A scratch note about a file is left out by default. Without a word, an
+    /// agent would take a bundle without it for everything that is linked.
+    #[test]
+    fn a_bundle_names_a_linked_doc_that_exclude_kinds_leaves_out() {
+        let root = init_fixture_repo("coverage-excluded");
+        fs::write(
+            root.join("docs/note.md"),
+            "---\nid: scratch/charge\nkind: scratch\n---\n# Note\n\n[[sym:charge]] might round.\n",
+        )
+        .unwrap();
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let paths = ["src/lib.rs".to_string()];
+        let bundle = context_for(&root, &cfg, &kg, &syms, &paths, None, None).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let bundle = context_markdown(&bundle);
+        assert!(
+            bundle.contains("\n**Coverage:** The `exclude_kinds` setting leaves out at least one doc that is linked to `src/lib.rs`.\n"),
+            "{bundle}"
+        );
+        assert!(!bundle.contains("might round"), "{bundle}");
     }
 
     /// An omitted proposal is one line in a list. Without its status there,
