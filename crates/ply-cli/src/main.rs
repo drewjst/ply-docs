@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -30,9 +31,9 @@ use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
     parse_document_str, parse_document_str_with, parse_document_with, parse_lock,
     render_job_summary_markdown, render_pr_markdown_with, retired_docs, unified_diff,
-    unified_diff_paths, verify, write_lock_atomic, AnchorKind, ChangedFiles, Diagnostic,
-    DriftEvidence, DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState,
-    PlyConfig, PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
+    unified_diff_paths, verify, write_lock_atomic, AnchorKind, ChangedFiles, CompiledContext,
+    Coverage, Diagnostic, DriftEvidence, DriftStatus, Evidence, FailOn, KnowledgeGraph, Lock,
+    LockDiff, LockState, PlyConfig, PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
 };
 
 /// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
@@ -138,6 +139,11 @@ enum Commands {
         /// Maximum approximate token budget.
         #[arg(long)]
         budget: Option<usize>,
+        /// Folder or doc of the change that you're working on, such as
+        /// `openspec/changes/add-mfa`. Its drafts and proposals then rank ahead
+        /// of current specs.
+        #[arg(long, value_name = "PATH")]
+        change: Option<String>,
         /// Emit machine-readable JSON instead of Markdown.
         #[arg(long)]
         json: bool,
@@ -280,8 +286,9 @@ fn run() -> Result<ExitCode> {
         Commands::Context {
             paths,
             budget,
+            change,
             json,
-        } => cmd_context(&root, &paths, budget, json),
+        } => cmd_context(&root, &paths, budget, change.as_deref(), json),
         Commands::Graph { json } => cmd_graph(&root, json),
         Commands::Manifest => cmd_manifest(&root),
         Commands::Hover { symbol } => cmd_hover(&root, &symbol),
@@ -1673,20 +1680,75 @@ fn cmd_context(
     root: &Path,
     paths: &[String],
     budget: Option<usize>,
+    change: Option<&str>,
     json_out: bool,
 ) -> Result<ExitCode> {
     let cfg = PlyConfig::load_or_default(root)?;
     let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
-    let paths = target_paths(root, &cfg.project.code, "--for ", paths)?;
-    let compiled = kg.compile_context(root, &paths, &syms, &cfg, budget);
+    let compiled = context_for(root, &cfg, &kg, &syms, paths, budget, change)?;
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&compiled)?);
-        return Ok(ExitCode::SUCCESS);
+    } else {
+        print!("{}", context_markdown(&compiled));
     }
+    Ok(ExitCode::SUCCESS)
+}
 
-    println!(
+/// The bundle for `paths` and `change` as the command line spells them.
+fn context_for(
+    root: &Path,
+    cfg: &PlyConfig,
+    kg: &KnowledgeGraph,
+    syms: &SymbolIndex,
+    paths: &[String],
+    budget: Option<usize>,
+    change: Option<&str>,
+) -> Result<CompiledContext> {
+    let code = &cfg.project.code;
+    let paths = target_paths(root, code, "--for ", paths)?;
+    let change = match change {
+        Some(path) => {
+            let spellings = target_paths(root, code, "--change ", &[path.to_string()])?;
+            Some(kg.select_change(&spellings, cfg)?)
+        }
+        None => None,
+    };
+    Ok(kg.compile_context(root, &paths, syms, cfg, budget, change.as_ref()))
+}
+
+/// What the bundle can't know, as one line, or `None` when every target has a
+/// linked doc and every current doc is linked or repo-wide.
+fn coverage_line(coverage: &Coverage) -> Option<String> {
+    const SHOWN: usize = 5;
+    let bare: Vec<String> = (coverage.targets.iter())
+        .filter(|t| t.linked_docs == 0)
+        .map(|t| format!("`{}`", t.path))
+        .collect();
+    let mut parts = Vec::new();
+    if !bare.is_empty() {
+        let mut names = bare[..bare.len().min(SHOWN)].join(", ");
+        if bare.len() > SHOWN {
+            let _ = write!(names, ", and {} more", bare.len() - SHOWN);
+        }
+        parts.push(format!(
+            "No doc is linked to {names}. A rule can still apply."
+        ));
+    }
+    if coverage.unlinked_docs > 0 {
+        parts.push(format!(
+            "{} of {} current docs have no link to code, so this bundle can't say whether they apply.",
+            coverage.unlinked_docs, coverage.current_docs
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("**Coverage:** {}", parts.join(" ")))
+}
+
+fn context_markdown(compiled: &CompiledContext) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "# Ply Context Bundle ({} / {} tokens · naive repo docs: {} tokens · pruned: {} · excluded: {})\n",
         compiled.tokens_used,
         compiled.token_budget,
@@ -1695,43 +1757,55 @@ fn cmd_context(
         compiled.excluded_docs
     );
     if compiled.over_budget {
-        println!(
+        let _ = writeln!(
+            out,
             "> Over budget: the binding docs that govern these files need {} tokens. None was dropped.\n",
             compiled.tokens_used
         );
     }
 
+    if let Some(line) = coverage_line(&compiled.coverage) {
+        let _ = writeln!(out, "{line}\n");
+    }
+
     for slice in &compiled.slices {
-        println!(
-            "---\n## [{}] {} (`{}`)\n- **Authority:** {:?} | **Agent Editable:** {} | **Evidence:** {:?} | **Why:** {}\n",
+        let _ = writeln!(
+            out,
+            "---\n## [{}] {} (`{}`)\n- **Authority:** {:?} | **Agent Editable:** {} | **Evidence:** {:?} | **Why:** {}\n- **Status:** {}\n",
             slice.kind.as_str().to_uppercase(),
             slice.title,
             slice.path,
             slice.authority,
             slice.editable_by_agent,
             slice.evidence,
-            slice.reason
+            slice.reason,
+            slice.status.label()
         );
-        println!("{}\n", slice.body.trim());
+        let _ = writeln!(out, "{}\n", slice.body.trim());
     }
 
     if !compiled.omitted.is_empty() {
-        println!("---\n## Omitted: docs left out of this bundle\n");
+        let _ = writeln!(out, "---\n## Omitted: docs left out of this bundle\n");
         for doc in &compiled.omitted {
-            println!(
-                "- [{}] {} (`{}`, ~{} tokens, {:?}): {}",
+            let _ = writeln!(
+                out,
+                "- [{}] {} (`{}`, ~{} tokens, {:?}, status: {}): {}",
                 doc.kind.as_str().to_uppercase(),
                 doc.title,
                 doc.path,
                 doc.approx_tokens,
                 doc.authority,
+                doc.status.label(),
                 doc.reason
             );
         }
-        println!("\nRead an omitted doc before you change code that it might govern.");
+        let _ = writeln!(
+            out,
+            "\nRead an omitted doc before you change code that it might govern."
+        );
     }
 
-    Ok(ExitCode::SUCCESS)
+    out
 }
 
 /// Normalizes `.` and `..` path components lexically without touching the
@@ -2106,7 +2180,7 @@ fn cmd_mcp(manifest: bool) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use ply_core::render_pr_markdown;
+    use ply_core::{render_pr_markdown, TargetCoverage};
 
     use super::*;
 
@@ -4031,7 +4105,7 @@ mod tests {
         let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
         let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
         let lock = fs::read_to_string(root.join(ply_core::LOCK_PATH)).unwrap();
-        let bundle = kg.compile_context(&root, &[sql.to_string()], &syms, &cfg, None);
+        let bundle = kg.compile_context(&root, &[sql.to_string()], &syms, &cfg, None, None);
         fs::remove_dir_all(&root).unwrap();
         assert!(
             lock.contains("\"anchor\":\"proto:Invoice\",\"symbol\":\"billing::v1::Invoice\""),
@@ -4046,6 +4120,209 @@ mod tests {
         assert!(
             reason.contains("anchors `billing.invoices.amount_cents`"),
             "{reason}"
+        );
+    }
+
+    /// An OpenSpec repository with the default settings: a living spec, an
+    /// in-flight change to it, and an archived one.
+    fn openspec_bundle(name: &str, paths: &[&str], change: Option<&str>) -> Result<String> {
+        let root = env::temp_dir().join(format!("ply-cli-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (file, text) in [
+            ("src/lib.rs", "pub fn login() {}\n"),
+            ("src/bare.rs", "pub fn bare() {}\n"),
+            (
+                "openspec/specs/auth/spec.md",
+                "# Auth\n\n[[sym:login]] lasts 1 day.\n",
+            ),
+            ("openspec/specs/audit/spec.md", "# Audit\n\nKeep a log.\n"),
+            (
+                "openspec/changes/add-mfa/specs/auth/spec.md",
+                "# Delta\n\n[[sym:login]] [[file:src/lib.rs]] lasts 1 hour.\n",
+            ),
+            (
+                "openspec/changes/add-mfa/contracts/api.md",
+                "# Next API\n\nText.\n",
+            ),
+            (
+                "openspec/changes/archive/old/proposal.md",
+                "# Shipped\n\n[[sym:login]]\n",
+            ),
+        ] {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let paths: Vec<String> = paths.iter().map(|p| (*p).to_string()).collect();
+        let bundle = context_for(&root, &cfg, &kg, &syms, &paths, None, change);
+        fs::remove_dir_all(&root).unwrap();
+        bundle.map(|b| context_markdown(&b))
+    }
+
+    /// The position of each title in the bundle, which must be in order.
+    fn assert_order(bundle: &str, titles: &[&str]) {
+        let at: Vec<usize> = (titles.iter())
+            .map(|title| {
+                bundle
+                    .find(&format!("] {title} ("))
+                    .unwrap_or_else(|| panic!("{title} is missing:\n{bundle}"))
+            })
+            .collect();
+        assert!(at.is_sorted(), "{titles:?} {at:?}\n{bundle}");
+    }
+
+    /// The agent reads the Markdown. The spec in force comes first, and each
+    /// proposal says that it isn't in force, until the agent selects the
+    /// change that it works on.
+    #[test]
+    fn the_bundle_puts_the_living_openspec_spec_before_an_in_flight_change() {
+        let bundle = openspec_bundle("lifecycle", &["src/lib.rs"], None).unwrap();
+        assert_order(&bundle, &["Auth", "Delta", "Next API"]);
+        assert_eq!(bundle.matches("- **Status:** active\n").count(), 1);
+        assert_eq!(
+            bundle
+                .matches("- **Status:** proposed, not in force\n")
+                .count(),
+            2
+        );
+        assert!(!bundle.contains("Shipped"), "{bundle}");
+
+        let change = Some("openspec/changes/add-mfa");
+        let bundle = openspec_bundle("lifecycle-change", &["src/lib.rs"], change).unwrap();
+        assert_order(&bundle, &["Delta", "Next API", "Auth"]);
+
+        for (change, why) in [
+            ("openspec/changes/archive/old", "archived"),
+            ("openspec/changes/gone", "`--change openspec/changes/gone`"),
+            ("openspec/specs/auth", "is current"),
+            ("src", "holds no doc"),
+        ] {
+            let err = openspec_bundle("lifecycle-refused", &["src/lib.rs"], Some(change));
+            let err = err.unwrap_err().to_string();
+            assert!(err.contains(why), "{change}: {err}");
+        }
+    }
+
+    /// An agent that gets an empty bundle takes it for "no rule applies". The
+    /// bundle says that no doc is linked, and how many docs it can't judge.
+    #[test]
+    fn an_empty_bundle_says_that_no_doc_is_linked() {
+        let bundle = openspec_bundle("coverage", &["src/bare.rs"], None).unwrap();
+        assert!(
+            bundle.contains(
+                "**Coverage:** No doc is linked to `src/bare.rs`. A rule can still apply. 1 of 2 current docs have no link to code, so this bundle can't say whether they apply.\n"
+            ),
+            "{bundle}"
+        );
+        let bundle = openspec_bundle("coverage-linked", &["src/lib.rs"], None).unwrap();
+        assert!(
+            bundle.contains("**Coverage:** 1 of 2 current docs"),
+            "{bundle}"
+        );
+    }
+
+    /// A path through a link has two spellings, and a doc can anchor either one.
+    /// The bundle must not say that no doc is linked to a file whose docs it
+    /// holds, and a doc that anchors both spellings is one doc.
+    #[cfg(unix)]
+    #[test]
+    fn coverage_counts_a_file_behind_a_link_once() {
+        let root = env::temp_dir().join(format!("ply-cli-coverage-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["src/real", "docs"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("src/real/pay.rs"), "pub fn pay() {}\n").unwrap();
+        std::os::unix::fs::symlink("src/real/pay.rs", root.join("link.rs")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("src/ln")).unwrap();
+        for (file, body) in [
+            ("docs/symbol.md", "[[sym:pay]]"),
+            ("docs/link.md", "[[file:link.rs]]"),
+            ("docs/both.md", "[[file:link.rs]] [[sym:pay]]"),
+        ] {
+            fs::write(root.join(file), format!("# Doc\n\n{body}\n")).unwrap();
+        }
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let targets = |paths: &[&str]| -> Vec<(String, usize, bool)> {
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_string()).collect();
+            let bundle = context_for(&root, &cfg, &kg, &syms, &paths, None, None).unwrap();
+            (bundle.coverage.targets.into_iter())
+                .map(|t| (t.path, t.linked_docs, t.indexed))
+                .collect()
+        };
+        let link = targets(&["link.rs"]);
+        let same_file_twice = targets(&["link.rs", "src/real/pay.rs"]);
+        let real_path_first = targets(&["src/real/pay.rs", "link.rs"]);
+        let folder_link = targets(&["src/ln"]);
+        // A folder and a file in it are two targets.
+        let folder_and_file = targets(&["src", "src/real/pay.rs"]);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(link, [("link.rs".to_string(), 3, true)]);
+        assert_eq!(same_file_twice, link);
+        assert_eq!(real_path_first, [("src/real/pay.rs".to_string(), 3, true)]);
+        assert_eq!(folder_link, [("src/ln".to_string(), 2, true)]);
+        assert_eq!(
+            folder_and_file,
+            [
+                ("src".to_string(), 2, true),
+                ("src/real/pay.rs".to_string(), 2, true)
+            ]
+        );
+    }
+
+    /// The line is there only when there is something that the bundle can't
+    /// know, and a long list of targets doesn't fill the bundle.
+    #[test]
+    fn the_coverage_line_is_short_and_only_there_when_needed() {
+        let coverage = |linked_docs, targets: usize, unlinked_docs| Coverage {
+            targets: (0..targets)
+                .map(|i| TargetCoverage {
+                    path: format!("src/{i}.rs"),
+                    linked_docs,
+                    indexed: true,
+                })
+                .collect(),
+            current_docs: 3,
+            unlinked_docs,
+        };
+        assert_eq!(coverage_line(&coverage(1, 2, 0)), None);
+        let five = coverage_line(&coverage(0, 5, 0)).unwrap();
+        assert!(
+            five.contains("`src/4.rs`.") && !five.contains("more"),
+            "{five}"
+        );
+        let seven = coverage_line(&coverage(0, 7, 0)).unwrap();
+        assert!(seven.contains("`src/4.rs`, and 2 more."), "{seven}");
+        assert!(!seven.contains("current docs"), "{seven}");
+    }
+
+    /// An omitted proposal is one line in a list. Without its status there,
+    /// the agent can't tell which of the docs that it should read is in force.
+    #[test]
+    fn an_omitted_doc_is_listed_with_its_status() {
+        let root = init_fixture_repo("omitted-status");
+        let long = "word ".repeat(2000);
+        fs::write(
+            root.join("docs/next.md"),
+            format!("---\nid: spec/next\nkind: spec\nstatus: proposed\n---\n# Next\n\n[[sym:charge]] {long}\n"),
+        )
+        .unwrap();
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let paths = ["src/lib.rs".to_string()];
+        let bundle = context_for(&root, &cfg, &kg, &syms, &paths, Some(900), None).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let bundle = context_markdown(&bundle);
+        let line = bundle.lines().find(|l| l.contains("docs/next.md")).unwrap();
+        assert!(
+            line.contains("tokens, Advisory, status: proposed, not in force): anchors `charge`"),
+            "{line}"
         );
     }
 

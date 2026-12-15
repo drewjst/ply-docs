@@ -159,6 +159,8 @@ Every key is optional, but a key that Ply doesn't know is an error that names it
 
 The `[agent]` settings can't hide a binding invariant or contract from an agent. `exclude_kinds` doesn't apply to binding docs, and one that `always_include_kinds` leaves out of a bundle is listed there as omitted.
 
+A bundle ranks docs that are in force ahead of drafts, proposals, and stale docs, unless the agent selects a change with `ply context --change <path>`. Each doc in it has separate fields for relevance, status, authority, and evidence, and `coverage` counts the docs that have no link to code. For the order, see the [section-level context spec](./specs/v0.3.x-section-level-context.md#lifecycle-order).
+
 ---
 
 ## 4. Rust Engine Architecture

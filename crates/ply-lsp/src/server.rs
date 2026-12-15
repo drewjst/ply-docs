@@ -496,10 +496,11 @@ fn render_card(card: &SymbolHoverCard) -> String {
             .unwrap_or_default();
         let _ = write!(
             out,
-            "\n- {} ({}, {}): {} {}",
+            "\n- {} ({}, {}, {}): {} {}",
             md_code(&doc.id),
             doc.kind.as_str(),
             authority,
+            doc.status.label(),
             md_text(&doc.title),
             md_code(&format!("{}:{}", doc.path, doc.anchor_line))
         );
@@ -897,6 +898,7 @@ mod tests {
                 id: "spec/a`[y](https://evil.example)".to_string(),
                 title: evil.to_string(),
                 kind: ply_core::DocKind::Spec,
+                status: ply_core::DocStatus::Proposed,
                 authority: ply_core::Authority::Advisory,
                 path: "docs/a.md".to_string(),
                 anchor: "sym:charge".to_string(),
@@ -937,6 +939,11 @@ mod tests {
             i += 1;
         }
         assert!(md.contains("docs/a.md:8"), "{md}");
+        // A person at the card must see that the doc is a proposal.
+        assert!(
+            md.contains("(spec, advisory, proposed, not in force)"),
+            "{md}"
+        );
     }
 
     /// The card belongs on the declaration. Inside a body, the language's own
