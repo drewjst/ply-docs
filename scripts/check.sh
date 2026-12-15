@@ -57,6 +57,16 @@ else
   exit 1
 fi
 
+# The measurement of what `ply context` delivers, for the section-level
+# context spec. Its end-to-end tests use the binary built above.
+step "context measurement script"
+if command -v python3 >/dev/null 2>&1; then
+  PLY=target/debug/ply python3 -m unittest discover -s scripts/context
+else
+  echo "python3 is not installed, so the context measurement script is untested" >&2
+  exit 1
+fi
+
 step "rustdoc"
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked
 

@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Measures how much of the docs that anchor each source file `ply context`
+delivers. Step 1 of docs/specs/v0.3.x-section-level-context.md defines the
+metrics, and Step 3 uses them to measure slicing.
+
+The script runs a `ply` binary on a git checkout and reads its JSON. It uses
+only the Python standard library and calls no model. Usage:
+
+    scripts/context/measure.py --ply PATH [--root DIR] [--budget N]
+        [--before PATH] [--simulate] [--json OUT]
+
+--before PATH  Also runs an older binary on the same checkout, and counts the
+               docs that it delivered whole and that --ply doesn't.
+--simulate     Also scores two simulated slicers on the bundles of --ply: the
+               spec's rules, and a known-wrong control that delivers each
+               doc's first section in place of its anchoring sections. --ply
+               must be a binary that doesn't slice.
+--json OUT     Writes the numbers for each file to OUT.
+
+An anchor counts as delivered when its text, such as `[[sym:Go]]`, is in the
+body of the doc's slice. A count of slices would score a slice of the wrong
+section as a success.
+"""
+
+import argparse
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+
+CURRENT = {"active", "accepted", "approved", "implemented", "verified"}
+STATUSES = CURRENT | {"draft", "proposed", "stale", "superseded", "deprecated", "archived"}
+# The extensions that Ply's language adapters own, in crates/ply-ast/src/lang.
+INDEXED = {
+    ".rs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+    ".py", ".pyi", ".go", ".rb", ".rake", ".proto", ".sql",
+}
+SYMBOL_KINDS = {"sym", "test", "proto", "table"}
+# Large enough that every candidate fits, so the bundle lists them all in the
+# order that the compiler ranks them.
+ALL_FIT = 1_000_000_000
+# `compile_context` writes one entry for each anchor that matches the target.
+REASON_RE = re.compile(r"anchors (file )?`([^`]*)`")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]|$)")
+
+
+class Fail(Exception):
+    """A measurement that can't be trusted. The script stops and says why."""
+
+
+def tokens(text):
+    """Ply's estimate: bytes divided by 4, at least 1."""
+    return max(1, len(text.encode("utf-8")) // 4)
+
+
+def ply(binary, root, args, ok=(0,)):
+    proc = subprocess.run(
+        [binary] + args + ["--root", root], capture_output=True, text=True
+    )
+    if proc.returncode not in ok:
+        raise Fail(
+            "`%s %s` exited with %d: %s"
+            % (binary, " ".join(args), proc.returncode, proc.stderr.strip())
+        )
+    return proc.stdout
+
+
+def code_roots(root):
+    """The `code` list in ply.toml's [project] table, or the whole checkout.
+
+    The reader handles a one-line array only. source_files() compares the
+    result with Ply's own count, so a list that it misreads stops the run.
+    """
+    path = os.path.join(root, "ply.toml")
+    if not os.path.exists(path):
+        return ["."]
+    table = None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            text = line.strip()
+            if text.startswith("["):
+                table = text
+            elif table == "[project]":
+                m = re.match(r"code\s*=\s*\[(.*)\]", text)
+                if m:
+                    return re.findall(r'"([^"]*)"', m.group(1)) or ["."]
+    return ["."]
+
+
+def source_files(binary, root):
+    listed = subprocess.run(
+        ["git", "-C", root, "ls-files", "-z", "--"] + code_roots(root),
+        capture_output=True, text=True, check=True,
+    ).stdout
+    files = sorted(f for f in listed.split("\0") if os.path.splitext(f)[1] in INDEXED)
+    # `ply check` exits with 1 when it finds an error, and still reports.
+    index = json.loads(ply(binary, root, ["check", "--json"], ok=(0, 1))).get("index")
+    if index is not None and index["files"] != len(files):
+        raise Fail(
+            "git lists %d source files under %s, and `ply check` indexes %d"
+            % (len(files), ", ".join(code_roots(root)), index["files"])
+        )
+    return files
+
+
+def load_docs(binary, root):
+    docs = {}
+    for doc in json.loads(ply(binary, root, ["graph", "--json"])):
+        if doc["status"] not in STATUSES:
+            raise Fail("doc %s has the unknown status %r" % (doc["id"], doc["status"]))
+        docs[doc["id"]] = doc
+    return docs
+
+
+def context(binary, root, path, budget, markdown=False):
+    args = ["context", "--for", path]
+    if budget is not None:
+        args += ["--budget", str(budget)]
+    if markdown:
+        return ply(binary, root, args)
+    return json.loads(ply(binary, root, args + ["--json"]))
+
+
+# ---------------------------------------------------------------- anchors
+
+
+def anchoring(doc, reason):
+    """The anchors through which `doc` names the target, from the compiler's
+    reason: one list of anchor texts for each anchor that matched.
+
+    Two spellings of one anchor, such as `[[sym:a::b]]` twice, are one entry.
+    """
+    entries = []
+    for m in REASON_RE.finditer(reason):
+        kinds = {"file"} if m.group(1) else SYMBOL_KINDS
+        found = [a for a in doc["anchors"] if a["kind"] in kinds and a["target"] == m.group(2)]
+        entries.append(
+            {
+                "target": m.group(2),
+                "texts": sorted({"[[%s]]" % a["raw"] for a in found}),
+                "lines": sorted({a["line"] for a in found}),
+            }
+        )
+    return entries
+
+
+# ---------------------------------------------------------------- sections
+
+
+def outline(body):
+    """The title line, the lead, and the sections of a doc body, with
+    1-based body line numbers.
+
+    A section is an ATX heading outside a fenced code block and every line up
+    to the next heading of the same or a higher level. The title is the first
+    level-1 heading, and the lead runs from it to the first section.
+    """
+    lines = body.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    heads = []
+    fence = None
+    for i, line in enumerate(lines, 1):
+        m = FENCE_RE.match(line)
+        if fence:
+            if (m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
+                    and not m.group(2).strip()):
+                fence = None
+            continue
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+            continue
+        h = HEADING_RE.match(line)
+        if h:
+            heads.append((i, len(h.group(1))))
+    title = next((i for i, level in heads if level == 1), None)
+    after = [(i, level) for i, level in heads if title is None or i > title]
+    sections = []
+    for k, (start, level) in enumerate(after):
+        end = len(lines)
+        for nxt, other in after[k + 1:]:
+            if other <= level:
+                end = nxt - 1
+                break
+        sections.append({"start": start, "end": end, "level": level, "heading": lines[start - 1]})
+    lead = {
+        "start": title or 1,
+        "end": after[0][0] - 1 if after else len(lines),
+        "level": 1,
+        "heading": None,
+    }
+    return {"lines": lines, "title": title, "lead": lead, "sections": sections}
+
+
+def holding(shape, line):
+    """The innermost section that holds a body line, or the lead."""
+    inside = [s for s in shape["sections"] if s["start"] <= line <= s["end"]]
+    return max(inside, key=lambda s: s["start"]) if inside else shape["lead"]
+
+
+def slice_body(doc, shape, chosen):
+    """The text of a slice: the title, each chosen section once, the heading
+    of each section that encloses one, and a line for each gap."""
+    chosen = [s for s in chosen
+              if not any(o is not s and o["start"] <= s["start"] and s["end"] <= o["end"]
+                         for o in chosen)]
+    keep = set()
+    if shape["title"]:
+        keep.add(shape["title"])
+    for s in chosen:
+        keep.update(range(s["start"], s["end"] + 1))
+        keep.update(p["start"] for p in shape["sections"]
+                    if p["start"] < s["start"] and s["end"] <= p["end"])
+    offset = doc["body_line_offset"]
+    out = []
+    prev = None
+    for i in sorted(keep):
+        if prev is not None and i > prev + 1:
+            out.append("[ply: lines %d-%d omitted]" % (prev + 1 + offset, i - 1 + offset))
+        out.append(shape["lines"][i - 1])
+        prev = i
+    return "\n".join(out) + "\n"
+
+
+def anchoring_sections(doc, shape, entries):
+    """The sections that hold the doc's anchoring anchors, most anchors first
+    and earlier first among equals. An outer section holds the anchors of the
+    sections inside it."""
+    offset = doc["body_line_offset"]
+    found = {}
+    for entry in entries:
+        for line in entry["lines"]:
+            s = holding(shape, line - offset)
+            found.setdefault(id(s), (s, set()))[1].add(entry["target"])
+    found = list(found.values())
+    outer = []
+    for s, targets in found:
+        inner = [t for o, ts in found
+                 if s["start"] <= o["start"] and o["end"] <= s["end"] for t in ts]
+        if not any(o is not s and o["start"] <= s["start"] and s["end"] <= o["end"]
+                   for o, _ in found):
+            outer.append((s, len(set(inner) | targets)))
+    outer.sort(key=lambda p: (-p[1], p[0]["start"]))
+    return [s for s, _ in outer]
+
+
+def first_section(doc, shape, entries):
+    """The known-wrong control: the doc's first section, wherever its
+    anchors are."""
+    return shape["sections"][:1]
+
+
+# ---------------------------------------------------------------- the fill
+
+
+def whole(doc):
+    return {"doc_id": doc["id"], "body": doc["body"], "partial": False,
+            "approx_tokens": doc["approx_tokens"]}
+
+
+def cut(doc, entries, slicer, room):
+    """The slice of a doc that fits in `room` tokens, or None.
+
+    It holds every section that the slicer picks if they all fit. If not, it
+    adds them one at a time, in the slicer's order, and skips each one that
+    doesn't fit.
+    """
+    shape = outline(doc["body"])
+    sections = slicer(doc, shape, entries)
+    picked = []
+    if sections and tokens(slice_body(doc, shape, sections)) <= room:
+        picked = sections
+    else:
+        for s in sections:
+            if tokens(slice_body(doc, shape, picked + [s])) <= room:
+                picked.append(s)
+    if not picked:
+        return None
+    body = slice_body(doc, shape, picked)
+    return {"doc_id": doc["id"], "body": body, "partial": True, "approx_tokens": tokens(body)}
+
+
+def simulate(candidates, docs, budget, slicer):
+    """The fill in "Ranking and budget order": two rounds, current docs and
+    then the rest, each with a pass of whole docs and then a pass of slices.
+
+    With no slicer it is today's fill, which must reproduce the real bundle.
+    """
+    used = 0
+    taken = {}
+    first = [c for c in candidates if c["required"] or c["current"]]
+    second = [c for c in candidates if not (c["required"] or c["current"])]
+    for rnd in (first, second):
+        aside = []
+        for c in rnd:
+            doc = docs[c["doc_id"]]
+            if c["required"] or used + doc["approx_tokens"] <= budget:
+                used += doc["approx_tokens"]
+                taken[c["doc_id"]] = whole(doc)
+            else:
+                aside.append(c)
+        for c in aside if slicer else ():
+            if c["sliceable"] and c["entries"]:
+                part = cut(docs[c["doc_id"]], c["entries"], slicer, budget - used)
+                if part:
+                    used += part["approx_tokens"]
+                    taken[c["doc_id"]] = part
+    return [taken[c["doc_id"]] for c in candidates if c["doc_id"] in taken], used
+
+
+def candidates_of(full, docs):
+    """Every candidate, in the compiler's order, from a bundle in which all fit."""
+    late = [o["doc_id"] for o in full["omitted"] if "over the token budget" in o["reason"]]
+    if late:
+        raise Fail("a budget of %d still left out %s" % (ALL_FIT, ", ".join(late)))
+    out = []
+    for s in full["slices"]:
+        doc = docs[s["doc_id"]]
+        entries = anchoring(doc, s["reason"])
+        out.append({
+            "doc_id": s["doc_id"],
+            "entries": entries,
+            "required": bool(entries) and doc["authority"] == "binding",
+            # A binary from before the lifecycle order ranks every doc as
+            # current, and so does this simulation of it.
+            "current": s.get("current", True),
+            "sliceable": doc["authority"] != "binding"
+            and doc["kind"] not in ("invariant", "contract"),
+        })
+    return out
+
+
+# ---------------------------------------------------------------- scoring
+
+
+def score(pairs, slices):
+    """The numbers for one file's bundle.
+
+    `pairs` lists each doc that anchors the file with its anchoring anchors.
+    """
+    delivered = {s["doc_id"]: s for s in slices}
+    result = {"pairs": {"whole": 0, "all": 0, "some": 0, "none": 0},
+              "anchors": 0, "delivered": 0, "docs": {}}
+    for pair in pairs:
+        s = delivered.get(pair["doc_id"])
+        got = [bool(s) and any(t in s["body"] for t in e["texts"]) for e in pair["entries"]]
+        if s and not s.get("partial"):
+            kind = "whole"
+        elif got and all(got):
+            kind = "all"
+        elif any(got):
+            kind = "some"
+        else:
+            kind = "none"
+        result["pairs"][kind] += 1
+        result["anchors"] += len(got)
+        result["delivered"] += sum(got)
+        result["docs"][pair["doc_id"]] = {"kind": kind, "anchors": len(got), "delivered": sum(got)}
+    result["missing"] = result["delivered"] < result["anchors"]
+    result["only_repo_wide"] = bool(pairs) and not any(p["doc_id"] in delivered for p in pairs)
+    result["tokens"] = sum(s["approx_tokens"] for s in slices)
+    result["whole"] = sorted(d for d, s in delivered.items() if not s.get("partial"))
+    return result
+
+
+def total(per_file, key):
+    files = list(per_file.values())
+    with_pairs = [f for f in files if f[key]["docs"]]
+    sizes = [f[key]["tokens"] for f in files]
+    out = {
+        "files": len(files),
+        "files_with_anchoring_docs": len(with_pairs),
+        "pairs": {k: sum(f[key]["pairs"][k] for f in files) for k in ("whole", "all", "some", "none")},
+        "anchors": sum(f[key]["anchors"] for f in files),
+        "delivered": sum(f[key]["delivered"] for f in files),
+        "files_missing": sum(f[key]["missing"] for f in files),
+        "only_repo_wide": sum(f[key]["only_repo_wide"] for f in files),
+        "tokens_median": statistics.median(sizes) if sizes else 0,
+        "tokens_max": max(sizes) if sizes else 0,
+    }
+    out["files_fully_covered"] = out["files_with_anchoring_docs"] - out["files_missing"]
+    return out
+
+
+def displaced(per_file, before, after, docs):
+    """Docs that `before` delivered whole and `after` doesn't, by file, split
+    into current docs and the rest."""
+    out = {"current": [], "not_current": []}
+    for path, f in sorted(per_file.items()):
+        if before not in f:
+            continue
+        for doc_id in sorted(set(f[before]["whole"]) - set(f[after]["whole"])):
+            group = "current" if docs[doc_id]["status"] in CURRENT else "not_current"
+            out[group].append("%s: %s" % (path, doc_id))
+    return out
+
+
+# ---------------------------------------------------------------- run
+
+
+def measure(args):
+    root = os.path.abspath(args.root)
+    docs = load_docs(args.ply, root)
+    files = source_files(args.ply, root)
+    per_file = {}
+    budget = args.budget
+    for path in files:
+        real = context(args.ply, root, path, args.budget)
+        budget = real["token_budget"]
+        pairs = []
+        for entry in real["slices"] + real["omitted"]:
+            doc = docs[entry["doc_id"]]
+            entries = anchoring(doc, entry["reason"])
+            if entries:
+                pairs.append({"doc_id": doc["id"], "entries": entries,
+                              "approx_tokens": doc["approx_tokens"]})
+        missing_text = [(p["doc_id"], e["target"]) for p in pairs for e in p["entries"]
+                        if not any(t in docs[p["doc_id"]]["body"] for t in e["texts"])]
+        if missing_text:
+            raise Fail("%s: no text in the doc for the anchors %s" % (path, missing_text))
+        f = {"today": score(pairs, real["slices"])}
+        f["today"]["tokens"] = real["tokens_used"]
+        f["printed_tokens"] = tokens(context(args.ply, root, path, args.budget, markdown=True))
+        late = [p for p in pairs if p["doc_id"] not in {s["doc_id"] for s in real["slices"]}]
+        f["omitted_over_budget_alone"] = any(p["approx_tokens"] > budget for p in late)
+        if args.before:
+            old = context(args.before, root, path, args.budget)
+            f["before"] = score(pairs, old["slices"])
+        if args.simulate:
+            if any(s.get("partial") for s in real["slices"]):
+                raise Fail("%s: --simulate needs a binary that doesn't slice" % path)
+            cands = candidates_of(context(args.ply, root, path, ALL_FIT), docs)
+            again, used = simulate(cands, docs, budget, None)
+            if [s["doc_id"] for s in again] != [s["doc_id"] for s in real["slices"]] \
+                    or used != real["tokens_used"]:
+                raise Fail("%s: the simulated fill doesn't reproduce the bundle" % path)
+            for key, slicer in (("simulated", anchoring_sections), ("control", first_section)):
+                f[key] = score(pairs, simulate(cands, docs, budget, slicer)[0])
+        per_file[path] = f
+    return {"root": root, "budget": budget, "per_file": per_file, "docs": docs}
+
+
+def report(m, args):
+    """The text of the report, and the reasons the run fails, if any."""
+    per_file = m["per_file"]
+    commit = subprocess.run(["git", "-C", m["root"], "rev-parse", "--short", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+    columns = [("Before", "before")] if args.before else []
+    columns.append(("Today", "today"))
+    if args.simulate:
+        columns += [("Simulated slicer", "simulated"), ("Known-wrong control", "control")]
+    by = {key: total(per_file, key) for _, key in columns}
+    today = by["today"]
+    no_doc = [p for p, f in sorted(per_file.items()) if not f["today"]["docs"]]
+    gone = [f for f in per_file.values() if f["today"]["pairs"]["none"] or f["today"]["pairs"]["some"]]
+    alone = sum(f["omitted_over_budget_alone"] for f in gone)
+    printed = [f["printed_tokens"] for f in per_file.values()]
+    lines = [
+        "ply context at %s, budget %d tokens, binary %s" % (commit or m["root"], m["budget"], args.ply),
+        "",
+        "Indexed source files: %d. With no anchoring doc: %d%s." % (
+            today["files"], len(no_doc), " (%s)" % ", ".join(no_doc) if 0 < len(no_doc) <= 10 else ""),
+        "Files whose bundle leaves out an anchoring doc or part of one: %d. In %d of them, a doc "
+        "that is left out is over the budget by itself." % (len(gone), alone),
+        "Printed size of the Markdown, in tokens: median %s, largest %d." % (
+            fmt(statistics.median(printed)), max(printed)),
+        "",
+        "| Measure | " + " | ".join(label for label, _ in columns) + " |",
+        "| :--- |" + " :--- |" * len(columns),
+    ]
+    rows = [
+        ("Anchoring anchors delivered", lambda t: "%d of %d" % (t["delivered"], t["anchors"])),
+        ("Pairs delivered whole, all sections, some sections, none",
+         lambda t: ", ".join(str(t["pairs"][k]) for k in ("whole", "all", "some", "none"))),
+        ("Files fully covered", lambda t: "%d of %d" % (t["files_fully_covered"], t["files_with_anchoring_docs"])),
+        ("Bundles of only repo-wide docs although a doc anchors the file", lambda t: str(t["only_repo_wide"])),
+        ("Estimated tokens, median and largest", lambda t: "%s, %d" % (fmt(t["tokens_median"]), t["tokens_max"])),
+    ]
+    for label, cell in rows:
+        lines.append("| %s | %s |" % (label, " | ".join(cell(by[key]) for _, key in columns)))
+
+    failures = []
+    compared = [("before", "today")] if args.before else []
+    compared += [("today", "simulated"), ("today", "control")] if args.simulate else []
+    for old, new in compared:
+        lost = displaced(per_file, old, new, m["docs"])
+        lines += ["", "Whole docs displaced from %s to %s: %d current, %d not current." % (
+            old, new, len(lost["current"]), len(lost["not_current"]))]
+        lines += ["  %s" % x for x in lost["current"] + lost["not_current"]]
+        if lost["current"]:
+            failures.append("%d current docs that %s delivered whole aren't whole in %s"
+                            % (len(lost["current"]), old, new))
+    if args.simulate:
+        if by["simulated"]["delivered"] == today["delivered"]:
+            lines += ["", "The slicer delivers nothing that today's bundles leave out, so "
+                      "this corpus can't show the control scoring lower."]
+        elif by["control"]["delivered"] >= by["simulated"]["delivered"]:
+            failures.append("the known-wrong control delivers at least as many anchors as "
+                            "the slicer, so the metric doesn't measure slicing")
+    return "\n".join(lines) + "\n", failures
+
+
+def fmt(x):
+    return str(int(x)) if x == int(x) else "%.1f" % x
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--ply", required=True)
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--budget", type=int)
+    parser.add_argument("--before")
+    parser.add_argument("--simulate", action="store_true")
+    parser.add_argument("--json")
+    args = parser.parse_args(argv)
+    try:
+        m = measure(args)
+    except Fail as e:
+        print("measure.py: %s" % e, file=sys.stderr)
+        return 1
+    text, failures = report(m, args)
+    sys.stdout.write(text)
+    for failure in failures:
+        print("measure.py: %s" % failure, file=sys.stderr)
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump({"root": m["root"], "budget": m["budget"], "files": m["per_file"]},
+                      f, indent=1, sort_keys=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
