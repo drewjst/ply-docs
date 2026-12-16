@@ -122,6 +122,9 @@ class Sections(unittest.TestCase):
         parts = measure.slice_sections(d, shape, entries)
         self.assertEqual([(s["start"], s["end"]) for s in parts], [(2, 3), (1, 1)])
         self.assertEqual(measure.slice_body(d, shape, parts), body.split("Intro")[0])
+        # With only the YAML link, even the preamble has no matching line.
+        yaml_only = measure.anchoring(d, "anchors `b`")
+        self.assertEqual(measure.anchoring_sections(d, shape, yaml_only), [])
 
     def test_a_slice_carries_its_title_parent_headings_and_gap_markers(self):
         # The agent sees where the section sits and that lines are missing.
