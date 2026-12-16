@@ -1,4 +1,5 @@
 mod atomic_write;
+pub mod code_roots;
 pub mod config;
 pub mod config_diff;
 pub mod graph;
@@ -16,6 +17,7 @@ pub mod tracked;
 pub mod verify;
 
 pub use atomic_write::write_atomic;
+pub use code_roots::{other_source_folders, root_source_files};
 pub use config::PlyConfig;
 pub use graph::{
     ChangeSelection, CompiledContext, ContextSlice, Coverage, KnowledgeGraph, OmittedDoc,

@@ -19,8 +19,8 @@ use crate::retired::RetiredDoc;
 use crate::rule_edit::{mark_words, RuleEdit};
 use crate::tracked::ChangedFiles;
 use crate::verify::{
-    Diagnostic, Report, Severity, HASH_RULES_CHANGED, NEWER_RULES_HELP, STALE_REGION,
-    UNCLASSIFIED_DRIFT,
+    Diagnostic, Report, Severity, HASH_RULES_CHANGED, NEWER_RULES_HELP, NO_CODE_READ, STALE_REGION,
+    UNCHECKED_ANCHOR, UNCLASSIFIED_DRIFT,
 };
 
 /// Summary counts shown on the first line of the pull request report.
@@ -963,6 +963,8 @@ fn unack_issue_label(code: &str) -> &'static str {
         UNCLASSIFIED_DRIFT => "Source text differs",
         HASH_RULES_CHANGED => "Can't compare",
         STALE_REGION => "Generated text differs",
+        NO_CODE_READ => "No code read",
+        UNCHECKED_ANCHOR => "Link not checked",
         SETTING_WEAKENED => "Check weakened",
         ROOT_REMOVED => "Folder not read",
         SOURCE_RULE_WEAKENED => "Path rule weakened",
@@ -1581,6 +1583,8 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         let mut sig = 0usize;
         let mut lock_missing = 0usize;
         let mut other_rules = false;
+        let mut no_code_read = false;
+        let mut unchecked_links = 0usize;
         let mut binding_items = 0usize;
         let mut ref_items = 0usize;
 
@@ -1596,6 +1600,10 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
                 lock_missing += 1;
             } else if i.code == HASH_RULES_CHANGED {
                 other_rules = true;
+            } else if i.code == NO_CODE_READ {
+                no_code_read = true;
+            } else if i.code == UNCHECKED_ANCHOR {
+                unchecked_links += 1;
             } else if i.is_binding {
                 binding_items += 1;
             } else {
@@ -1627,6 +1635,15 @@ fn render_alert_banner(out: &mut String, report: &PrReport, a: &ReportAnalysis<'
         }
         if other_rules {
             parts.push("a lock that another version of Ply wrote".to_string());
+        }
+        if unchecked_links > 0 {
+            parts.push(format!(
+                "{} that Ply didn't check",
+                plural(unchecked_links, "link", "links")
+            ));
+        }
+        if no_code_read {
+            parts.push("no source file read".to_string());
         }
 
         let _ = writeln!(out, "> [!WARNING]");
@@ -1786,6 +1803,8 @@ fn render_unacknowledged_section(
         } else if is_config_code(item.code) || item.code == STALE_REGION {
             // An ack writes only the lock, so it clears neither a setting nor
             // a generated region.
+        } else if matches!(item.code, NO_CODE_READ | UNCHECKED_ANCHOR) {
+            // Only `code` in `ply.toml`, or an edit to the doc, clears these.
         } else if !matches!(
             item.code,
             "W_UNAPPROVED_SUPERSESSION" | "W_INVALID_SUPERSESSION"
@@ -4255,6 +4274,56 @@ mod tests {
         assert!(md.contains("`@drewjst`"), "{md}");
         // Not duplicated under spot-check.
         assert!(!md.contains("Binding rules to spot-check"), "{md}");
+    }
+
+    /// `ply ack` writes only the lock, so it clears neither a check that read
+    /// no code nor an anchor that Ply didn't check. A report that offered the
+    /// command would send its reader in a circle.
+    #[test]
+    fn what_ply_did_not_check_is_not_cleared_by_an_ack() {
+        let spec = "---\nid: spec/x\nkind: spec\n---\n# X\n\n[[table:billing.invoices]]\n";
+        let doc = crate::parse_document_str(std::path::Path::new("docs/x.md"), spec).unwrap();
+        let kg = KnowledgeGraph::from_documents(vec![doc]).unwrap();
+        let warning = |code, path: &str, doc: Option<&str>, anchor: Option<&str>| Diagnostic {
+            severity: Severity::Warning,
+            code,
+            message: "nothing was compared".into(),
+            path: path.into(),
+            line: 0,
+            help: Some("add the folder to `code`".into()),
+            doc: doc.map(str::to_string),
+            anchor: anchor.map(str::to_string),
+        };
+        let verify_report = Report {
+            diagnostics: vec![
+                warning(NO_CODE_READ, "ply.toml", None, None),
+                warning(
+                    UNCHECKED_ANCHOR,
+                    "docs/x.md",
+                    Some("spec/x"),
+                    Some("table:billing.invoices"),
+                ),
+            ],
+            ..Report::default()
+        };
+        let report = build_pr_report(
+            "main",
+            &kg,
+            &verify_report,
+            LockDiff::default(),
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        assert!(!report.passes(FailOn::Strict));
+        let md = render_pr_markdown(&report, &kg);
+        assert!(md.contains("**No code read**"), "{md}");
+        assert!(md.contains("**Link not checked**"), "{md}");
+        assert!(
+            md.contains("1 link that Ply didn't check and no source file read"),
+            "{md}"
+        );
+        assert!(md.contains("add the folder to"), "{md}");
+        assert!(!md.contains("ply ack"), "{md}");
     }
 
     #[test]
