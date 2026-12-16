@@ -358,8 +358,8 @@ $ ply check --can-i-deploy
   Action: Bump major version (3.0.0), author migration ADR, or preserve backward compatibility.
 ```
 
-#### Step 5: Org-Wide Federated Map (`ply ui --federated`)
-Point `ply ui --federated` at your OCI/S3 contract registry to render an **interactive multi-repo architecture graph** across the entire organization—showing every service, exported contract, version skew, and live drift status across teams, without ever forcing a monorepo.
+#### Outside this repository: a map of the whole organization
+A map of every service, its contracts, and its drift needs the state of many repositories in one place, so a separate service provides it. The manifest format and the client commands in the preceding steps are open, and anyone can build such a service on them. For the rule, see [ADR-006](./adrs/006-open-core-scope.md).
 
 ---
 
