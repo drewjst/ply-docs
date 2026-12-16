@@ -456,6 +456,15 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(f["today"], f["simulated"], text)
         self.assertEqual(f["today"]["pairs"]["all"], 1, text)
 
+    def test_rule_only_delivery_cannot_excuse_a_winning_control(self):
+        # The rules consume the available room. The wrong slicer can give
+        # the agent an anchor that neither the real nor unsliced fill did.
+        self.write("docs/specs/big.md", "# Pay\n## Detail\n[[sym:alpha]] plus twenty letters here\n"
+                   "## Rules\nDo pay\n## Else\n" + "tail " * 400)
+        code, _, text = self.run_script("--budget", "14", "--simulate")
+        self.assertEqual(code, 1, text)
+        self.assertIn("known-wrong control delivers", text)
+
     def test_a_doc_that_fits_is_delivered_whole(self):
         code, out, text = self.run_script("--simulate")
         self.assertEqual(code, 0, text)

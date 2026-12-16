@@ -527,8 +527,8 @@ def report(m, args):
             failures.append("%d current docs that %s delivered whole aren't whole in %s"
                             % (len(lost["current"]), old, new))
     if args.simulate:
-        if by["simulated"]["delivered"] == total(per_file, "unsliced")["delivered"]:
-            lines += ["", "The slicer delivers nothing that today's bundles leave out, so "
+        if not any(f["unsliced"]["pairs"]["none"] for f in per_file.values()):
+            lines += ["", "Every anchoring doc fits whole, so "
                       "this corpus can't show the control scoring lower."]
         elif by["control"]["delivered"] >= by["simulated"]["delivered"]:
             failures.append("the known-wrong control delivers at least as many anchors as "
