@@ -1,4 +1,4 @@
-# Ply (`ply-docs`)
+# Ply
 
 > **When a pull request changes code that your docs describe, Ply shows the reviewer which docs.**
 > Plain Markdown in git, linked to real symbols, files, and tests in your codebase. Ply reports drift in the pull request, in your editor, and in a local or static docs site. Agents that `AGENTS.md` tells to run `ply context` get the docs for the files they edit.
@@ -310,7 +310,7 @@ Only protocol tests check the server. No editor has run it end to end. VS Code, 
 ## Repository layout
 
 ```text
-ply-docs/
+ply/
 ├── crates/
 │   ├── ply-core/         # Markdown parser, anchors, doc-source rules, lock, verifier, context compiler, generated views
 │   ├── ply-ast/          # Tree-sitter symbol index for eight languages, signature and body hashes, incremental cache
