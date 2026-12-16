@@ -13,7 +13,7 @@ set -u
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 ACTION_DIR=${ACTION_DIR:-$REPO/scripts/action}
 PLY_DEBUG=${1:-$REPO/target/debug/ply}
-[ -x "$PLY_DEBUG" ] || { echo "no ply binary at $PLY_DEBUG; run cargo build -p ply-docs first" >&2; exit 1; }
+[ -x "$PLY_DEBUG" ] || { echo "no ply binary at $PLY_DEBUG; run cargo build -p ply-cli first" >&2; exit 1; }
 # The cases cd into fixtures, so a relative path would stop resolving.
 PLY_DEBUG=$(cd "$(dirname "$PLY_DEBUG")" && pwd)/$(basename "$PLY_DEBUG")
 S=$(mktemp -d "${TMPDIR:-/tmp}/ply-action-test.XXXXXX")

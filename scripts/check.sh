@@ -44,7 +44,7 @@ step "tests"
 cargo test --workspace --locked
 
 step "PR report action scripts"
-cargo build -q --locked -p ply-docs
+cargo build -q --locked -p ply-cli
 scripts/action/test.sh target/debug/ply
 
 # Every spec step has a state, and docs/ROADMAP.md's step table matches the
@@ -71,9 +71,9 @@ step "rustdoc"
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked
 
 step "ply drift"
-cargo run -q --locked -p ply-docs -- check --strict
+cargo run -q --locked -p ply-cli -- check --strict
 
 step "generated views"
-cargo run -q --locked -p ply-docs -- render --check
+cargo run -q --locked -p ply-cli -- render --check
 
 printf '\nAll checks passed.\n'

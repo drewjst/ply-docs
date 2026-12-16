@@ -10,7 +10,7 @@ version: 2
 # spec/v0.3-first-run-and-review-loop anchors action.yml, ply-report.yml, and
 # release.yml, so a bump to any of them fails `ply check --strict` in CI with
 # W_FILE_DRIFT. That is intended: check the spec still holds, then run
-# `cargo run -q -p ply-docs -- ack spec/v0.3-first-run-and-review-loop` and
+# `cargo run -q -p ply-cli -- ack spec/v0.3-first-run-and-review-loop` and
 # push the lock to the Dependabot branch.
 updates:
   - package-ecosystem: github-actions

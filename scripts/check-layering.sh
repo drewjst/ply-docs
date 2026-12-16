@@ -13,7 +13,7 @@ allowed_siblings() {
     ply-federation) echo "ply-core" ;;
     ply-lsp) echo "ply-core ply-ast" ;; # hover cards and diagnostics read the symbol index
     ply-ui) echo "ply-core ply-ast" ;; # the snapshot resolves anchors and reads acknowledged versions
-    ply-docs) echo "*" ;;
+    ply-cli) echo "*" ;;
     *) return 1 ;;
   esac
 }

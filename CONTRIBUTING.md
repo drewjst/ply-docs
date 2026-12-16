@@ -20,11 +20,11 @@ To build Ply and run its checks, install the following tools:
 1. Before you edit a file in `crates/`, read the docs that govern it:
 
    ```bash
-   cargo run -q -p ply-docs -- context --for <file>
+   cargo run -q -p ply-cli -- context --for <file>
    ```
 
 2. Make the change, with a test that fails without it.
-3. If you change an anchored symbol, check that each doc that cites it is still true, and then run `cargo run -q -p ply-docs -- ack`. Commit `.ply/anchors.lock` with the change.
+3. If you change an anchored symbol, check that each doc that cites it is still true, and then run `cargo run -q -p ply-cli -- ack`. Commit `.ply/anchors.lock` with the change.
 4. Run every check. CI runs the same script:
 
    ```bash
