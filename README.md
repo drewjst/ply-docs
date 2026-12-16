@@ -39,6 +39,14 @@ cargo install --locked --git https://github.com/innerply/ply ply-docs
 
 The command installs the `ply` binary.
 
+After the first release, `v0.1.0`, you can install a prebuilt binary for Linux or macOS without Rust. Until then, the following command fails and says that it can't download the archive:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/innerply/ply/main/scripts/install.sh | sh
+```
+
+[The script](./scripts/install.sh) checks the archive's SHA-256 checksum and writes `ply` to `~/.local/bin`. To pick a version or a folder, set `PLY_VERSION` or `PLY_INSTALL_DIR` for `sh`. To check who built an archive that you downloaded yourself, run `gh attestation verify ply-<target>.tar.gz --repo innerply/ply`.
+
 ---
 
 ## Get started in your repository
@@ -74,7 +82,7 @@ The following fields and anchors are supported:
 - **`kind`**: `invariant`, `contract`, `spec`, `adr`, `runbook`, `view`, `scratch`, or `doc`. Without frontmatter, Ply infers the kind from folder names.
 - **`authority`**: `binding`, `advisory`, `historical`, or `ephemeral`. Invariants and contracts default to binding, specs, runbooks, and docs to advisory, ADRs to historical, and views and scratch notes to ephemeral. Ply never infers binding authority from a path. For the reasons, see [ADR-002](./docs/adrs/002-lock-as-ledger-and-evidence-tiers.md).
 - **`status`**: `superseded`, `deprecated`, and `archived` docs are inactive. They leave the lock and agent context.
-- **Anchors**: `ply check` verifies `sym`, `file`, `test`, `proto`, and `table` anchors. A `proto` anchor names a protobuf definition with dots, such as `billing.v1.Invoice`, and a `table` anchor names a SQL table, view, column, or constraint, such as `billing.invoices.amount_cents`. It parses `route` and `ext` anchors and reports them as unverified notes. A `[[doc-id]]` link points to another doc, and a broken link is an error.
+- **Anchors**: `ply check` verifies `sym`, `file`, `test`, `proto`, and `table` anchors. A `proto` anchor names a protobuf definition with dots, such as `billing.v1.Invoice`, and a `table` anchor names a SQL table, view, column, or constraint, such as `billing.invoices.amount_cents`. If Ply indexes no definition of that kind, the anchor is the warning `W_UNCHECKED_ANCHOR`, because `code` might leave its folder out. Ply parses `route` and `ext` anchors and reports them as unverified notes. A `[[doc-id]]` link points to another doc, and a broken link is an error.
 
 ### Drift severity
 
@@ -147,6 +155,8 @@ always_include_kinds = ["invariant", "contract"]
 A doc with the status `draft`, `proposed`, or `stale` isn't in force, so it comes after every current doc in `ply context`. The exception is a binding doc that anchors the target file, which is always included, with its status. To work on a proposal, select it with `--change`.
 
 When `code` in `ply.toml` names a folder that doesn't exist, `ply check` reports an `N_MISSING_CODE_ROOT` note for it. A note doesn't fail `--strict`. Without `ply.toml`, or when it doesn't set `code`, Ply reads the default roots that exist and reports nothing about the others.
+
+If Ply indexes no source file at all and the repository holds some in other folders, `ply check` reports `W_NO_CODE_READ` and names them, and `--strict` fails. To fix it, list the folders in `code`. If your docs cite no code, set `code = []`.
 
 ### Read docs from other tools
 
@@ -339,6 +349,12 @@ Version labels name milestones, not releases. No release is published, and the w
 The roadmap is in [docs/ROADMAP.md](./docs/ROADMAP.md). It lists what shipped on `main`, the next deliverables in build order with the gate for each, later work, and what is out of scope. It also gives the state of every spec step: shipped, next, later, or dropped.
 
 The [Roadmap tab](https://innerply.github.io/ply/docs/#/roadmap) of the docs site shows the same page, built from `main`.
+
+---
+
+## Contribute
+
+To report a bug or send a change, see [CONTRIBUTING.md](./CONTRIBUTING.md). To report a vulnerability, see [SECURITY.md](./SECURITY.md). [CHANGELOG.md](./CHANGELOG.md) lists what changed.
 
 ---
 

@@ -7,6 +7,7 @@ use std::path::Path;
 use ply_ast::{IndexStats, Resolution, SymbolIndex};
 use serde::Serialize;
 
+use crate::code_roots::{other_source_folders, root_source_files};
 use crate::config::PlyConfig;
 use crate::graph::KnowledgeGraph;
 use crate::lock::{
@@ -55,6 +56,19 @@ pub const HASH_RULES_CHANGED: &str = "W_HASH_RULES_CHANGED";
 /// symbol. So it's a warning at most, and never more severe than the drift
 /// that it might be.
 pub const UNCLASSIFIED_DRIFT: &str = "W_UNCLASSIFIED_DRIFT";
+
+/// The code of the warning that the check read no source file, although the
+/// repository holds some.
+pub const NO_CODE_READ: &str = "W_NO_CODE_READ";
+
+/// The code of a `proto` or `table` anchor that isn't checked because the
+/// index holds nothing of its kind. A build with the right code roots could
+/// check it, so it's a warning, and `--strict` doesn't pass on it.
+pub const UNCHECKED_ANCHOR: &str = "W_UNCHECKED_ANCHOR";
+
+/// The code of an anchor whose kind has no resolver in this build. No setting
+/// makes Ply check it, so it's a note.
+pub const UNVERIFIED_ANCHOR: &str = "N_UNVERIFIED_ANCHOR";
 
 /// The code of the one note on lock records that pass only because the source
 /// text behind them is what was acknowledged: other hash rules wrote them, and
@@ -398,16 +412,22 @@ pub fn verify(
                 let recorded = doc.locked
                     && anchor_key(anchor)
                         .is_some_and(|key| locked.binds.contains_key(&(doc.id.clone(), key)));
-                if let Some(reason) = checkable.unchecked(&anchor.kind).filter(|_| !recorded) {
+                if let Some(unchecked) = checkable.unchecked(&anchor.kind).filter(|_| !recorded) {
                     report.unverifiable_anchors += 1;
+                    // An unlocked doc, such as an in-flight change, can name a
+                    // table or a message that doesn't exist yet.
+                    let (severity, code) = match unchecked.help {
+                        Some(_) if doc.locked => (Severity::Warning, UNCHECKED_ANCHOR),
+                        _ => (Severity::Note, UNVERIFIED_ANCHOR),
+                    };
                     emit(
                         &mut report,
-                        Some(Severity::Note),
-                        "N_UNVERIFIED_ANCHOR",
+                        Some(severity),
+                        code,
                         anchor.line,
                         Some(anchor.raw.clone()),
-                        format!("`{}` is not checked: {reason}", anchor.raw),
-                        None,
+                        format!("`{}` is not checked: {}", anchor.raw, unchecked.reason),
+                        unchecked.help.map(str::to_string),
                     );
                     continue;
                 }
@@ -997,6 +1017,7 @@ pub fn verify(
 
     push_stale_regions(&mut report, repo_root, kg, syms, lock, cfg);
     push_code_root_notes(&mut report, repo_root, cfg);
+    push_no_code_read(&mut report, repo_root, syms, cfg);
     push_preset_root_notes(&mut report, repo_root, cfg);
     push_index_notes(&mut report, syms);
 
@@ -1095,6 +1116,57 @@ fn push_code_root_notes(report: &mut Report, repo_root: &Path, cfg: &PlyConfig) 
     }
 }
 
+/// Warns when no source file is indexed and the repository holds files that
+/// Ply could index. Such a check compares no symbol with any doc, so its clean
+/// result says nothing about the code, and `--strict` must not pass on it.
+///
+/// An empty `code` list in `ply.toml` says that leaving the code out is
+/// intended, so it isn't reported. Neither is a repository where Ply finds no
+/// file that it could index, because no code root would change the result.
+fn push_no_code_read(report: &mut Report, repo_root: &Path, syms: &SymbolIndex, cfg: &PlyConfig) {
+    let project = &cfg.project;
+    if syms.total_files() > 0 || (project.code_is_explicit && project.code.is_empty()) {
+        return;
+    }
+    // Nothing is indexed, so no folder is covered by a code root. A folder
+    // that can't be listed holds nothing that this warning can name.
+    let folders = other_source_folders(repo_root, &[], &project.docs).unwrap_or_default();
+    let files = root_source_files(repo_root).unwrap_or_default();
+    let found: Vec<String> = folders
+        .iter()
+        .map(|(name, count)| {
+            let unit = if *count == 1 { "file" } else { "files" };
+            format!("`{name}/` ({count} {unit})")
+        })
+        .chain(files.iter().map(|name| format!("`{name}`")))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    const SHOWN: usize = 5;
+    let more = match found.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(", and {n} more"),
+    };
+    let shown = &found[..found.len().min(SHOWN)];
+    report.diagnostics.push(Diagnostic {
+        severity: Severity::Warning,
+        code: NO_CODE_READ,
+        message: format!(
+            "no code was checked: the code roots hold no source files, and these are outside them: {}{more}",
+            shown.join(", ")
+        ),
+        path: "ply.toml".to_string(),
+        line: 0,
+        help: Some(
+            "set `code` under `[project]` in ply.toml to the folders that hold your source files, or to [\".\"] for the whole repository; if your docs cite no code, set it to []"
+                .to_string(),
+        ),
+        doc: None,
+        anchor: None,
+    });
+}
+
 /// Notes each preset whose folders a listed `docs` leaves out. The list is
 /// exact, so Ply reads none of those docs, and a team that uses the preset's
 /// tool would otherwise see a clean check and never learn why its specs are
@@ -1160,20 +1232,37 @@ struct Checkable {
     table: bool,
 }
 
+/// Why an anchor isn't checked, and how to get it checked, if a setting can.
+struct Unchecked {
+    reason: &'static str,
+    help: Option<&'static str>,
+}
+
 impl Checkable {
     /// Why an anchor of `kind` is not checked, or `None` when it is. A
     /// repository can cite protobuf definitions or tables that it doesn't
-    /// declare, such as a buf dependency or tables an ORM defines; with
-    /// nothing of that kind indexed, such an anchor is a note, not broken.
-    fn unchecked(&self, kind: &AnchorKind) -> Option<&'static str> {
+    /// declare, such as a buf dependency or tables an ORM defines, so with
+    /// nothing of that kind indexed, such an anchor is unchecked and not
+    /// broken. It can also mean that `code` leaves the `.proto` or SQL folder
+    /// out, so it has help, and it fails `--strict`.
+    fn unchecked(&self, kind: &AnchorKind) -> Option<Unchecked> {
         match kind {
-            AnchorKind::Route | AnchorKind::Ext => {
-                Some("this build has no resolver for that anchor kind")
-            }
-            AnchorKind::Proto if !self.proto => Some("no indexed `.proto` file declares anything"),
-            AnchorKind::Table if !self.table => {
-                Some("no indexed SQL file declares a table, view, column, or constraint")
-            }
+            AnchorKind::Route | AnchorKind::Ext => Some(Unchecked {
+                reason: "this build has no resolver for that anchor kind",
+                help: None,
+            }),
+            AnchorKind::Proto if !self.proto => Some(Unchecked {
+                reason: "no indexed `.proto` file declares anything",
+                help: Some(
+                    "add the folder that holds your `.proto` files to `code` in ply.toml; if another repository declares this name, write it in backticks instead of as an anchor",
+                ),
+            }),
+            AnchorKind::Table if !self.table => Some(Unchecked {
+                reason: "no indexed SQL file declares a table, view, column, or constraint",
+                help: Some(
+                    "add the folder that holds your SQL files to `code` in ply.toml; if no SQL file in this repository declares this name, write it in backticks instead of as an anchor",
+                ),
+            }),
             _ => None,
         }
     }
@@ -2125,6 +2214,79 @@ mod tests {
         );
     }
 
+    /// A repository whose `migrations/` folder isn't a code root passed
+    /// `--strict` with a note, so a team believed that Ply tracked its tables.
+    /// A setting can make such an anchor checkable, so it fails `--strict`. No
+    /// setting makes a `route` anchor checkable, so that one stays a note.
+    #[test]
+    fn unchecked_proto_and_table_anchors_fail_strict() {
+        for (anchor, code, strict) in [
+            ("proto:billing.v1.Invoice", UNCHECKED_ANCHOR, false),
+            ("table:billing.invoices", UNCHECKED_ANCHOR, false),
+            ("route:POST /v1/charges", UNVERIFIED_ANCHOR, true),
+        ] {
+            let doc = format!("---\nid: spec/api\nkind: spec\n---\n# API\n\n[[{anchor}]]\n");
+            let docs: &[(&str, &str)] = &[("docs/specs/api.md", &doc)];
+            let report = run(docs, CODE, &acked(docs, CODE));
+            let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code).collect();
+            assert_eq!(codes, [code], "{anchor}");
+            assert!(report.passes(false), "{anchor}");
+            assert_eq!(report.passes(true), strict, "{anchor}");
+            assert_eq!(report.verified_anchors, 0, "{anchor}");
+        }
+    }
+
+    /// A Go repository with its code in `cmd/` and `internal/` and no
+    /// `ply.toml` passed `--strict` although Ply had read none of it. A check
+    /// that read nothing proves nothing, so it must not look like a clean one.
+    #[test]
+    fn a_check_that_reads_no_code_fails_strict() {
+        let defaults = "";
+        let wrong = "[project]\ncode = [\"src\", \"app/missing\"]\n";
+        let right = "[project]\ncode = [\"app\"]\n";
+        let none = "[project]\ncode = []\n";
+        // The files, the `ply.toml`, and what the warning names, if it's given.
+        let cases: &[(&[&str], &str, Option<&str>)] = &[
+            (
+                &["app/a.py", "app/b.py"],
+                defaults,
+                Some("`app/` (2 files)"),
+            ),
+            (&["app/a.py"], wrong, Some("`app/` (1 file)")),
+            (&["main.go"], defaults, Some("`main.go`")),
+            (&["app/a.py"], right, None),
+            (&["app/a.py"], none, None),
+            // Some code was read, so the check isn't empty.
+            (&["src/a.py", "app/a.py"], defaults, None),
+            // No code root would change these results.
+            (&["docs/a.md"], defaults, None),
+            (&["app/Main.kt"], defaults, None),
+            (&[".eslintrc.js"], defaults, None),
+        ];
+        for (n, (files, raw, named)) in cases.iter().enumerate() {
+            let root =
+                std::env::temp_dir().join(format!("ply-verify-no-code-{n}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for file in *files {
+                let path = root.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "").unwrap();
+            }
+            let cfg: PlyConfig = toml::from_str(raw).unwrap();
+            let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+            let report = verify(&root, &graph(&[]), &syms, &LockState::Missing, &cfg);
+            std::fs::remove_dir_all(&root).unwrap();
+
+            let found = report.diagnostics.iter().find(|d| d.code == NO_CODE_READ);
+            assert_eq!(found.is_some(), named.is_some(), "{files:?} {raw:?}");
+            assert_eq!(report.passes(true), named.is_none(), "{files:?} {raw:?}");
+            assert!(report.passes(false), "{files:?} {raw:?}");
+            if let (Some(found), Some(named)) = (found, named) {
+                assert!(found.message.contains(named), "{}", found.message);
+            }
+        }
+    }
+
     const CHARGES_PROTO: &str = "syntax = \"proto3\";\npackage billing.v1;\nmessage ChargeRequest {\n  string idempotency_key = 1;\n  int64 amount_cents = 2;\n}\n";
     const CHARGES_SQL: &str = "CREATE TABLE billing.charges (\n  idempotency_key text PRIMARY KEY,\n  amount_cents bigint NOT NULL\n);\nCREATE FUNCTION billing.add_fee(amount bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT amount + 30 $$;\n";
 
@@ -2281,6 +2443,8 @@ mod tests {
         );
         assert_eq!(report.unverifiable_anchors, 2);
         assert!(!report.has("N_UNRESOLVED_UNLOCKED_ANCHOR"));
+        // An in-flight change can name a table that doesn't exist yet.
+        assert!(!report.has(UNCHECKED_ANCHOR), "{:?}", report.diagnostics);
     }
 
     /// An unlocked doc's `proto` and `table` anchors are resolved as its `sym`

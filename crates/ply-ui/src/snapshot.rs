@@ -12,7 +12,9 @@ use ply_ast::{Resolution, SymbolIndex, SymbolRecord};
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, resolved_evidence, FileTarget};
 use ply_core::render::{preview_doc, RegionState, ViewContext};
 use ply_core::rules::{HashRules, Standing};
-use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
+use ply_core::verify::{
+    HASH_RULES_CHANGED, UNCHECKED_ANCHOR, UNCLASSIFIED_DRIFT, UNVERIFIED_ANCHOR,
+};
 use ply_core::{
     extract_doc_section, load_lock, unified_diff_paths, verify, Anchor, AnchorKind, Authority,
     DocKind, DocStatus, Document, Evidence, KnowledgeGraph, Lock, LockState, PlyConfig, Report,
@@ -676,7 +678,7 @@ fn graph_view(
             // index holds nothing of its kind, so the graph does too.
             let unchecked = || {
                 inputs.report.diagnostics.iter().any(|d| {
-                    d.code == "N_UNVERIFIED_ANCHOR"
+                    matches!(d.code, UNCHECKED_ANCHOR | UNVERIFIED_ANCHOR)
                         && d.doc.as_deref() == Some(doc.id.as_str())
                         && d.anchor.as_deref() == Some(anchor.raw.as_str())
                 })

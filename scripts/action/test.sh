@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests for the PR report action's scripts (install-ply.sh, source-key.sh,
-# pr-report.sh, and post-comment.js). scripts/check.sh runs this file.
+# pr-report.sh, and post-comment.js), and for scripts/install.sh, which reads
+# the same release assets. scripts/check.sh runs this file.
 #
 # Every case runs a script the way action.yml does, with the GitHub runner's
 # environment variables faked. A stub `cargo` and `rustup` stand in for source
@@ -130,6 +131,39 @@ plan_case source v9.9.9 true
 plan_case release main false
 plan_case auto main true
 plan_case auto v9.9.9 false
+
+echo "== scripts/install.sh"
+# The layout of github.com/<repo>/releases, with a `uname` that names the
+# machine whose archive the fake release holds.
+PUB="$S/pub"; mkdir -p "$PUB/download" "$PUB/latest"
+cp -R "$REL/v9.9.9" "$REL/v8.8.8" "$PUB/download/"; cp -R "$REL/v9.9.9" "$PUB/latest/download"
+mkdir -p "$PUB/download/v7.7.7" "$PUB/download/v6.6.6"
+cp "$REL/v9.9.9/ply-aarch64-apple-darwin.tar.gz" "$PUB/download/v7.7.7/"
+cp "$REL/v9.9.9/ply-aarch64-apple-darwin.tar.gz" "$PUB/download/v6.6.6/"
+echo hello >"$S/other.txt"
+(cd "$S" && shasum -a 256 other.txt) >"$PUB/download/v6.6.6/ply-aarch64-apple-darwin.tar.gz.sha256"
+UNAME="$S/uname-bin"; mkdir -p "$UNAME"
+printf '#!/bin/sh\n[ "$1" = -s ] && echo "${FAKE_OS:-Darwin}" || echo "${FAKE_ARCH:-arm64}"\n' >"$UNAME/uname"; chmod +x "$UNAME/uname"
+# $1: install dir, $2: version or empty. Piped to sh, as the README shows.
+get_ply() { env PATH="$UNAME:$PATH" PLY_INSTALL_DIR="$1" PLY_VERSION="$2" PLY_RELEASE_BASE_URL="file://$PUB" sh <"$REPO/scripts/install.sh" 2>&1; }
+
+out=$(get_ply "$S/g1" ""); rc=$?
+if [ $rc -eq 0 ] && "$S/g1/ply" --version | grep -q '^ply ' && echo "$out" | grep -q "isn't on your PATH"; then ok "installs the latest release and names the PATH step"; else bad "install latest: rc=$rc $out"; fi
+out=$(get_ply "$S/g1" v9.9.9); rc=$?
+if [ $rc -eq 0 ] && [ "$(ls -A "$S/g1")" = ply ]; then ok "replaces an installed ply and leaves no other file"; else bad "reinstall: rc=$rc $out $(ls -A "$S/g1")"; fi
+# v8.8.8 has a wrong checksum, v7.7.7 has none, v6.6.6 has one of another
+# file, and v5.5.5 doesn't exist. None may leave a binary behind.
+for case in "v8.8.8:checksum mismatch" "v7.7.7:can't be verified" "v6.6.6:doesn't hold a checksum" "v5.5.5:can't download"; do
+  version=${case%%:*}; want=${case#*:}
+  out=$(get_ply "$S/g-$version" "$version"); rc=$?
+  if [ $rc -ne 0 ] && echo "$out" | grep -q "$want" && [ ! -e "$S/g-$version/ply" ]; then ok "install.sh refuses $version: $want"; else bad "install $version: rc=$rc $out"; fi
+done
+out=$(FAKE_OS=FreeBSD get_ply "$S/g5" ""); rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "no prebuilt binary for FreeBSD" && [ ! -e "$S/g5/ply" ]; then ok "an unsupported machine is named, with the source build"; else bad "unsupported: rc=$rc $out"; fi
+# Both scripts and the release workflow must name the same archives.
+for t in $(sed -n 's/^ *- target: //p' "$REPO/.github/workflows/release.yml"); do
+  if grep -q "echo $t ;;" "$REPO/scripts/install.sh" && grep -q "echo $t ;;" "$INSTALL"; then ok "both installers know $t"; else bad "an installer doesn't know the release target $t"; fi
+done
 
 echo "== source-key.sh"
 KEYSRC="$S/keysrc"; mkdir -p "$KEYSRC"; cp "$REPO/Cargo.lock" "$REPO/Cargo.toml" "$REPO/rust-toolchain.toml" "$KEYSRC/"; cp -R "$REPO/crates" "$KEYSRC/"
