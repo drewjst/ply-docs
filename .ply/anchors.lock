@@ -516,6 +516,6 @@
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"a83b960fa6487683","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"b714b5b68ef9c495","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"b78fd87613b0cbce","rules":"file-1"}
-{"bind":"spec/v0.3.x-section-level-context","anchor":"file:crates/ply-core/src/slice.rs","content":"db6273a3b910ae5b","rules":"file-1"}
-{"bind":"spec/v0.3.x-section-level-context","anchor":"file:scripts/context/measure.py","content":"dd2a08b586d80e9c","rules":"file-1"}
-{"bind":"spec/v0.3.x-section-level-context","anchor":"file:scripts/context/test_measure.py","content":"dbdbbd4605a5dc6f","rules":"file-1"}
+{"bind":"spec/v0.3.x-section-level-context","anchor":"file:crates/ply-core/src/slice.rs","content":"8666753b61ecd573","rules":"file-1"}
+{"bind":"spec/v0.3.x-section-level-context","anchor":"file:scripts/context/measure.py","content":"658aa22d3018c20f","rules":"file-1"}
+{"bind":"spec/v0.3.x-section-level-context","anchor":"file:scripts/context/test_measure.py","content":"f9e0564d2f2bcc28","rules":"file-1"}

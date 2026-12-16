@@ -157,7 +157,10 @@ pub(crate) fn plan<'a>(doc: &'a Document, keys: &HashSet<String>) -> Plan<'a> {
         (keys.len(), anchors)
     };
 
+    // A direct anchor in a rule already belongs to the higher-priority
+    // rule candidate. Keep distinct subsections for the fallback pass.
     let mut anchoring: Vec<(usize, Candidate)> = (found.iter())
+        .filter(|f| !rule_parts.contains(&f.part))
         .map(|f| {
             let (count, anchors) = held(&f.part);
             let part = f.part.clone();

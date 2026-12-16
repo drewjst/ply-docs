@@ -154,6 +154,14 @@ class Sections(unittest.TestCase):
         self.assertEqual([s["heading"] for s in measure.slice_sections(d, shape, entries)],
                          ["## Decisions", "## rules", "## A", "## B"])
 
+    def test_a_rule_with_an_anchor_gets_one_chance_in_the_fill(self):
+        # A second attempt after a gap shrinks could change which sections fit.
+        d = doc("s", "# T\n## Rules\n[[sym:a]]\n", anchors=[anchor("a", 3)])
+        shape = measure.outline(d["body"])
+        entries = measure.anchoring(d, "anchors `a`")
+        self.assertEqual(measure.slice_sections(d, shape, entries), shape["sections"])
+        self.assertEqual(len(shape["sections"]), 1)
+
     def test_an_anchoring_section_inside_a_rule_section_can_fit_alone(self):
         # The rule section holds the anchoring one, which is delivered once
         # when both fit, and alone when the rule section is too large.

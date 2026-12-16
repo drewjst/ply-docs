@@ -2260,6 +2260,35 @@ mod tests {
         assert_eq!(headings(&s.dropped_sections), vec!["## Charging"]);
     }
 
+    /// A rule can name the target itself. Each range must have one
+    /// unambiguous classification wherever the bundle lists it.
+    #[test]
+    fn a_rule_that_anchors_the_target_is_listed_once() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## Rules\n[[sym:Billing]] {}\n## Fee\n[[sym:Billing::charge]]\n## History\n{}",
+                words(100),
+                words(300)
+            ),
+        );
+        let docs = [("docs/pay.md", spec.as_str())];
+        let kept = compile(&docs, 180);
+        let dropped = compile(&docs, 40);
+        let omitted = compile(&docs, 1);
+        let rule = &kept.slices[0].sections[0];
+        assert!(rule.rules);
+        assert_eq!(rule.anchors, ["sym:Billing"]);
+        assert_eq!(kept.slices[0].sections.len(), 2);
+        assert_eq!(
+            dropped.slices[0].dropped_sections,
+            std::slice::from_ref(rule)
+        );
+        assert_eq!(omitted.omitted[0].sections, kept.slices[0].sections);
+    }
+
     /// A rule section can be too large to fit. The anchoring section inside
     /// it still says what the doc requires of the file.
     #[test]

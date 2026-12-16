@@ -262,7 +262,8 @@ def slice_sections(doc, shape, entries):
     constrains a file is often stated away from the anchors that link the doc
     to it. An anchoring section inside a rule section is listed too, so that
     it can fit when the rule section doesn't; the body holds its text once."""
-    return [s for s in shape["sections"] if is_rules(s)] + anchoring_sections(doc, shape, entries)
+    rules = [s for s in shape["sections"] if is_rules(s)]
+    return rules + [s for s in anchoring_sections(doc, shape, entries) if not is_rules(s)]
 
 
 def first_section(doc, shape, entries):
