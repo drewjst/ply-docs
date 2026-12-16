@@ -205,10 +205,10 @@ Rust is the ideal foundation because Ply must run **sub-50ms incremental checks*
 ## 5. How Teams & Agents Actually Use It
 
 ### 5.1 Installation & Setup (Zero Runtime Dependency)
-Teams never import Ply into production code. They install the CLI via Homebrew, Cargo, Nix, mise, or a single GitHub Action:
+Teams never import Ply into production code. They install the CLI with Cargo, or with `scripts/install.sh` after the first release. The GitHub Action installs its own copy:
 
 ```bash
-brew install ply-docs          # or: cargo install ply-docs
+cargo install --locked --git https://github.com/innerply/ply ply-cli
 ply init                      # detects languages, creates ply.toml, indexes existing docs/
 ply ui                        # serves the read-only graph, spec board, and drift heatmap on 127.0.0.1:4173
 ```
@@ -256,19 +256,19 @@ symbols(path="crates/ply-cli/src", name="cmd_*", kind=fn)
 
 | Symbol | Kind | File |
 | :--- | :--- | :--- |
-| `ply_docs::cmd_ack` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_build` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_check` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_context` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_diff` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_graph` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_hover` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_init` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_manifest` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_mcp` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_symbols` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::cmd_ui` | fn | `crates/ply-cli/src/main.rs` |
-| `ply_docs::render_cmd::cmd_render` | fn | `crates/ply-cli/src/render_cmd.rs` |
+| `ply_cli::cmd_ack` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_build` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_check` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_context` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_diff` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_graph` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_hover` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_init` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_manifest` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_mcp` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_symbols` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_ui` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::render_cmd::cmd_render` | fn | `crates/ply-cli/src/render_cmd.rs` |
 
 <!-- ply:generated end -->
 

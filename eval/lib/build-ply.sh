@@ -3,7 +3,8 @@
 #
 # Builds the `ply` binary at the task's pinned commit once and prints its path.
 # The hooks and the graders use this binary, so the version of Ply under test never depends on
-# what an agent changed in its own checkout.
+# what an agent changed in its own checkout. It names the binary and not its package, because the
+# package was `ply-docs` until 2026-12-16, and the pins are older.
 set -eu
 evaldir=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$evaldir/.." && pwd)
@@ -23,5 +24,5 @@ rm -rf "$src"
 git init -q "$src"
 git -C "$src" fetch -q "$repo" "$pin"
 git -C "$src" checkout -q FETCH_HEAD
-(cd "$src" && CARGO_TARGET_DIR="$target" cargo build -q --release --locked -p ply-docs) >&2
+(cd "$src" && CARGO_TARGET_DIR="$target" cargo build -q --release --locked --bin ply) >&2
 echo "$bin"

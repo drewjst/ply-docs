@@ -32,7 +32,7 @@ target() {
     Linux/aarch64 | Linux/arm64) echo aarch64-unknown-linux-musl ;;
     Darwin/x86_64) echo x86_64-apple-darwin ;;
     Darwin/arm64) echo aarch64-apple-darwin ;;
-    *) fail "no prebuilt binary for $os on $arch. Build from source: cargo install --locked --git https://github.com/innerply/ply ply-docs" ;;
+    *) fail "no prebuilt binary for $os on $arch. Build from source: cargo install --locked --git https://github.com/innerply/ply ply-cli" ;;
   esac
 }
 

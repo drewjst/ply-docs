@@ -37,7 +37,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build ply
-        run: cargo build --locked -p ply-docs
+        run: cargo build --locked -p ply-cli
       - name: Build the docs site
         run: node scripts/site/build-docs.js --ply target/debug/ply --out _site/docs
       - name: Add the landing page

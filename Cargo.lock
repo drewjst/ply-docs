@@ -359,6 +359,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ply-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ply-ast",
+ "ply-core",
+ "ply-federation",
+ "ply-lsp",
+ "ply-mcp",
+ "ply-ui",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "ply-core"
 version = "0.1.0"
 dependencies = [
@@ -373,22 +389,6 @@ dependencies = [
  "sha2",
  "toml",
  "walkdir",
-]
-
-[[package]]
-name = "ply-docs"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "ply-ast",
- "ply-core",
- "ply-federation",
- "ply-lsp",
- "ply-mcp",
- "ply-ui",
- "serde_json",
- "toml",
 ]
 
 [[package]]

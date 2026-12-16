@@ -20,7 +20,7 @@ supersedes: ["adr/001-rust-monorepo-and-agpl"]
 
 ## Decision
 
-1. **Keep the single-binary Rust workspace.** Retain the Cargo workspace layout (`ply-core`, `ply-ast`, `ply-federation`, `ply-mcp`, `ply-lsp`, `ply-ui`, `ply-docs`) anchored at [[file:Cargo.toml]].
+1. **Keep the single-binary Rust workspace.** Retain the Cargo workspace layout (`ply-core`, `ply-ast`, `ply-federation`, `ply-mcp`, `ply-lsp`, `ply-ui`, `ply-docs`, which was renamed `ply-cli` on 2026-12-16) anchored at [[file:Cargo.toml]].
 2. **License all crates in this repository under `Apache-2.0`.** Replace `AGPL-3.0-only` with `Apache-2.0` in [[file:Cargo.toml]], [[file:LICENSE]], and [[file:LICENSING.md]], and remove the workspace AGPL exceptions from [[file:deny.toml]].
 3. **Ship a root attribution notice.** Maintain [[file:NOTICE]] under Section 4(d) of `Apache-2.0` so downstream distributions carry forward project attribution, while relying on Section 3 (patent grant and retaliation), Section 5 (inbound contributions), and Section 6 (trademark exclusion).
 4. **Separate single-repo core from multi-repo services.** Keep this repository focused on the single-repository CLI, libraries, and open client schemas. Any multi-repository hosted services live outside this repository under their own terms.

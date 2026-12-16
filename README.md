@@ -34,7 +34,7 @@ Ply doesn't judge whether a doc is still true. It reports that the code a doc ci
 Ply builds with Rust 1.90 or later, and CI builds it with that version on every pull request. No release binary is published, so install from source:
 
 ```bash
-cargo install --locked --git https://github.com/innerply/ply ply-docs
+cargo install --locked --git https://github.com/innerply/ply ply-cli
 ```
 
 The command installs the `ply` binary.
@@ -209,7 +209,7 @@ symbols(path="crates/ply-cli/src", name="cmd_*", kind=fn)
 
 | Symbol | Kind | File |
 | :--- | :--- | :--- |
-| `ply_docs::cmd_ack` | fn | `crates/ply-cli/src/main.rs` |
+| `ply_cli::cmd_ack` | fn | `crates/ply-cli/src/main.rs` |
 
 <!-- ply:generated end -->
 ````
@@ -224,25 +224,25 @@ This repository runs Ply on its own docs. From a clone, run any of the following
 
 ```bash
 # Verify every anchor and lock record
-cargo run -p ply-docs -- check
+cargo run -p ply-cli -- check
 
 # Compile a token-budgeted context bundle for an agent
-cargo run -p ply-docs -- context --for crates/ply-core/src/graph.rs
+cargo run -p ply-cli -- context --for crates/ply-core/src/graph.rs
 
 # Print the PR report for changes since main
-cargo run -p ply-docs -- diff main --format markdown
+cargo run -p ply-cli -- diff main --format markdown
 
 # List the docs bound to a symbol
-cargo run -p ply-docs -- hover KnowledgeGraph::compile_context
+cargo run -p ply-cli -- hover KnowledgeGraph::compile_context
 
 # Check that every generated view is current
-cargo run -p ply-docs -- render --check
+cargo run -p ply-cli -- render --check
 
 # Browse the graph, spec board, and drift heatmap at http://127.0.0.1:4173
-cargo run -p ply-docs -- ui
+cargo run -p ply-cli -- ui
 
 # Write the same views to ply-site/
-cargo run -p ply-docs -- build --out ply-site
+cargo run -p ply-cli -- build --out ply-site
 ```
 
 ---
@@ -328,7 +328,7 @@ ply/
 │   ├── ply-mcp/          # MCP tool manifest that `ply mcp --manifest` prints
 │   ├── ply-lsp/          # Editor server (`ply lsp`)
 │   ├── ply-ui/           # Local UI (`ply ui`) and static export (`ply build`)
-│   └── ply-cli/          # `ply-docs` package that ships the `ply` binary
+│   └── ply-cli/          # `ply-cli` package that ships the `ply` binary
 ├── docs/                 # This repository's invariants, ADRs, specs, and ARCHITECTURE.md
 ├── eval/                 # Harness that measures whether Ply's context helps coding agents
 ├── web/landing/          # Interactive walkthrough, deployed to GitHub Pages
