@@ -2328,6 +2328,20 @@ mod tests {
         }
     }
 
+    /// Adding the lead can replace a longer gap marker. Trying the rule
+    /// alone first would reject it even though both parts fit together.
+    #[test]
+    fn a_lead_shorter_than_the_gap_can_make_a_rule_fit() {
+        let both = "# Pay\n[[sym:Billing]]\n## Rules\nKeep cents.\n";
+        let spec = format!("{both}## History\n{}", words(300));
+        let ctx = compile(&[("docs/pay.md", &spec)], both.len() / 4);
+        let s = &ctx.slices[0];
+        assert_eq!(s.body, both);
+        assert_eq!(s.sections.len(), 2);
+        assert!(s.sections[1].rules);
+        assert!(s.dropped_sections.is_empty());
+    }
+
     /// A rule section can be too large to fit. The anchoring section inside
     /// it still says what the doc requires of the file.
     #[test]

@@ -171,6 +171,13 @@ class Sections(unittest.TestCase):
         self.assertEqual(measure.slice_sections(d, shape, entries), shape["sections"])
         self.assertEqual(len(shape["sections"]), 1)
 
+    def test_shorter_lead_replaces_a_gap_so_both_sections_fit(self):
+        both = "# Pay\n[[sym:a]]\n## Rules\nKeep cents.\n"
+        d = doc("s", both + "## Rest\n" + "x" * 400, anchors=[anchor("a", 2)])
+        entries = measure.anchoring(d, "anchors `a`")
+        cut = measure.cut(d, entries, measure.slice_sections, measure.tokens(both))
+        self.assertEqual(cut["body"], both)
+
     def test_an_anchoring_section_inside_a_rule_section_can_fit_alone(self):
         # The rule section holds the anchoring one, which is delivered once
         # when both fit, and alone when the rule section is too large.
@@ -427,6 +434,13 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(f["control"]["delivered"], 0, text)
         self.assertEqual(f["control"]["pairs"]["none"], 1, text)
         self.assertNotIn("can't show the control", text)
+
+    def test_frontmatter_links_are_not_text_delivered_in_the_body(self):
+        self.write("docs/specs/big.md", '---\nanchors: ["sym:alpha"]\n---\n## Details\n' + "x" * 400)
+        code, out, text = self.run_script("--budget", "50")
+        self.assertEqual(code, 0, text)
+        today = out["files"]["src/lib.rs"]["today"]
+        self.assertEqual((today["anchors"], today["delivered"], today["tokens"]), (1, 0, 0))
 
     def test_rule_indent_and_crlf_match_the_slicers_body_and_cost(self):
         # Legal heading indentation and checkout line endings must not
