@@ -63,7 +63,7 @@ pub(crate) struct Plan<'a> {
     lines: Vec<&'a str>,
     first_line: usize,
     title: Option<usize>,
-    /// Every section after the title, whose headings a slice can show as
+    /// Every section other than the title, whose headings a slice can show as
     /// parents.
     sections: Vec<Part>,
     parts: Vec<Candidate>,
@@ -98,11 +98,29 @@ pub(crate) fn plan<'a>(doc: &'a Document, keys: &HashSet<String>) -> Plan<'a> {
     let outline = DocOutline::of(&doc.body, doc.body_line_offset);
     let title_at = outline.headings.iter().position(|h| h.level == 1);
     let title = title_at.map(|i| outline.headings[i].line);
-    let after = title_at.map_or(0, |i| i + 1);
+    let preamble = Part {
+        heading: None,
+        start: outline.first_line,
+        end: outline
+            .headings
+            .first()
+            .map_or(outline.last_line, |h| h.line - 1),
+    };
+    let mut lead = preamble.clone();
     let mut sections = Vec::new();
     let mut rule_parts = Vec::new();
-    for i in after..outline.headings.len() {
-        let h = &outline.headings[i];
+    for (i, h) in outline.headings.iter().enumerate() {
+        if Some(i) == title_at {
+            lead = Part {
+                heading: None,
+                start: h.line,
+                end: outline
+                    .headings
+                    .get(i + 1)
+                    .map_or(outline.last_line, |next| next.line - 1),
+            };
+            continue;
+        }
         let part = Part {
             heading: Some(h.text.clone()),
             start: h.line,
@@ -113,22 +131,25 @@ pub(crate) fn plan<'a>(doc: &'a Document, keys: &HashSet<String>) -> Plan<'a> {
         }
         sections.push(part);
     }
-    let lead = Part {
-        heading: None,
-        start: title.unwrap_or(outline.first_line),
-        end: sections.first().map_or(outline.last_line, |s| s.start - 1),
-    };
 
     // The innermost part that holds each matching anchor.
     let mut found: Vec<Found> = Vec::new();
     for anchor in &doc.anchors {
+        // Frontmatter anchors link the doc but identify no body lines.
+        if anchor.line < outline.first_line {
+            continue;
+        }
         let Some(key) = anchor_key(anchor).filter(|k| keys.contains(k)) else {
             continue;
         };
         let holder = (sections.iter())
             .filter(|s| s.start <= anchor.line && anchor.line <= s.end)
             .max_by_key(|s| s.start)
-            .unwrap_or(&lead);
+            .unwrap_or(if anchor.line <= preamble.end {
+                &preamble
+            } else {
+                &lead
+            });
         let at = match found.iter().position(|f| &f.part == holder) {
             Some(at) => at,
             None => {

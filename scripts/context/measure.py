@@ -182,26 +182,31 @@ def outline(body):
         if h:
             heads.append((i, len(h.group(1))))
     title = next((i for i, level in heads if level == 1), None)
-    after = [(i, level) for i, level in heads if title is None or i > title]
     sections = []
-    for k, (start, level) in enumerate(after):
+    for k, (start, level) in enumerate(heads):
+        if start == title:
+            continue
         end = len(lines)
-        for nxt, other in after[k + 1:]:
+        for nxt, other in heads[k + 1:]:
             if other <= level:
                 end = nxt - 1
                 break
         sections.append({"start": start, "end": end, "level": level, "heading": lines[start - 1]})
     lead = {
         "start": title or 1,
-        "end": after[0][0] - 1 if after else len(lines),
+        "end": next((i - 1 for i, _ in heads if i > (title or 0)), len(lines)),
         "level": 1,
         "heading": None,
     }
-    return {"lines": lines, "title": title, "lead": lead, "sections": sections}
+    preamble = {"start": 1, "end": heads[0][0] - 1 if heads else len(lines),
+                "level": 1, "heading": None}
+    return {"lines": lines, "title": title, "lead": lead, "preamble": preamble, "sections": sections}
 
 
 def holding(shape, line):
     """The innermost section that holds a body line, or the lead."""
+    if line <= shape["preamble"]["end"]:
+        return shape["preamble"]
     inside = [s for s in shape["sections"] if s["start"] <= line <= s["end"]]
     return max(inside, key=lambda s: s["start"]) if inside else shape["lead"]
 
@@ -239,6 +244,8 @@ def anchoring_sections(doc, shape, entries):
     found = {}
     for k, entry in enumerate(entries):
         for line in entry["lines"]:
+            if line <= offset:  # A frontmatter anchor has no section in the body.
+                continue
             s = holding(shape, line - offset)
             found.setdefault(id(s), (s, set()))[1].add(k)
     found = list(found.values())
@@ -442,7 +449,8 @@ def measure(args):
                 pairs.append({"doc_id": doc["id"], "entries": entries,
                               "approx_tokens": doc["approx_tokens"]})
         missing_text = [(p["doc_id"], e["target"]) for p in pairs for e in p["entries"]
-                        if not any(t in docs[p["doc_id"]]["body"] for t in e["texts"])]
+                        if (not e["lines"] or max(e["lines"]) > docs[p["doc_id"]]["body_line_offset"])
+                        and not any(t in docs[p["doc_id"]]["body"] for t in e["texts"])]
         if missing_text:
             raise Fail("%s: no text in the doc for the anchors %s" % (path, missing_text))
         f = {"today": score(pairs, real["slices"])}

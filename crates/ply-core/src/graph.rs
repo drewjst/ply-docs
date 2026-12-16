@@ -2289,6 +2289,45 @@ mod tests {
         assert_eq!(omitted.omitted[0].sections, kept.slices[0].sections);
     }
 
+    /// Frontmatter links the doc, but its anchor has no line in the body.
+    /// Don't slice an unrelated lead or construct an empty range before an H2.
+    #[test]
+    fn frontmatter_anchors_never_claim_a_body_section() {
+        for intro in ["", "# Billing\nIntro.\n"] {
+            let spec = format!(
+                "---\nanchors: [\"sym:Billing\"]\n---\n{intro}## History\n{}",
+                words(300)
+            );
+            let ctx = compile(&[("docs/pay.md", &spec)], 50);
+            assert!(ctx.slices.is_empty());
+            assert_eq!(ctx.omitted.len(), 1);
+            assert!(ctx.omitted[0].sections.is_empty());
+        }
+    }
+
+    /// The first H1 is a title even when an author puts a rule or an
+    /// anchor above it. Each reported range must include its own anchor.
+    #[test]
+    fn anchors_and_rules_before_the_title_keep_their_source_lines() {
+        let spec = format!(
+            "[[sym:Billing]]\n## Rules\nKeep cents.\n# Billing\n[[sym:Billing::charge]]\n## History\n{}",
+            words(300)
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 50);
+        let s = &ctx.slices[0];
+        assert_eq!(s.body, spec.split_once("## History").unwrap().0);
+        assert_eq!(s.sections.len(), 3);
+        assert!(s.sections[1].rules);
+        assert_eq!(s.sections[0].anchors, ["sym:Billing"]);
+        assert_eq!(s.sections[2].anchors, ["sym:Billing::charge"]);
+        for section in &s.sections {
+            let lines = &spec.lines().collect::<Vec<_>>()[section.start_line - 1..section.end_line];
+            for anchor in &section.anchors {
+                assert!(lines.iter().any(|line| line.contains(anchor)));
+            }
+        }
+    }
+
     /// A rule section can be too large to fit. The anchoring section inside
     /// it still says what the doc requires of the file.
     #[test]

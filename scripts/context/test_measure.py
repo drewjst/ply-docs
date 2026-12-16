@@ -114,6 +114,15 @@ class Sections(unittest.TestCase):
         lead = measure.holding(shape, 2)
         self.assertEqual((lead["start"], lead["end"], lead["heading"]), (1, 2, None))
 
+    def test_only_body_anchors_select_lines_even_before_the_title(self):
+        body = "[[sym:a]]\n## Rules\nKeep cents.\n# T\nIntro\n## History\n"
+        d = doc("s", body, offset=3, anchors=[anchor("b", 1), anchor("a", 4)])
+        shape = measure.outline(body)
+        entries = measure.anchoring(d, "anchors `a`, anchors `b`")
+        parts = measure.slice_sections(d, shape, entries)
+        self.assertEqual([(s["start"], s["end"]) for s in parts], [(2, 3), (1, 1)])
+        self.assertEqual(measure.slice_body(d, shape, parts), body.split("Intro")[0])
+
     def test_a_slice_carries_its_title_parent_headings_and_gap_markers(self):
         # The agent sees where the section sits and that lines are missing.
         d = big()
