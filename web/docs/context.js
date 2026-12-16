@@ -4,6 +4,10 @@
 'use strict';
 
 (function () {
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { splitBundle };
+    return;
+  }
   const P = window.Ply;
   if (P.missing) return;
   const { D, $, el, fmt, list, auth, KIND, blob, docsById, docsByNode, nodesByFile, filesByPath } = P;
@@ -37,7 +41,7 @@
           ...f.omitted.map((o) => el('i', { class: 'tick ghost', 'data-auth': auth(o.authority) })),
         ]);
         const label = `${f.path}: ${got.length} anchoring ${got.length === 1 ? 'doc' : 'docs'} in the bundle` +
-          (f.omitted.length ? `, ${f.omitted.length} too large for the budget` : '');
+          (f.omitted.length ? `, ${f.omitted.length} omitted for lack of room` : '');
         const btn = el('button', {
           type: 'button',
           class: 'file' + (got.length || f.omitted.length ? '' : ' quiet'),
@@ -88,11 +92,10 @@
     if (inv) s.push(`${n && got.length ? 'It also gets' : 'It gets only'} ${invText}: ${fmt(f.tokens_used)} tokens in all.`);
     else s.push(`The bundle is ${fmt(f.tokens_used)} tokens.`);
     if (part) {
-      s.push(`${part === 1 ? 'A doc in part is' : `The ${part} docs in part are`} too large for the ${fmt(f.token_budget)}-token budget, so the agent gets the sections that state rules or anchor this file.`);
+      s.push('When a doc does not fit in the remaining budget, the agent can still get its rules and sections that anchor this file.');
     }
     if (f.omitted.length) {
-      const one = f.omitted.length === 1;
-      s.push(`${one ? 'The other doc is' : `The other ${f.omitted.length} are`} too large for the ${fmt(f.token_budget)}-token budget, so the agent gets only ${one ? 'its name' : 'their names'} and a note to read ${one ? 'it' : 'them'} first.`);
+      s.push('The bundle lists omitted docs and points to relevant lines when available.');
     }
     q('#summary').replaceChildren(el('span', { class: 'summary-head', text: head }), ' ', el('span', { class: 'summary-detail', text: s.join(' ') }));
     renderBudget(f);
@@ -279,11 +282,22 @@
   // list of partial and omitted docs. Returns null if the blocks don't line
   // up with the JSON slices.
   function splitBundle(f) {
-    const parts = f.md.split(/\n(?=---\n## )/);
-    const head = parts.shift();
-    const omitted = parts.length && /^---\n## (Partial|Omitted)/.test(parts[parts.length - 1]) ? parts.pop() : null;
-    if (parts.length !== f.slices.length) return null;
-    return { head, slices: parts, omitted };
+    // A section can quote an entire bundle. Match the expected doc
+    // headings in order and take the final closing list, if there is one.
+    const parts = [];
+    let start = 0;
+    for (const s of f.slices) {
+      const heading = `\n---\n## [${s.kind.toUpperCase()}] ${s.title} (\`${s.path}\`)\n`;
+      const at = f.md.indexOf(heading, start);
+      if (at < 0) return null;
+      parts.push(f.md.slice(start, at));
+      start = at + 1;
+    }
+    const closing = f.slices.some((s) => s.partial) ? 'Partial' : f.omitted.length ? 'Omitted' : null;
+    const end = closing ? f.md.lastIndexOf(`\n---\n## ${closing}:`) : f.md.length;
+    if (end < start) return null;
+    parts.push(f.md.slice(start, end));
+    return { head: parts.shift(), slices: parts, omitted: closing ? f.md.slice(end + 1) : null };
   }
 
   // Render a file
@@ -335,7 +349,7 @@
           'data-auth': 'other',
           'data-cut': f.slices.some((s) => s.partial)
             ? `The bundle ends here, at ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. The list below names each doc that the agent got only in part${f.omitted.length ? ' or not at all' : ''}.`
-            : `The bundle ends here, at ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. The docs below didn’t fit, so the agent gets only their names.`,
+            : `The bundle ends here, at ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. The list below shows which docs didn’t fit and where to read more.`,
         });
         b.innerHTML = '\n' + P.highlight(parts.omitted);
         blocks.push(b);
