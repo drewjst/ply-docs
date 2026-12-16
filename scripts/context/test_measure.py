@@ -428,6 +428,22 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(f["control"]["pairs"]["none"], 1, text)
         self.assertNotIn("can't show the control", text)
 
+    def test_rule_indent_and_crlf_match_the_slicers_body_and_cost(self):
+        # Legal heading indentation and checkout line endings must not
+        # change which rule the simulation expects the agent to read.
+        for indent, newline in [("  ", "\n"), ("", "\r\n")]:
+            with self.subTest(indent=indent, newline=newline):
+                body = ("# Big\n## Intro\n" + "history " * 200 + "\n" +
+                        indent + "## Rules\nKeep cents.\n## Details\n[[sym:alpha]]\n")
+                self.write("docs/specs/big.md", body.replace("\n", newline))
+                code, out, text = self.run_script("--budget", "100", "--simulate")
+                self.assertEqual(code, 0, text)
+                f = out["files"]["src/lib.rs"]
+                self.assertEqual(f["simulated"]["delivered"], 1)
+                self.assertEqual(f["simulated"]["tokens"], measure.tokens(
+                    "# Big\n[ply: lines 2-3 omitted]\n" + indent +
+                    "## Rules\nKeep cents.\n## Details\n[[sym:alpha]]\n"))
+
     def test_the_real_slicer_is_the_simulated_one(self):
         # Step 3 measures the slicer through the simulation, so the two must
         # cut the same lines. A binary from before Step 2 leaves the doc out.

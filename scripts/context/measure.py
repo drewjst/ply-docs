@@ -163,7 +163,7 @@ def outline(body):
     to the next heading of the same or a higher level. The title is the first
     level-1 heading, and the lead runs from it to the first section.
     """
-    lines = body.split("\n")
+    lines = body.replace("\r\n", "\n").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     heads = []
@@ -260,7 +260,7 @@ def anchoring_sections(doc, shape, entries):
 
 def is_rules(section):
     """A level-2 section named for the doc's rules, such as `## Constraints`."""
-    return section["level"] == 2 and section["heading"][3:].strip().lower() in RULE_NAMES
+    return section["level"] == 2 and section["heading"].lstrip()[3:].strip().lower() in RULE_NAMES
 
 
 def slice_sections(doc, shape, entries):
