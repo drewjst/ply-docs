@@ -73,7 +73,7 @@ jobs:
           # too, so the static binary has no glibc symbols in it.
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked -p ply-docs --target ${{ matrix.target }}
+        run: cargo build --release --locked -p ply-cli --target ${{ matrix.target }}
       - name: Check the binary against this repository
         if: matrix.native
         run: |

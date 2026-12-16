@@ -54,7 +54,7 @@ jobs:
       - name: Check this repository with that build
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
-        run: cargo "+$MSRV" run -q --locked -p ply-docs -- check --strict
+        run: cargo "+$MSRV" run -q --locked -p ply-cli -- check --strict
 
   dependency-policy:
     runs-on: ubuntu-latest
