@@ -91,8 +91,37 @@ pub struct ContextSlice {
     /// `relevance` as text for people.
     pub reason: String,
     pub relevance: Vec<Relevance>,
+    /// The size of `body`, which is the whole doc's unless `partial`.
     pub approx_tokens: usize,
     pub body: String,
+    /// Whether `body` holds less than the whole doc.
+    pub partial: bool,
+    /// The size of the whole doc.
+    pub doc_tokens: usize,
+    /// The sections of a partial slice, in the doc's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<SliceSection>,
+    /// The sections that a partial slice was to hold and that didn't fit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped_sections: Vec<SliceSection>,
+}
+
+/// A section of a doc that a slice holds or that the agent can read: a rule
+/// section, or the section that holds an anchor through which the doc names
+/// a target file. `docs/specs/v0.3.x-section-level-context.md` defines it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SliceSection {
+    /// The heading line as written, or `None` for the lead: the title and
+    /// the text up to the first section.
+    pub heading: Option<String>,
+    /// File lines, inclusive, counted as anchor lines are.
+    pub start_line: usize,
+    pub end_line: usize,
+    pub approx_tokens: usize,
+    /// Each matching anchor in the section, as written, without brackets.
+    pub anchors: Vec<String>,
+    /// Whether the section states the doc's rules, such as `## Constraints`.
+    pub rules: bool,
 }
 
 /// A relevant doc that did not fit the token budget, or a binding invariant or
@@ -111,6 +140,10 @@ pub struct OmittedDoc {
     pub approx_tokens: usize,
     pub reason: String,
     pub relevance: Vec<Relevance>,
+    /// The sections that the agent can read in place of the whole doc, when
+    /// the doc could be sliced and no slice fit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<SliceSection>,
 }
 
 /// What a bundle can't know. A doc that has no link to any code can apply to
@@ -520,6 +553,8 @@ impl KnowledgeGraph {
 
         struct Candidate<'a> {
             doc: &'a Document,
+            /// The lock keys of the anchors that name a target file.
+            keys: HashSet<String>,
             score: u32,
             reason: String,
             relevance: Vec<Relevance>,
@@ -570,6 +605,7 @@ impl KnowledgeGraph {
             let mut relevance = Vec::new();
             let mut linked_targets: HashSet<usize> = HashSet::new();
             let mut seen: HashSet<String> = HashSet::new();
+            let mut keys: HashSet<String> = HashSet::new();
 
             // Anchors into the target files are the strongest relevance signal.
             for anchor in &doc.anchors {
@@ -625,6 +661,7 @@ impl KnowledgeGraph {
                     _ => {}
                 }
                 if score > score_before {
+                    keys.insert(key.clone());
                     relevance.push(Relevance {
                         origin: RelevanceOrigin::Anchor,
                         detail: key,
@@ -695,6 +732,7 @@ impl KnowledgeGraph {
                 };
                 candidates.push(Candidate {
                     doc,
+                    keys,
                     score,
                     reason: reasons.join(", "),
                     relevance,
@@ -728,35 +766,62 @@ impl KnowledgeGraph {
             )
         });
 
-        let mut slices = Vec::new();
+        // Two rounds, the docs in force and then the rest, so that a proposal
+        // never takes the room of a current doc's slice. In each round, whole
+        // docs go first, so that a slice never takes the place of a doc that
+        // fits whole, and then each doc that didn't fit gets a slice if one
+        // fits.
+        let mut taken: Vec<Option<ContextSlice>> = vec![None; candidates.len()];
+        let mut left_out: Vec<Option<OmittedDoc>> = vec![None; candidates.len()];
         let mut tokens_used = 0usize;
-
-        for candidate in candidates {
-            let doc = candidate.doc;
-            if candidate.place != Place::Required && tokens_used + doc.approx_tokens > budget {
-                let reason = format!("{}; over the token budget", candidate.reason);
-                omitted.push(omitted_doc(doc, reason, candidate.relevance));
-                continue;
+        for later in [false, true] {
+            let mut aside = Vec::new();
+            for (i, candidate) in candidates.iter().enumerate() {
+                if (candidate.place == Place::NotCurrent) != later {
+                    continue;
+                }
+                let doc = candidate.doc;
+                if candidate.place == Place::Required || tokens_used + doc.approx_tokens <= budget {
+                    tokens_used += doc.approx_tokens;
+                    taken[i] = Some(context_slice(
+                        doc,
+                        candidate.evidence,
+                        candidate.reason.clone(),
+                        candidate.relevance.clone(),
+                        None,
+                    ));
+                } else {
+                    aside.push(i);
+                }
             }
-            tokens_used += doc.approx_tokens;
-            let editable_by_agent =
-                !matches!(doc.kind, DocKind::Invariant | DocKind::Contract) && !doc.is_binding();
-            slices.push(ContextSlice {
-                doc_id: doc.id.clone(),
-                path: doc.path.to_string_lossy().to_string(),
-                title: doc.title.clone(),
-                kind: doc.kind,
-                status: doc.status,
-                current: doc.status.is_current(),
-                authority: doc.authority,
-                editable_by_agent,
-                evidence: candidate.evidence,
-                reason: candidate.reason,
-                relevance: candidate.relevance,
-                approx_tokens: doc.approx_tokens,
-                body: doc.body.clone(),
-            });
+            for i in aside {
+                let candidate = &candidates[i];
+                let doc = candidate.doc;
+                // Ply can't tell which lines of a rule doc state the rule.
+                let sliceable = !candidate.keys.is_empty()
+                    && !doc.is_binding()
+                    && !matches!(doc.kind, DocKind::Invariant | DocKind::Contract);
+                let plan = sliceable.then(|| crate::slice::plan(doc, &candidate.keys));
+                let cut = (plan.as_ref()).and_then(|p| p.cut(budget.saturating_sub(tokens_used)));
+                if let Some(cut) = cut {
+                    tokens_used += cut.approx_tokens;
+                    taken[i] = Some(context_slice(
+                        doc,
+                        candidate.evidence,
+                        candidate.reason.clone(),
+                        candidate.relevance.clone(),
+                        Some(cut),
+                    ));
+                } else {
+                    let reason = format!("{}; over the token budget", candidate.reason);
+                    let mut entry = omitted_doc(doc, reason, candidate.relevance.clone());
+                    entry.sections = plan.map(|p| p.listed()).unwrap_or_default();
+                    left_out[i] = Some(entry);
+                }
+            }
         }
+        let slices: Vec<ContextSlice> = taken.into_iter().flatten().collect();
+        omitted.extend(left_out.into_iter().flatten());
 
         CompiledContext {
             target_paths: target_paths.to_vec(),
@@ -794,6 +859,46 @@ fn is_excluded(doc: &Document, cfg: &PlyConfig) -> bool {
         && (cfg.agent.exclude_kinds.iter()).any(|k| k.eq_ignore_ascii_case(doc.kind.as_str()))
 }
 
+/// The slice of `doc` that a bundle delivers: the whole doc, or the part
+/// that `cut` holds.
+fn context_slice(
+    doc: &Document,
+    evidence: Evidence,
+    reason: String,
+    relevance: Vec<Relevance>,
+    cut: Option<crate::slice::Cut>,
+) -> ContextSlice {
+    let editable_by_agent =
+        !matches!(doc.kind, DocKind::Invariant | DocKind::Contract) && !doc.is_binding();
+    let mut slice = ContextSlice {
+        doc_id: doc.id.clone(),
+        path: doc.path.to_string_lossy().to_string(),
+        title: doc.title.clone(),
+        kind: doc.kind,
+        status: doc.status,
+        current: doc.status.is_current(),
+        authority: doc.authority,
+        editable_by_agent,
+        evidence,
+        reason,
+        relevance,
+        approx_tokens: doc.approx_tokens,
+        body: doc.body.clone(),
+        partial: false,
+        doc_tokens: doc.approx_tokens,
+        sections: Vec::new(),
+        dropped_sections: Vec::new(),
+    };
+    if let Some(cut) = cut {
+        slice.approx_tokens = cut.approx_tokens;
+        slice.body = cut.body;
+        slice.partial = true;
+        slice.sections = cut.kept;
+        slice.dropped_sections = cut.dropped;
+    }
+    slice
+}
+
 fn omitted_doc(doc: &Document, reason: String, relevance: Vec<Relevance>) -> OmittedDoc {
     OmittedDoc {
         doc_id: doc.id.clone(),
@@ -806,6 +911,7 @@ fn omitted_doc(doc: &Document, reason: String, relevance: Vec<Relevance>) -> Omi
         approx_tokens: doc.approx_tokens,
         reason,
         relevance,
+        sections: Vec::new(),
     }
 }
 
@@ -2015,5 +2121,496 @@ mod tests {
         )]);
         assert_eq!(kg.graph.node_count(), 4);
         assert_eq!(kg.graph.edge_count(), 3);
+    }
+
+    // Section-level context, Step 2 of `docs/specs/v0.3.x-section-level-context.md`.
+
+    /// A line of about `tokens` tokens with no anchor in it.
+    fn words(tokens: usize) -> String {
+        "word ".repeat(tokens * 4 / 5)
+    }
+
+    fn slice<'a>(ctx: &'a CompiledContext, id: &str) -> &'a ContextSlice {
+        (ctx.slices.iter())
+            .find(|s| s.doc_id == id)
+            .unwrap_or_else(|| panic!("{id} is not in {:?}", ids(ctx)))
+    }
+
+    fn headings(sections: &[SliceSection]) -> Vec<&str> {
+        (sections.iter())
+            .map(|s| s.heading.as_deref().unwrap_or("lead"))
+            .collect()
+    }
+
+    /// A doc over the budget used to reach the agent as its name alone. The
+    /// part about the file fits, and it tells the agent more than the name.
+    #[test]
+    fn a_doc_that_does_not_fit_reaches_the_agent_as_its_anchoring_section() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## Background\n\n{}\n\n## Charging\n\n[[sym:Billing::charge]] rounds to the cent.",
+                words(500)
+            ),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 100);
+        assert_eq!(ids(&ctx), vec!["spec/pay"]);
+        assert!(ctx.omitted.is_empty());
+        let s = &ctx.slices[0];
+        assert!(s.partial);
+        assert_eq!(
+            s.body,
+            "# spec/pay\n[ply: lines 6-10 omitted]\n## Charging\n\n[[sym:Billing::charge]] rounds to the cent.\n"
+        );
+        assert_eq!(headings(&s.sections), vec!["## Charging"]);
+        assert_eq!((s.sections[0].start_line, s.sections[0].end_line), (11, 13));
+        assert_eq!(s.sections[0].anchors, vec!["sym:Billing::charge"]);
+    }
+
+    /// A team whose docs fit sees no change: each doc is whole, and the JSON
+    /// gains only the two fields that say so.
+    #[test]
+    fn slicing_leaves_every_bundle_that_fits_unchanged() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!("## Charging\n\n[[sym:Billing::charge]] {}", words(50)),
+        );
+        let inv = doc("inv/wide", "invariant", "", "Money is in cents.");
+        let docs = [
+            ("docs/pay.md", spec.as_str()),
+            ("docs/inv.md", inv.as_str()),
+        ];
+        let ctx = compile(&docs, 6000);
+        assert_eq!(ids(&ctx), vec!["inv/wide", "spec/pay"]);
+        for ((path, raw), s) in docs.iter().rev().zip(&ctx.slices) {
+            let parsed = parse_document_str(Path::new(path), raw).unwrap();
+            assert_eq!(s.body, parsed.body);
+            assert!(!s.partial);
+            assert_eq!(
+                (s.approx_tokens, s.doc_tokens),
+                (parsed.approx_tokens, parsed.approx_tokens)
+            );
+            let json = serde_json::to_value(s).unwrap();
+            let keys: BTreeSet<&str> = json
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            let before = [
+                "doc_id",
+                "path",
+                "title",
+                "kind",
+                "status",
+                "current",
+                "authority",
+                "editable_by_agent",
+                "evidence",
+                "reason",
+                "relevance",
+                "approx_tokens",
+                "body",
+            ];
+            let added: Vec<&str> = keys
+                .iter()
+                .copied()
+                .filter(|k| !before.contains(k))
+                .collect();
+            assert_eq!(added, vec!["doc_tokens", "partial"]);
+            assert_eq!(keys.len(), before.len() + 2);
+        }
+    }
+
+    /// A rule that constrains a file is often stated away from the anchor
+    /// that links the doc to the file. On the eval's goal tasks, a slice of
+    /// anchoring sections alone delivered no rule more.
+    #[test]
+    fn a_slice_holds_the_docs_rule_sections_first() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## Constraints\n\nCharges never round down.\n\n## Background\n\n{}\n### Rules\n\n## Charging\n\n[[sym:Billing::charge]] {}",
+                words(300),
+                words(20)
+            ),
+        );
+        let rules =
+            "# spec/pay\n[ply: lines 6-6 omitted]\n## Constraints\n\nCharges never round down.\n\n";
+        let both = format!(
+            "{rules}[ply: lines 11-15 omitted]\n## Charging\n\n[[sym:Billing::charge]] {}\n",
+            words(20)
+        );
+        let room = both.len() / 4;
+        let ctx = compile(&[("docs/pay.md", &spec)], room);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(s.body, both);
+        assert_eq!(headings(&s.sections), vec!["## Constraints", "## Charging"]);
+        assert!(s.sections[0].rules && !s.sections[1].rules);
+
+        let ctx = compile(&[("docs/pay.md", &spec)], room - 1);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(s.body, rules);
+        assert_eq!(headings(&s.dropped_sections), vec!["## Charging"]);
+    }
+
+    /// A rule section can be too large to fit. The anchoring section inside
+    /// it still says what the doc requires of the file.
+    #[test]
+    fn an_anchoring_section_inside_a_rule_section_can_fit_alone() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## Decisions\n\n{}\n\n### Charging\n\n[[sym:Billing::charge]] rounds.\n\n## Background\n\n{}",
+                words(300),
+                words(300)
+            ),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 100);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(
+            s.body,
+            "# spec/pay\n[ply: lines 6-6 omitted]\n## Decisions\n[ply: lines 8-10 omitted]\n### Charging\n\n[[sym:Billing::charge]] rounds.\n\n"
+        );
+        assert_eq!(headings(&s.dropped_sections), vec!["## Decisions"]);
+
+        let ctx = compile(&[("docs/pay.md", &spec)], 400);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(headings(&s.sections), vec!["## Decisions"]);
+        assert_eq!(s.body.matches("rounds.").count(), 1);
+    }
+
+    /// A proposal that fits whole doesn't take the room of the part of the
+    /// spec in force that is about the file.
+    #[test]
+    fn a_current_section_comes_before_a_whole_proposal() {
+        let body = |background: usize, anchor: &str| {
+            format!(
+                "## Background\n\n{}\n\n## Charging\n\n[[sym:Billing::charge]] {anchor}",
+                words(background)
+            )
+        };
+        let now = doc("spec/z-now", "spec", "", &body(600, "rounds."));
+        let next = doc(
+            "spec/a-next",
+            "spec",
+            "status: proposed\n",
+            &body(300, "rounds up."),
+        );
+        let now_slice = compile(&[("docs/now.md", &now)], 100).slices[0].approx_tokens;
+        let next_whole = parse_document_str(Path::new("docs/next.md"), &next)
+            .unwrap()
+            .approx_tokens;
+        let ctx = compile(
+            &[("docs/now.md", &now), ("docs/next.md", &next)],
+            now_slice + next_whole - 1,
+        );
+        assert_eq!(ids(&ctx), vec!["spec/z-now", "spec/a-next"]);
+        assert!(slice(&ctx, "spec/z-now").partial);
+        assert!(slice(&ctx, "spec/a-next").partial);
+        assert!(ctx.tokens_used <= ctx.token_budget);
+    }
+
+    /// The one-pass order would slice the high-scoring spec first and leave
+    /// no room for the ADR that a bundle holds whole today.
+    #[test]
+    fn slicing_never_takes_a_whole_doc_out_of_a_bundle() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## One\n\n[[sym:Billing::charge]] {}\n\n## Background\n\n{}\n\n## Two\n\n[[file:src/billing.rs]] rounds.",
+                words(60),
+                words(500)
+            ),
+        );
+        let adr = doc(
+            "adr/cents",
+            "adr",
+            "status: accepted\n",
+            &format!("[[sym:Billing::charge]] {}", words(100)),
+        );
+        let alone = compile(&[("docs/pay.md", &spec)], 400);
+        assert_eq!(
+            headings(&alone.slices[0].sections),
+            vec!["## One", "## Two"]
+        );
+        let adr_whole = parse_document_str(Path::new("docs/adr.md"), &adr)
+            .unwrap()
+            .approx_tokens;
+        let ctx = compile(
+            &[("docs/pay.md", &spec), ("docs/adr.md", &adr)],
+            adr_whole + alone.slices[0].approx_tokens - 1,
+        );
+        assert_eq!(ids(&ctx), vec!["spec/pay", "adr/cents"]);
+        assert!(!slice(&ctx, "adr/cents").partial);
+        let s = slice(&ctx, "spec/pay");
+        assert!(s.partial);
+        assert_eq!(headings(&s.sections), vec!["## One"]);
+        assert_eq!(headings(&s.dropped_sections), vec!["## Two"]);
+    }
+
+    /// A cut could drop a rule, and Ply can't tell which lines of a rule doc
+    /// state it.
+    #[test]
+    fn binding_invariant_and_contract_docs_are_never_sliced() {
+        let sectioned = |id: &str, kind: &str, extra: &str| {
+            doc(
+                id,
+                kind,
+                extra,
+                &format!(
+                    "## Charging\n\n[[sym:Billing::charge]] rounds.\n\n## Background\n\n{}",
+                    words(300)
+                ),
+            )
+        };
+        let spec = sectioned("spec/pay", "spec", "authority: binding\n");
+        let ctx = compile(&[("docs/pay.md", &spec)], 100);
+        let s = slice(&ctx, "spec/pay");
+        assert!(!s.partial && s.sections.is_empty());
+        assert!(ctx.over_budget);
+
+        let inv = sectioned("inv/cents", "invariant", "authority: advisory\n");
+        let contract = sectioned("contract/pay", "contract", "authority: advisory\n");
+        let ctx = compile(
+            &[("docs/inv.md", &inv), ("docs/contract.md", &contract)],
+            100,
+        );
+        assert!(ctx.slices.is_empty(), "{:?}", ids(&ctx));
+        assert_eq!(omitted_ids(&ctx), vec!["inv/cents", "contract/pay"]);
+        assert!(ctx.omitted.iter().all(|o| o.sections.is_empty()));
+    }
+
+    /// Without the headings and gap lines, the agent couldn't tell where the
+    /// section sits in the doc or which lines to read for the rest.
+    #[test]
+    fn a_slice_carries_its_title_parent_headings_and_gap_markers() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## Part one\n\n{}\n\n## Part two\n\nIntro.\n\n### Charging\n\n[[sym:Billing::charge]] rounds.",
+                words(300)
+            ),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 100);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(
+            s.body,
+            "# spec/pay\n[ply: lines 6-10 omitted]\n## Part two\n[ply: lines 12-14 omitted]\n### Charging\n\n[[sym:Billing::charge]] rounds.\n"
+        );
+        assert_eq!(s.approx_tokens, s.body.len() / 4);
+    }
+
+    /// The lead is a part like any section, so an anchor there doesn't bring
+    /// the whole doc.
+    #[test]
+    fn an_anchor_in_the_lead_slices_the_lead_not_the_whole_doc() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "[[sym:Billing::charge]] rounds.\n\n## Background\n\n{}",
+                words(300)
+            ),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 100);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(s.body, "# spec/pay\n\n[[sym:Billing::charge]] rounds.\n\n");
+        assert_eq!(s.sections[0].heading, None);
+        assert_eq!((s.sections[0].start_line, s.sections[0].end_line), (5, 8));
+    }
+
+    /// Text that the agent gets twice costs twice.
+    #[test]
+    fn nested_anchoring_sections_are_delivered_once() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## Billing\n\n[[sym:Billing]] is the account.\n\n### Charging\n\n[[sym:Billing::charge]] rounds.\n\n## Background\n\n{}",
+                words(300)
+            ),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 100);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(s.body.matches("rounds.").count(), 1, "{}", s.body);
+        assert_eq!(headings(&s.sections), vec!["## Billing"]);
+        assert_eq!((s.sections[0].start_line, s.sections[0].end_line), (7, 14));
+        assert_eq!(
+            s.sections[0].anchors,
+            vec!["sym:Billing", "sym:Billing::charge"]
+        );
+        assert!(s.dropped_sections.is_empty());
+
+        // When the outer section is too large, the inner one can fit alone.
+        let spec = spec.replace(
+            "is the account.",
+            &format!("is the account. {}", words(300)),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 100);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(headings(&s.sections), vec!["### Charging"]);
+        assert_eq!(headings(&s.dropped_sections), vec!["## Billing"]);
+    }
+
+    /// A doc that the agent gets for another reason, such as a selected
+    /// change, has no part about the file, so a cut would be a guess.
+    #[test]
+    fn a_doc_that_does_not_anchor_the_file_is_not_sliced() {
+        let delta = doc(
+            "add-mfa/spec",
+            "spec",
+            "status: proposed\n",
+            &format!(
+                "## Constraints\n\nCodes expire.\n\n## Background\n\n{}",
+                words(300)
+            ),
+        );
+        let docs = [("openspec/changes/add-mfa/spec.md", delta.as_str())];
+        let ctx = compile_change(&docs, "openspec/changes/add-mfa", 100);
+        assert!(ctx.slices.is_empty(), "{:?}", ids(&ctx));
+        assert_eq!(omitted_ids(&ctx), vec!["add-mfa/spec"]);
+        assert!(ctx.omitted[0].sections.is_empty());
+    }
+
+    /// A slice and the anchor's `section` read the same headings, so a `#`
+    /// line in a code block can't cut a section short.
+    #[test]
+    fn sections_follow_the_parsers_heading_rules() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## Charging\n\n[[sym:Billing::charge]] rounds.\n\n```text\n## Not a heading\n```\n\n~~~\n# Nor this\n~~~\n\n#hashtag isn't one either.\n\n[[file:src/billing.rs]] still charging.\n\n## Background\n\n{}",
+                words(300)
+            ),
+        );
+        let parsed = parse_document_str(Path::new("docs/pay.md"), &spec).unwrap();
+        let file = parsed
+            .anchors
+            .iter()
+            .find(|a| a.kind == AnchorKind::File)
+            .unwrap();
+        assert_eq!(file.section.as_deref(), Some("## Charging"));
+        let ctx = compile(&[("docs/pay.md", &spec)], 100);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(headings(&s.sections), vec!["## Charging"]);
+        assert_eq!(
+            s.sections[0].anchors,
+            vec!["sym:Billing::charge", "file:src/billing.rs"]
+        );
+        assert!(s.body.contains("## Not a heading") && s.body.ends_with("still charging.\n\n"));
+    }
+
+    /// The sections with the most anchors to the file say the most about it.
+    #[test]
+    fn when_not_every_anchoring_section_fits_the_most_anchored_come_first() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## A\n\n[[sym:Billing]] {w}\n\n## B\n\n[[sym:Billing::charge]] [[file:src/billing.rs]] {w}\n\n## C\n\n[[sym:Billing]] [[sym:Billing::charge]] [[file:src/billing.rs]] {w}\n\n## Background\n\n{}",
+                words(400),
+                w = words(100)
+            ),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 260);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(headings(&s.sections), vec!["## B", "## C"]);
+        assert_eq!(headings(&s.dropped_sections), vec!["## A"]);
+
+        // An outer section counts the anchors in its subsections.
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## B\n\n[[sym:Billing]] {w}\n\n## A\n\n[[sym:Billing::charge]] {w}\n\n### A1\n\n[[file:src/billing.rs]] rounds.\n\n## Background\n\n{}",
+                words(400),
+                w = words(100)
+            ),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 160);
+        let s = slice(&ctx, "spec/pay");
+        assert_eq!(headings(&s.sections), vec!["## A"]);
+        assert_eq!(headings(&s.dropped_sections), vec!["## B"]);
+    }
+
+    /// The agent learns which lines to read, so it doesn't have to read the
+    /// whole doc to find them.
+    #[test]
+    fn a_doc_with_no_section_that_fits_stays_omitted_with_its_sections_listed() {
+        let spec = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!(
+                "## Charging\n\n[[sym:Billing::charge]] {w}\n\n### Detail\n\n[[file:src/billing.rs]] {w}\n\n## Constraints\n\n{w}\n\n## Background\n\n{}",
+                words(300),
+                w = words(100)
+            ),
+        );
+        let ctx = compile(&[("docs/pay.md", &spec)], 50);
+        assert!(ctx.slices.is_empty());
+        let o = &ctx.omitted[0];
+        assert!(
+            o.reason.ends_with("; over the token budget"),
+            "{}",
+            o.reason
+        );
+        // In the doc's order, which is the order to read them in. The
+        // subsection is in its section's lines.
+        assert_eq!(headings(&o.sections), vec!["## Charging", "## Constraints"]);
+        let lines: Vec<(usize, usize, bool)> = (o.sections.iter())
+            .map(|s| (s.start_line, s.end_line, s.rules))
+            .collect();
+        assert_eq!(lines, vec![(7, 14, false), (15, 18, true)]);
+    }
+
+    /// The budget is what the agent pays for the file. A slice that didn't
+    /// count would let the bundle grow past it.
+    #[test]
+    fn slice_tokens_count_against_the_budget() {
+        let now = doc(
+            "spec/z-now",
+            "spec",
+            "",
+            &format!(
+                "## Background\n\n{}\n\n## Charging\n\n[[sym:Billing::charge]] rounds.",
+                words(300)
+            ),
+        );
+        let next = doc(
+            "spec/a-next",
+            "spec",
+            "status: proposed\n",
+            &format!("[[sym:Billing::charge]] {}", words(40)),
+        );
+        let now_slice = compile(&[("docs/now.md", &now)], 100).slices[0].approx_tokens;
+        let next_whole = parse_document_str(Path::new("docs/next.md"), &next)
+            .unwrap()
+            .approx_tokens;
+        let budget = now_slice + next_whole - 1;
+        let ctx = compile(&[("docs/now.md", &now), ("docs/next.md", &next)], budget);
+        assert_eq!(ids(&ctx), vec!["spec/z-now"]);
+        assert_eq!(omitted_ids(&ctx), vec!["spec/a-next"]);
+        assert_eq!(ctx.tokens_used, now_slice);
+        assert_eq!(now_slice, slice(&ctx, "spec/z-now").body.len() / 4);
     }
 }

@@ -73,16 +73,23 @@
     q('#path').replaceChildren(el('span', { class: 'dir', text: f.path.slice(0, cut + 1) }), f.path.slice(cut + 1));
 
     const got = anchoring(f);
+    const part = got.filter((s) => s.partial).length;
+    const whole = got.length - part;
     const n = got.length + f.omitted.length;
     const inv = f.slices.length - got.length;
     const invText = `${inv === 1 ? 'the repo-wide rule' : `the ${inv} repo-wide rules`} that every bundle carries`;
     let head;
     if (!n) head = 'No doc anchors code in this file.';
-    else if (!f.omitted.length) head = `An agent that edits this file gets ${n === 1 ? 'the one doc' : `all ${n} docs`} that ${n === 1 ? 'anchors' : 'anchor'} it.`;
-    else head = `An agent that edits this file gets ${got.length === 0 ? 'none' : got.length} of the ${n} docs that anchor it.`;
+    else if (!f.omitted.length && !part) head = `An agent that edits this file gets ${n === 1 ? 'the one doc' : `all ${n} docs`} that ${n === 1 ? 'anchors' : 'anchor'} it.`;
+    else if (!part) head = `An agent that edits this file gets ${got.length === 0 ? 'none' : got.length} of the ${n} docs that anchor it.`;
+    else if (part === n) head = `An agent that edits this file gets part of ${n === 1 ? 'the one doc that anchors' : `each of the ${n} docs that anchor`} it.`;
+    else head = `An agent that edits this file gets ${whole === 0 ? 'none' : whole} of the ${n} docs that anchor it whole, and ${part} in part.`;
     const s = [];
     if (inv) s.push(`${n && got.length ? 'It also gets' : 'It gets only'} ${invText}: ${fmt(f.tokens_used)} tokens in all.`);
     else s.push(`The bundle is ${fmt(f.tokens_used)} tokens.`);
+    if (part) {
+      s.push(`${part === 1 ? 'A doc in part is' : `The ${part} docs in part are`} too large for the ${fmt(f.token_budget)}-token budget, so the agent gets the sections that state rules or anchor this file.`);
+    }
     if (f.omitted.length) {
       const one = f.omitted.length === 1;
       s.push(`${one ? 'The other doc is' : `The other ${f.omitted.length} are`} too large for the ${fmt(f.token_budget)}-token budget, so the agent gets only ${one ? 'its name' : 'their names'} and a note to read ${one ? 'it' : 'them'} first.`);
@@ -233,6 +240,8 @@
     ]);
     if (leftOut) {
       card.append(el('p', { class: 'why', text: `It needs about ${fmt(slice.approx_tokens)} tokens. The bundle had ${fmt(file.token_budget - file.tokens_used)} left.` }));
+    } else if (slice.partial) {
+      card.append(el('p', { class: 'why', text: `The agent gets lines ${lineRanges(slice.sections)} of it, about ${fmt(slice.approx_tokens)} of ${fmt(slice.doc_tokens)} tokens.` }));
     }
     if (doc && doc.html) {
       const prose = P.docProse(doc, file.path);
@@ -254,12 +263,25 @@
 
   // Agent column
 
-  // Splits the bundle into its header, one block per slice, and the omitted
-  // list. Returns null if the blocks don't line up with the JSON slices.
+  // The file lines of `sections`, with adjacent ranges merged, as the bundle
+  // writes them: "14-66, 74-86".
+  function lineRanges(sections) {
+    const ranges = [];
+    for (const s of sections) {
+      const last = ranges[ranges.length - 1];
+      if (last && last[1] + 1 >= s.start_line) last[1] = Math.max(last[1], s.end_line);
+      else ranges.push([s.start_line, s.end_line]);
+    }
+    return ranges.map(([a, b]) => `${a}-${b}`).join(', ');
+  }
+
+  // Splits the bundle into its header, one block per slice, and the closing
+  // list of partial and omitted docs. Returns null if the blocks don't line
+  // up with the JSON slices.
   function splitBundle(f) {
     const parts = f.md.split(/\n(?=---\n## )/);
     const head = parts.shift();
-    const omitted = parts.length && /^---\n## Omitted/.test(parts[parts.length - 1]) ? parts.pop() : null;
+    const omitted = parts.length && /^---\n## (Partial|Omitted)/.test(parts[parts.length - 1]) ? parts.pop() : null;
     if (parts.length !== f.slices.length) return null;
     return { head, slices: parts, omitted };
   }
@@ -311,7 +333,9 @@
           class: 'block',
           'data-pair': 'omitted',
           'data-auth': 'other',
-          'data-cut': `The bundle ends here, at ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. The docs below didn’t fit, so the agent gets only their names.`,
+          'data-cut': f.slices.some((s) => s.partial)
+            ? `The bundle ends here, at ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. The list below names each doc that the agent got only in part${f.omitted.length ? ' or not at all' : ''}.`
+            : `The bundle ends here, at ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. The docs below didn’t fit, so the agent gets only their names.`,
         });
         b.innerHTML = '\n' + P.highlight(parts.omitted);
         blocks.push(b);
