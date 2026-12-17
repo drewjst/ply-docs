@@ -132,6 +132,27 @@ plan_case release main false
 plan_case auto main true
 plan_case auto v9.9.9 false
 
+echo "== check-release-binary.sh"
+# The release workflow runs this after it installs a published release. Each
+# known-wrong binary must fail it for its own reason.
+CHECK_BIN=$ACTION_DIR/check-release-binary.sh
+VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' "$REPO/Cargo.toml")
+out=$(sh "$CHECK_BIN" "$PLY_DEBUG" "v$VERSION" 2>&1); rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q "^ok: ply $VERSION$" && echo "$out" | grep -q "^ok: ply check --strict fails with W_BODY_DRIFT"; then ok "the debug build passes as v$VERSION"; else bad "release check of the debug build: rc=$rc $out"; fi
+out=$(sh "$CHECK_BIN" "$PLY_DEBUG" v9.9.9 2>&1); rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "tag v9.9.9 needs 'ply 9.9.9'"; then ok "a binary of another version fails"; else bad "version mismatch: rc=$rc $out"; fi
+out=$(sh "$CHECK_BIN" "$PLY_DEBUG" main 2>&1); rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "is not a release tag"; then ok "a ref that isn't a release tag fails"; else bad "non-tag ref: rc=$rc $out"; fi
+# A ply that never finds drift, and one that crashes after the change.
+FAKE_PLY="$S/fake-ply"; mkdir -p "$FAKE_PLY/pass" "$FAKE_PLY/crash"
+printf '#!/bin/sh\n[ "$1" = --version ] && echo "ply %s"\nexit 0\n' "$VERSION" >"$FAKE_PLY/pass/ply"
+printf '#!/bin/sh\n[ "$1" = --version ] && echo "ply %s"\nif [ "$1" = check ] && grep -q "amount \\* 2" src/lib.rs; then echo "thread main panicked on charge"; exit 101; fi\nexit 0\n' "$VERSION" >"$FAKE_PLY/crash/ply"
+chmod +x "$FAKE_PLY/pass/ply" "$FAKE_PLY/crash/ply"
+out=$(sh "$CHECK_BIN" "$FAKE_PLY/pass/ply" "v$VERSION" 2>&1); rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "passed after the code that a binding doc cites changed"; then ok "a binary that misses drift fails"; else bad "missed drift: rc=$rc $out"; fi
+out=$(sh "$CHECK_BIN" "$FAKE_PLY/crash/ply" "v$VERSION" 2>&1); rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "exited 101 after the cited code changed, but didn't report W_BODY_DRIFT"; then ok "a binary that crashes instead of reporting drift fails"; else bad "crash: rc=$rc $out"; fi
+
 echo "== scripts/install.sh"
 # The layout of github.com/<repo>/releases, with a `uname` that names the
 # machine whose archive the fake release holds.
@@ -161,9 +182,16 @@ done
 out=$(FAKE_OS=FreeBSD get_ply "$S/g5" ""); rc=$?
 if [ $rc -ne 0 ] && echo "$out" | grep -q "no prebuilt binary for FreeBSD" && [ ! -e "$S/g5/ply" ]; then ok "an unsupported machine is named, with the source build"; else bad "unsupported: rc=$rc $out"; fi
 # Both scripts and the release workflow must name the same archives.
-for t in $(sed -n 's/^ *- target: //p' "$REPO/.github/workflows/release.yml"); do
+# $1: a job of release.yml. Prints the targets of its matrix, sorted.
+job_targets() { awk -v job="  $1:" '/^  [a-z-]+:$/ { in_job = ($0 == job) } in_job && /^ *- target: / { print $3 }' "$REPO/.github/workflows/release.yml" | sort; }
+build_targets=$(job_targets build)
+[ -n "$build_targets" ] || bad "no targets in the build job of release.yml"
+for t in $build_targets; do
   if grep -q "echo $t ;;" "$REPO/scripts/install.sh" && grep -q "echo $t ;;" "$INSTALL"; then ok "both installers know $t"; else bad "an installer doesn't know the release target $t"; fi
 done
+# Every archive that build publishes is installed and run by verify-release.
+verify_targets=$(job_targets verify-release)
+if [ "$verify_targets" = "$build_targets" ]; then ok "verify-release installs every target that build publishes"; else bad "verify-release targets ($(echo $verify_targets)) differ from build targets ($(echo $build_targets))"; fi
 
 echo "== source-key.sh"
 KEYSRC="$S/keysrc"; mkdir -p "$KEYSRC"; cp "$REPO/Cargo.lock" "$REPO/Cargo.toml" "$REPO/rust-toolchain.toml" "$KEYSRC/"; cp -R "$REPO/crates" "$KEYSRC/"

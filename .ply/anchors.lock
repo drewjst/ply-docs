@@ -515,7 +515,7 @@
 {"bind":"adr/004-apache-2-license","anchor":"file:NOTICE","content":"a7b76b9b0289004a","rules":"file-1"}
 {"bind":"adr/004-apache-2-license","anchor":"file:deny.toml","content":"47a5f7e728376a22","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"a83b960fa6487683","rules":"file-1"}
-{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"b714b5b68ef9c495","rules":"file-1"}
+{"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"d1722787b63abaca","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"b78fd87613b0cbce","rules":"file-1"}
 {"bind":"spec/v0.3.x-section-level-context","anchor":"file:crates/ply-core/src/slice.rs","content":"e3abd16a09ff96cb","rules":"file-1"}
 {"bind":"spec/v0.3.x-section-level-context","anchor":"file:scripts/context/measure.py","content":"9f6c8277fc97f02c","rules":"file-1"}
