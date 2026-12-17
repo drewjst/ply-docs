@@ -4,7 +4,7 @@ This file lists the changes that people who run Ply notice. A release's tag is `
 
 ## Unreleased
 
-- **Faster pull request reports**: with `--format json` or `--summary-out`, which the GitHub Action uses, `ply diff` reads the base's files through one git process and parses each changed file once. Before, it started a git process for each file and parsed every changed file again for each anchored symbol that moved. On a generated branch with 1,000 changed files and 200 moved functions, the report took 36 seconds and 1,423 git processes in 0.1.1, and it takes 0.7 seconds and 9 processes. The report is the same.
+- **Faster pull request reports**. When `ply diff` builds drift evidence for `--format json` or `--summary-out`, it shares a Git process for ordinary file reads and parses each base source path at most once across all anchors. In a generated Rust repository with 1,000 edits and 200 function moves (1,400 changed files in total), the JSON report used 9 Git processes, down from 1,423 in 0.1.1.
 
 ## 0.1.1 (2026-12-16)
 

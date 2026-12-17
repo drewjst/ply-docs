@@ -4,9 +4,9 @@
 //! changed file that the lock may track, and each file that drift evidence
 //! compares. Starting `git show` for each of them cost one process per file,
 //! and the evidence for a symbol that moved parsed every changed file again
-//! for each anchor. [`BaseReader`] asks one `git cat-file --batch` process
-//! instead, and [`BaseSources`] keeps each file's text and symbols, so a
-//! report reads and parses each base file at most once.
+//! for each anchor. [`BaseReader`] shares one `git cat-file --batch` process.
+//! Within drift evidence, [`BaseSources`] reads each path once and indexes
+//! its text at most once. Tracking and doc comparisons can read it again.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -20,10 +20,9 @@ use super::{decode_utf8_text, git_command, git_show_file, BaseFile};
 
 /// Reads repository-relative files as they were at one commit.
 ///
-/// Every answer is the one `git show <commit>:./<path>` gives. A blob or a
-/// path that the commit doesn't hold comes from the batch. Anything else, such
-/// as a folder, a path that holds a line break, or a batch that failed, is
-/// read with `git show`.
+/// The batch handles ordinary blobs and missing paths. Use `git show` for
+/// other objects, paths with line breaks, non-ASCII paths on macOS and
+/// reads that the batch cannot complete.
 pub(crate) struct BaseReader<'a> {
     root: &'a Path,
     commit: &'a str,
