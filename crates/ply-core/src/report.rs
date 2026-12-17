@@ -345,8 +345,22 @@ fn tracks_no_changed_file(report: &PrReport) -> bool {
     matches!(report.changed_files, Some(ChangedFiles { total, tracked: 0 }) if total > 0)
 }
 
-/// The whole report when [`PrReport::is_clean`] holds. It says that nothing
-/// was touched only when no anchor drifted at all, and that no binding doc
+/// [`tracked_files_clause`], and what a clean result leaves open when a changed
+/// file holds anchored code: the change is in the rest of that file, which Ply
+/// doesn't compare. A constant that an anchored function reads is in that rest,
+/// so a change to it can break the doc's rule without a finding.
+fn compared_clause(report: &PrReport) -> String {
+    let tracked = tracked_files_clause(report);
+    match report.changed_files {
+        Some(ChangedFiles { tracked: 1.., .. }) => format!(
+            "{tracked}, and it compares only the anchored parts. A change to something that they use, such as a constant, isn't reported"
+        ),
+        _ => tracked,
+    }
+}
+
+/// The whole report when [`PrReport::is_clean`] holds. It says that no
+/// anchored code changed only when no anchor drifted at all, and that no binding doc
 /// drifted only when none did. It always says how many changed files Ply tracks.
 pub fn clean_summary(report: &PrReport) -> String {
     let tracked = tracked_files_clause(report);
@@ -355,7 +369,8 @@ pub fn clean_summary(report: &PrReport) -> String {
             "no tracked files changed (0 unacknowledged, 0 acknowledgments). {tracked}, so this report says nothing about them."
         ),
         None => format!(
-            "no binding docs or anchored symbols were touched (0 unacknowledged, 0 acknowledgments). {tracked}."
+            "no anchored code or rules changed (0 unacknowledged, 0 acknowledgments). {}.",
+            compared_clause(report)
         ),
         Some(line) if notes_on_binding(report) => format!(
             "nothing is reported above a note and nothing was acknowledged (0 unacknowledged, 0 acknowledgments). {line} {tracked}."
@@ -1451,7 +1466,8 @@ fn render_clean_markdown(report: &PrReport, opts: &RenderOptions<'_>) -> String 
             "Ply: **No tracked files changed** — {tracked}, so this report says nothing about them (compared against {base}).{summary_link}"
         ),
         0 => format!(
-            "Ply: **All clear** — no binding rules or documented code were touched. {tracked} (compared against {base}).{summary_link}"
+            "Ply: **No anchored code changed** — {} (compared against {base}).{summary_link}",
+            compared_clause(report)
         ),
         n => format!(
             "Ply: **No binding rules affected** — code under {} in advisory docs changed (`ply check` lists {} as {}; compared against {base}). {tracked}.{summary_link}",
@@ -3107,19 +3123,16 @@ mod tests {
             1,
             "clean report must be one line:\n{md}"
         );
-        assert!(md.contains("All clear"), "{md}");
-        assert!(
-            md.contains("no binding rules or documented code were touched"),
-            "{md}"
-        );
+        assert!(md.starts_with("Ply: **No anchored code changed**"), "{md}");
         assert!(!md.starts_with("> [!"), "{md}");
     }
 
-    /// Only a change with files, none of them tracked, loses the "All clear".
-    /// No count and no changed files aren't evidence that nothing was compared.
+    /// The first line claims no more than Ply compared. A file that holds
+    /// anchored code is compared only in part, and the line says so. Without
+    /// such a file there is no part to name.
     /// Drift that is a note keeps its own first line, because it says more.
     #[test]
-    fn the_first_line_says_all_clear_unless_no_changed_file_is_tracked() {
+    fn the_first_line_claims_no_more_than_ply_compared() {
         let kg = KnowledgeGraph::from_documents(Vec::new()).unwrap();
         let count = |tracked, total| Some(ChangedFiles { total, tracked });
         let report = |changed_files, advisory_drift| {
@@ -3147,12 +3160,12 @@ mod tests {
             ),
             (
                 report(None, 0),
-                "Ply: **All clear**",
+                "Ply: **No anchored code changed**",
                 "Ply couldn't count the changed files that it tracks (",
             ),
             (
                 report(count(0, 0), 0),
-                "Ply: **All clear**",
+                "Ply: **No anchored code changed**",
                 "Git lists no changed files (",
             ),
             (
@@ -3162,8 +3175,8 @@ mod tests {
             ),
             (
                 report(count(2, 9), 0),
-                "Ply: **All clear**",
-                "in 2 of the 9 changed files (",
+                "Ply: **No anchored code changed**",
+                "in 2 of the 9 changed files, and it compares only the anchored parts.",
             ),
             (
                 report(count(0, 9), 1),
@@ -3178,6 +3191,9 @@ mod tests {
             let text = clean_summary(&report);
             let clause = tracked_files_clause(&report);
             assert!(text.contains(&clause), "{text}");
+            for line in [md, text] {
+                assert!(!line.to_lowercase().contains("all clear"), "{line}");
+            }
         }
     }
 

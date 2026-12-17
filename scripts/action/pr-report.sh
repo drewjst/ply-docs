@@ -145,7 +145,7 @@ fi
 # of the changed files. `quiet-when-clean` skips the comment for both.
 first_line=$(head -n 1 "$report")
 case "$first_line" in
-  'Ply: **All clear**'* | 'Ply: **No tracked files changed**'*) is_clean=true ;;
+  'Ply: **No anchored code changed**'* | 'Ply: **No tracked files changed**'*) is_clean=true ;;
   *) is_clean=false ;;
 esac
 
