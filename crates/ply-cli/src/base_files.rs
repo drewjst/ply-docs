@@ -64,8 +64,10 @@ impl<'a> BaseReader<'a> {
     pub(crate) fn read(&mut self, rel_path: &str) -> Result<BaseFile> {
         let normalized = rel_path.replace('\\', "/");
         // The batch reads one name per line, and git drops a carriage return
-        // at the end of one.
-        if !self.broken && !normalized.contains(['\n', '\r']) {
+        // at the end of one. On macOS, git can precompose Unicode in
+        // command-line arguments but leaves batch input unchanged.
+        let needs_argv = cfg!(target_os = "macos") && !normalized.is_ascii();
+        if !self.broken && !needs_argv && !normalized.contains(['\n', '\r']) {
             let name = format!("{}:./{normalized}", self.commit);
             if let Some(answer) = self.ask(&name) {
                 return Ok(answer);
@@ -370,6 +372,24 @@ mod tests {
         assert_eq!(started, 1, "one process answers every read");
         // The folder and the name with a line break.
         assert_eq!(fallbacks, 2);
+    }
+
+    /// An anchor can spell the same filename differently from the git tree.
+    /// Losing the old text makes a file edit look like a new file.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_decomposed_path_keeps_the_base_text_when_git_precomposes_names() {
+        let top = repo("precompose", &[("app/café.rs", b"pub fn old() {}\n")]);
+        git(&top, &["config", "core.precomposeunicode", "true"]);
+        let sha = commit(&top);
+        let root = top.join("app");
+        let path = "cafe\u{301}.rs";
+        let shown = git_show_file(&root, &sha, path).unwrap();
+        let read = BaseReader::new(&root, &sha).read(path).unwrap();
+        fs::remove_dir_all(&top).unwrap();
+
+        assert!(matches!(shown, BaseFile::Text(_)));
+        assert_eq!(read, shown);
     }
 
     /// A refactor that moves many anchored symbols out of a changed file once
