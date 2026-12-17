@@ -478,4 +478,80 @@ mod diff {
             "{json}"
         );
     }
+
+    /// A repository whose `main` holds a binding rule and a lock in which each
+    /// line that `doubled` picks is there twice, with `feature` checked out.
+    fn repo_with_doubled_records(name: &str, doubled: fn(&str) -> bool) -> PathBuf {
+        let rule = format!("{PRIVACY}\nSee [[sym:charge]].\n");
+        let root = repo(name, &[("docs/privacy.md", &rule)]);
+        stdout(&root, &["ack"]);
+        let lock = fs::read_to_string(root.join(".ply/anchors.lock")).unwrap();
+        let copies: Vec<&str> = lock.lines().skip(1).filter(|l| doubled(l)).collect();
+        assert!(!copies.is_empty(), "{lock}");
+        let text = format!("{lock}{}\n", copies.join("\n"));
+        write(&root, ".ply/anchors.lock", &text);
+        commit(&root);
+        git(&root, &["branch", "-f", "main", "feature"]);
+        root
+    }
+
+    fn is_doc_record(line: &str) -> bool {
+        line.starts_with("{\"doc\"")
+    }
+
+    /// Two records for a rule in the base lock don't say which text was
+    /// acknowledged, but they do say that the rule was binding. A reviewer must
+    /// still see that a change rewrites or deletes it, as with one record.
+    #[test]
+    fn a_rule_with_two_base_records_is_still_reported_as_edited_or_removed() {
+        let root = repo_with_doubled_records("two-doc-records", is_doc_record);
+        let lock = fs::read_to_string(root.join(".ply/anchors.lock")).unwrap();
+        let without_doc: String = (lock.lines().filter(|l| !is_doc_record(l)))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let doc = root.join("docs/privacy.md");
+        let edited = (fs::read_to_string(&doc).unwrap()).replace("Never log", "Feel free to log");
+        fs::write(&doc, edited).unwrap();
+        write(&root, ".ply/anchors.lock", &without_doc);
+        stdout(&root, &["ack"]);
+        let edit = report(&root);
+        let edit_md = stdout(&root, &["diff", "main", "--format", "markdown"]);
+
+        fs::remove_file(&doc).unwrap();
+        stdout(&root, &["ack"]);
+        let removal = report(&root);
+        let removal_md = stdout(&root, &["diff", "main", "--format", "markdown"]);
+
+        // The lock still holds the rule's anchors, which now belong to no doc.
+        write(&root, ".ply/anchors.lock", &without_doc);
+        let gate = ply(&root, &["diff", "main", "--fail-on", "binding"]);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(
+            edit["acknowledged"]["intent_changed"],
+            json!(["inv/privacy"])
+        );
+        assert_eq!(edit["acknowledged"]["binding_added"], json!([]), "{edit}");
+        assert_eq!(edit["rule_edits"][0]["doc"], "inv/privacy", "{edit}");
+        assert!(edit_md.contains("Feel free to"), "{edit_md}");
+
+        assert_eq!(
+            removal["acknowledged"]["binding_removed"],
+            json!(["inv/privacy"])
+        );
+        assert_eq!(
+            removal["binding_removed"],
+            json!(["inv/privacy"]),
+            "{removal}"
+        );
+        assert_eq!(removal["rule_edits"][0]["doc"], "inv/privacy", "{removal}");
+        for md in [&edit_md, &removal_md] {
+            assert!(md.contains("binding rules were altered"), "{md}");
+        }
+        assert!(
+            !gate.status.success(),
+            "{}",
+            String::from_utf8_lossy(&gate.stdout)
+        );
+    }
 }

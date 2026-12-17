@@ -1053,8 +1053,12 @@ fn build_diff_report_with_syms(
     let resolved_base = resolve_base_commit(root, base)?;
     let (base_lock, base_duplicates) = lock_at_ref(root, &resolved_base)?;
     for duplicate in &base_duplicates {
+        let effect = match duplicate.anchor {
+            Some(_) => "compares as if the base had no record for it",
+            None => "reports the doc's text as edited, or as removed if it has no record now",
+        };
         eprintln!(
-            "note: in the lock at `{base}`, {duplicate}; Ply can't tell which one was acknowledged, so it compares as if the base had no record for it"
+            "note: in the lock at `{base}`, {duplicate}; Ply can't tell which one was acknowledged, so it {effect}"
         );
     }
     let old = match base_lock {
@@ -1111,8 +1115,23 @@ fn build_diff_report_with_syms(
         Err(err) => vec![config_not_compared(&format!("{err:#}"))],
     };
     verify_report.diagnostics.extend(weakened);
-    let lock_diff = diff_locks(&old, &new);
-    let base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
+    let mut lock_diff = diff_locks(&old, &new);
+    let mut base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
+    // Two records for a doc's text don't say which text was acknowledged, but
+    // they do say that the doc was binding. As a doc without a record, an
+    // edited rule would be reported as a new one, and a removed rule not at all.
+    for duplicate in base_duplicates.iter().filter(|d| d.anchor.is_none()) {
+        let doc = &duplicate.doc;
+        base_binding_docs.insert(doc.clone());
+        lock_diff.binding_added.retain(|added| added != doc);
+        if new.docs.contains_key(doc) {
+            lock_diff.intent_changed.push(doc.clone());
+        } else {
+            lock_diff.binding_removed.push(doc.clone());
+        }
+    }
+    lock_diff.intent_changed.sort();
+    lock_diff.binding_removed.sort();
     let evidence = if include_evidence {
         collect_drift_evidence(
             &kg,

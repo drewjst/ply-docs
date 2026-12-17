@@ -267,9 +267,10 @@ pub fn parse_lock(raw: &str) -> Result<LockState> {
 /// failing the read.
 ///
 /// `ply diff` reads the lock of the base commit this way. A change can't edit
-/// that lock, so failing would also fail the change that fixes it. A key that
-/// the base holds no record for lists the change's own record as new, which
-/// shows a reviewer what the change acknowledged.
+/// that lock, so failing would also fail the change that fixes it. An anchor
+/// that the base holds no record for lists the change's own record as new, which
+/// shows a reviewer what the change acknowledged. A doc that is returned here was
+/// binding, so `ply diff` reports its text as edited or removed, and not as new.
 ///
 /// # Errors
 ///
