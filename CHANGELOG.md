@@ -2,6 +2,10 @@
 
 This file lists the changes that people who run Ply notice. A release's tag is `v` and the version. Until version 1.0, a minor version can change commands, settings, and file formats.
 
+## Unreleased
+
+- **Faster pull request reports**: with `--format json` or `--summary-out`, which the GitHub Action uses, `ply diff` reads the base's files through one git process and parses each changed file once. Before, it started a git process for each file and parsed every changed file again for each anchored symbol that moved. On a generated branch with 1,000 changed files and 200 moved functions, the report took 36 seconds and 1,423 git processes in 0.1.1, and it takes 0.7 seconds and 9 processes. The report is the same.
+
 ## 0.1.1 (2026-12-16)
 
 - **Clean reports**: `ply diff` and the pull request report no longer say "All clear". When a changed file holds anchored code and that code is the same, the first line is "No anchored code changed", and it says that Ply didn't compare the rest of the file. In 0.1.0, the report said "All clear" for a change to a constant that an anchored function reads. If a script matches "All clear" in the output, change it to match the new line.

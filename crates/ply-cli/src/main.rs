@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::config_diff::{config_not_compared, weakened_settings};
@@ -25,7 +25,10 @@ use ply_core::report::{
 };
 use ply_core::tracked::{tracked_files, EarlierLock};
 use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
+mod base_files;
 mod render_cmd;
+
+use base_files::{BaseReader, BaseSources};
 
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
@@ -753,6 +756,7 @@ fn lock_at_ref(root: &Path, commit: &str) -> Result<LockState> {
         .with_context(|| format!("failed to parse {LOCK_PATH} at `{commit}`"))
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum BaseFile {
     Missing,
     Binary,
@@ -879,10 +883,22 @@ fn changed_files(root: &Path, commit: &str) -> Result<Vec<ChangedFile>> {
     Ok(files)
 }
 
+/// The list from [`changed_files`], or its error. A report lists the changed
+/// files once and gives the list, or the same error, to each part that reads
+/// it, because `git diff -M` reads the whole working tree.
+fn listed(changed: &Result<Vec<ChangedFile>>) -> Result<&[ChangedFile]> {
+    changed.as_deref().map_err(|err| anyhow!("{err:#}"))
+}
+
 /// Lists each path below the Ply root that `commit` holds, and each one that
 /// the working tree renamed from such a path. A submodule is listed as its
-/// folder, because git doesn't list its files.
-fn paths_with_a_base(root: &Path, commit: &str) -> Result<HashSet<String>> {
+/// folder, because git doesn't list its files. `changed` comes from
+/// [`changed_files`] for the same commit.
+fn paths_with_a_base(
+    root: &Path,
+    commit: &str,
+    changed: Result<&[ChangedFile]>,
+) -> Result<HashSet<String>> {
     let tree = git_command(root)
         .args(["ls-tree", "-r", "-z", "--name-only", "--end-of-options"])
         .arg(commit)
@@ -896,10 +912,10 @@ fn paths_with_a_base(root: &Path, commit: &str) -> Result<HashSet<String>> {
         .map(str::to_string)
         .collect();
     paths.extend(
-        changed_files(root, commit)?
-            .into_iter()
+        changed?
+            .iter()
             .filter(|file| file.base.is_some())
-            .filter_map(|file| file.head),
+            .filter_map(|file| file.head.clone()),
     );
     Ok(paths)
 }
@@ -911,12 +927,13 @@ fn has_a_base(known: &HashSet<String>, path: &Path) -> bool {
         .any(|p| known.contains(&p.to_string_lossy().replace('\\', "/")))
 }
 
-/// The docs as they were at `commit`, under the settings `cfg` of that commit.
-/// `known` comes from [`paths_with_a_base`].
+/// The docs as they were at the reader's commit, under the settings `cfg` of
+/// that commit. `known` comes from [`paths_with_a_base`], and `changed` from
+/// [`changed_files`].
 ///
 /// The text of a doc that differs comes from git, and any other doc is read
 /// from disk. That includes a doc in a submodule, whose earlier text git
-/// doesn't list here. A doc that Ply couldn't read at `commit` is left out,
+/// doesn't list here. A doc that Ply couldn't read at the commit is left out,
 /// because it wasn't in force there.
 ///
 /// # Errors
@@ -924,14 +941,15 @@ fn has_a_base(known: &HashSet<String>, path: &Path) -> bool {
 /// A doc that the commit has and that git can't read is an error, and so are
 /// two docs with the same ID at the commit.
 fn graph_at_base(
-    root: &Path,
-    commit: &str,
     cfg: &PlyConfig,
     known: &HashSet<String>,
+    changed: Result<&[ChangedFile]>,
+    reader: &mut BaseReader<'_>,
 ) -> Result<KnowledgeGraph> {
+    let root = reader.root();
     let roots = cfg.doc_roots(root);
     let rules = cfg.sources.doc_rules(root);
-    let changed = changed_files(root, commit)?;
+    let changed = changed?;
     let differs: HashSet<&str> = changed.iter().filter_map(|f| f.head.as_deref()).collect();
 
     let mut docs = Vec::new();
@@ -946,7 +964,7 @@ fn graph_at_base(
         if !is_doc_path(Path::new(path), &roots) {
             continue;
         }
-        match git_show_file(root, commit, path)? {
+        match reader.read(path)? {
             BaseFile::Text(text) => {
                 docs.extend(parse_document_str_with(Path::new(path), &text, &rules).ok());
             }
@@ -957,37 +975,38 @@ fn graph_at_base(
     KnowledgeGraph::from_documents(docs)
 }
 
-/// Lists repository-relative paths at `commit` that were deleted, renamed, or
-/// modified relative to the working tree, used to locate symbols that moved
-/// across files.
-fn changed_base_paths(root: &Path, commit: &str) -> Vec<String> {
-    changed_files(root, commit)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|file| file.base)
-        .collect()
+/// The paths that the changed files had at the base: the files that the
+/// working tree deleted, renamed, or modified. Evidence looks in them for a
+/// symbol that moved to another file. A list that git couldn't give is empty.
+fn changed_base_paths(changed: &Result<Vec<ChangedFile>>) -> Vec<&str> {
+    changed.as_ref().map_or_else(
+        |_| Vec::new(),
+        |files| files.iter().filter_map(|f| f.base.as_deref()).collect(),
+    )
 }
 
-/// Counts the files that differ between `base` and the working tree, and the
-/// ones among them that hold something the lock records on either side. `old`
-/// and `old_cfg` are the lock and the settings at `base`.
+/// Counts the files that differ between the reader's commit and the working
+/// tree, and the ones among them that hold something the lock records on
+/// either side. `old` and `old_cfg` are the lock and the settings at that
+/// commit, and `changed` comes from [`changed_files`].
 fn count_changed_files(
-    root: &Path,
-    base: &str,
     old: &Lock,
     old_cfg: &PlyConfig,
     kg: &KnowledgeGraph,
     syms: &SymbolIndex,
+    changed: Result<&[ChangedFile]>,
+    reader: &mut BaseReader<'_>,
 ) -> Result<ChangedFiles> {
-    let changed = changed_files(root, base)?;
+    let root = reader.root();
+    let changed = changed?;
     let at_head = tracked_files(root, kg, syms);
     let at_base = EarlierLock::new(root, old_cfg, old);
     let mut tracked = 0;
-    for file in &changed {
+    for file in changed {
         let on_head = file.head.as_ref().is_some_and(|p| at_head.contains(p));
-        let on_base = || match &file.base {
+        let mut on_base = || match &file.base {
             None => Ok(false),
-            Some(path) => at_base.tracks(path, || match git_show_file(root, base, path)? {
+            Some(path) => at_base.tracks(path, || match reader.read(path)? {
                 BaseFile::Text(text) => Ok(Some(text)),
                 BaseFile::Binary => Ok(None),
                 BaseFile::Missing => bail!("git can't read `{path}` at the base"),
@@ -1068,7 +1087,10 @@ fn build_diff_report_with_syms(
     // `verify` reads the branch's own `ply.toml`, so a branch that weakens it
     // passes the check that it weakened.
     let base_cfg = base_config(root, &resolved_base);
-    let at_base = paths_with_a_base(root, &resolved_base);
+    let changed = changed_files(root, &resolved_base);
+    let base_paths = changed_base_paths(&changed);
+    let mut reader = BaseReader::new(root, &resolved_base);
+    let at_base = paths_with_a_base(root, &resolved_base, listed(&changed));
     let weakened = match &base_cfg {
         // An unknown base counts as holding every doc, so a git failure can't
         // hide a rule that weakens one.
@@ -1082,13 +1104,13 @@ fn build_diff_report_with_syms(
     let base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
     let evidence = if include_evidence {
         collect_drift_evidence(
-            root,
-            &resolved_base,
             &kg,
             &syms,
             &old,
             &verify_report,
             &lock_diff,
+            &base_paths,
+            &mut reader,
         )?
     } else {
         Vec::new()
@@ -1103,15 +1125,15 @@ fn build_diff_report_with_syms(
         evidence,
     );
     pr_report.rule_edits = collect_rule_edits(
-        root,
-        &resolved_base,
         &kg,
         &docs_with_altered_text(&pr_report, &verify_report),
+        &base_paths,
+        &mut reader,
     )?;
     let old_cfg = base_cfg.as_ref().unwrap_or(&cfg);
     // A doc leaves force without an edit to it, or to the lock, so neither the
     // lock diff nor `verify` names it.
-    match at_base.and_then(|known| graph_at_base(root, &resolved_base, old_cfg, &known)) {
+    match at_base.and_then(|known| graph_at_base(old_cfg, &known, listed(&changed), &mut reader)) {
         Ok(old_kg) => pr_report.retired = retired_docs(&old_kg, &kg),
         Err(err) => pr_report.retired_unknown = Some(format!("{err:#}")),
     }
@@ -1119,7 +1141,7 @@ fn build_diff_report_with_syms(
     // failure to count leaves the findings and the gate as they are, and the
     // report says that the count is missing.
     pr_report.changed_files =
-        match count_changed_files(root, &resolved_base, &old, old_cfg, &kg, &syms) {
+        match count_changed_files(&old, old_cfg, &kg, &syms, listed(&changed), &mut reader) {
             Ok(count) => Some(count),
             Err(err) => {
                 eprintln!("note: can't count the changed files that Ply tracks: {err:#}");
@@ -1149,13 +1171,15 @@ fn docs_with_altered_text(report: &PrReport, verify_report: &ply_core::Report) -
         .collect()
 }
 
-/// Compares the text of each doc in `doc_ids` at `base` with its text on disk.
+/// Compares the text of each doc in `doc_ids` at the reader's commit with its
+/// text on disk. `base_paths` comes from [`changed_base_paths`].
 fn collect_rule_edits(
-    root: &Path,
-    base: &str,
     kg: &KnowledgeGraph,
     doc_ids: &BTreeSet<String>,
+    base_paths: &[&str],
+    reader: &mut BaseReader<'_>,
 ) -> Result<Vec<RuleEdit>> {
+    let root = reader.root();
     // The docs that moved or were deleted, by ID. Read only when a doc isn't
     // at the same path on the base.
     let mut elsewhere: Option<HashMap<String, (String, String)>> = None;
@@ -1170,7 +1194,7 @@ fn collect_rule_edits(
             None => None,
         };
         let same_path = match &head {
-            Some((path, _)) => base_doc(root, base, path)?
+            Some((path, _)) => base_doc(reader, path)?
                 .filter(|(base_id, _)| base_id == id)
                 .map(|(_, text)| (path.clone(), text)),
             None => None,
@@ -1180,12 +1204,12 @@ fn collect_rule_edits(
             None => {
                 if elsewhere.is_none() {
                     let mut docs = HashMap::new();
-                    for path in changed_base_paths(root, base) {
+                    for &path in base_paths {
                         if !path.ends_with(".md") {
                             continue;
                         }
-                        if let Some((base_id, text)) = base_doc(root, base, &path)? {
-                            docs.insert(base_id, (path, text));
+                        if let Some((base_id, text)) = base_doc(reader, path)? {
+                            docs.insert(base_id, (path.to_string(), text));
                         }
                     }
                     elsewhere = Some(docs);
@@ -1204,10 +1228,10 @@ fn collect_rule_edits(
     Ok(out)
 }
 
-/// The ID and text of the doc at `path` on `base`, or `None` when the file
-/// isn't there or Ply can't read it as a doc.
-fn base_doc(root: &Path, base: &str, path: &str) -> Result<Option<(String, String)>> {
-    let BaseFile::Text(text) = git_show_file(root, base, path)? else {
+/// The ID and text of the doc at `path` on the reader's commit, or `None` when
+/// the file isn't there or Ply can't read it as a doc.
+fn base_doc(reader: &mut BaseReader<'_>, path: &str) -> Result<Option<(String, String)>> {
+    let BaseFile::Text(text) = reader.read(path)? else {
         return Ok(None);
     };
     Ok(parse_document_str(Path::new(path), &text)
@@ -1225,14 +1249,17 @@ fn build_diff_report(
     Ok((kg, pr_report))
 }
 
+/// Pairs each drifted anchor with the doc section that holds it and the diff
+/// of its code since the reader's commit. `base_paths` comes from
+/// [`changed_base_paths`].
 fn collect_drift_evidence(
-    root: &Path,
-    base: &str,
     kg: &KnowledgeGraph,
     syms: &SymbolIndex,
     old_lock: &Lock,
     verify_report: &ply_core::Report,
     lock_diff: &LockDiff,
+    base_paths: &[&str],
+    reader: &mut BaseReader<'_>,
 ) -> Result<Vec<DriftEvidence>> {
     let mut targets: Vec<(String, String, DriftStatus, String)> = Vec::new();
     let mut seen: HashSet<(String, String, bool)> = HashSet::new();
@@ -1291,8 +1318,7 @@ fn collect_drift_evidence(
         }
     }
 
-    let mut base_file_cache: HashMap<String, BaseFile> = HashMap::new();
-    let mut moved_candidates: Option<Vec<String>> = None;
+    let mut sources = BaseSources::new(reader);
     let mut out = Vec::with_capacity(targets.len());
 
     for (doc_id, anchor_id, status, kind) in targets {
@@ -1307,17 +1333,9 @@ fn collect_drift_evidence(
             continue;
         };
         let (section_heading, section_text) = extract_doc_section(doc, anchor);
-        let symbol_diff = compute_anchor_diff(
-            root,
-            base,
-            syms,
-            old_lock,
-            &doc_id,
-            &anchor_id,
-            anchor,
-            &mut base_file_cache,
-            &mut moved_candidates,
-        )?;
+        let prev_fqn = (old_lock.binds.get(&(doc_id.clone(), anchor_id.clone())))
+            .map(|record| record.symbol.as_str());
+        let symbol_diff = compute_anchor_diff(syms, anchor, prev_fqn, base_paths, &mut sources)?;
         out.push(DriftEvidence {
             doc: doc_id,
             doc_path: doc.path.to_string_lossy().replace('\\', "/"),
@@ -1334,21 +1352,17 @@ fn collect_drift_evidence(
     Ok(out)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "passes repository, lock, and cache context to compute one anchor diff"
-)]
+/// The diff of the code under `anchor` between the base and the working tree.
+/// `prev_fqn` is the symbol that the base's lock recorded for the anchor, and
+/// `base_paths` comes from [`changed_base_paths`].
 fn compute_anchor_diff(
-    root: &Path,
-    base: &str,
     syms: &SymbolIndex,
-    old_lock: &Lock,
-    doc_id: &str,
-    anchor_id: &str,
     anchor: &ply_core::Anchor,
-    base_file_cache: &mut HashMap<String, BaseFile>,
-    moved_candidates: &mut Option<Vec<String>>,
+    prev_fqn: Option<&str>,
+    base_paths: &[&str],
+    sources: &mut BaseSources<'_, '_>,
 ) -> Result<Option<String>> {
+    let root = sources.root();
     match anchor.kind {
         AnchorKind::File => {
             if matches!(file_target(root, &anchor.target), FileTarget::Outside) {
@@ -1362,17 +1376,17 @@ fn compute_anchor_diff(
                 },
                 Err(_) => BaseFile::Missing,
             };
-            let base_state = cached_git_show(root, base, &normalized_target, base_file_cache)?;
-            match (base_state, head_state) {
+            let base_state = sources.text(&normalized_target)?;
+            match (base_state, &head_state) {
                 (BaseFile::Binary, _) | (_, BaseFile::Binary) => Ok(None),
                 (BaseFile::Text(old_s), BaseFile::Text(new_s)) => {
-                    Ok(unified_diff(&normalized_target, 1, &old_s, 1, &new_s))
+                    Ok(unified_diff(&normalized_target, 1, old_s, 1, new_s))
                 }
                 (BaseFile::Missing, BaseFile::Text(new_s)) => {
-                    Ok(unified_diff(&normalized_target, 1, "", 1, &new_s))
+                    Ok(unified_diff(&normalized_target, 1, "", 1, new_s))
                 }
                 (BaseFile::Text(old_s), BaseFile::Missing) => {
-                    Ok(unified_diff(&normalized_target, 1, &old_s, 1, ""))
+                    Ok(unified_diff(&normalized_target, 1, old_s, 1, ""))
                 }
                 (BaseFile::Missing, BaseFile::Missing) => Ok(None),
             }
@@ -1387,19 +1401,11 @@ fn compute_anchor_diff(
                 Err(_) => return Ok(None),
             };
             let head_snippet = slice_lines(&head_file_src, head_sym.start_line, head_sym.end_line);
-            let prev_record = old_lock
-                .binds
-                .get(&(doc_id.to_string(), anchor_id.to_string()));
 
             // Try the same file at `base` first.
-            if let Some((base_start, base_snippet)) = find_symbol_in_base_file(
-                root,
-                base,
-                &rel_str,
-                anchor,
-                prev_record.map(|p| p.symbol.as_str()),
-                base_file_cache,
-            )? {
+            if let Some((base_start, base_snippet)) =
+                find_symbol_in_base_file(sources, &rel_str, anchor, prev_fqn)?
+            {
                 return Ok(unified_diff(
                     &rel_str,
                     base_start,
@@ -1411,26 +1417,18 @@ fn compute_anchor_diff(
 
             // Fall back to other files changed since `base` (handles cross-file moves/renames).
             let head_ext = head_sym.file.extension().and_then(|e| e.to_str());
-            let candidates = moved_candidates
-                .get_or_insert_with(|| changed_base_paths(root, base))
-                .clone();
-            for cand in candidates {
+            for &cand in base_paths {
                 if cand == rel_str {
                     continue;
                 }
-                if Path::new(&cand).extension().and_then(|e| e.to_str()) != head_ext {
+                if Path::new(cand).extension().and_then(|e| e.to_str()) != head_ext {
                     continue;
                 }
-                if let Some((base_start, base_snippet)) = find_symbol_in_base_file(
-                    root,
-                    base,
-                    &cand,
-                    anchor,
-                    prev_record.map(|p| p.symbol.as_str()),
-                    base_file_cache,
-                )? {
+                if let Some((base_start, base_snippet)) =
+                    find_symbol_in_base_file(sources, cand, anchor, prev_fqn)?
+                {
                     return Ok(unified_diff_paths(
-                        &cand,
+                        cand,
                         &rel_str,
                         base_start,
                         &base_snippet,
@@ -1452,23 +1450,19 @@ fn compute_anchor_diff(
     }
 }
 
+/// The first line and the text of the symbol that `anchor`, or else the
+/// symbol `prev_fqn`, names in the base's `rel_path`, when that file names
+/// exactly one.
 fn find_symbol_in_base_file(
-    root: &Path,
-    base: &str,
+    sources: &mut BaseSources<'_, '_>,
     rel_path: &str,
     anchor: &ply_core::Anchor,
     prev_fqn: Option<&str>,
-    base_file_cache: &mut HashMap<String, BaseFile>,
 ) -> Result<Option<(usize, String)>> {
-    let BaseFile::Text(base_file_src) = cached_git_show(root, base, rel_path, base_file_cache)?
-    else {
+    let Some((base_file_src, base_syms)) = sources.symbols(rel_path)? else {
         return Ok(None);
     };
-    let Ok(base_syms) = SymbolIndex::index_single_source(root, Path::new(rel_path), &base_file_src)
-    else {
-        return Ok(None);
-    };
-    let base_sym = match resolve_anchor(&base_syms, anchor) {
+    let base_sym = match resolve_anchor(base_syms, anchor) {
         Resolution::Unique(sym) => Some(sym),
         _ => prev_fqn.and_then(|fqn| match base_syms.resolve(fqn) {
             Resolution::Unique(sym) => Some(sym),
@@ -1478,32 +1472,9 @@ fn find_symbol_in_base_file(
     Ok(base_sym.map(|sym| {
         (
             sym.start_line,
-            slice_lines(&base_file_src, sym.start_line, sym.end_line),
+            slice_lines(base_file_src, sym.start_line, sym.end_line),
         )
     }))
-}
-
-fn cached_git_show(
-    root: &Path,
-    base: &str,
-    rel_path: &str,
-    cache: &mut HashMap<String, BaseFile>,
-) -> Result<BaseFile> {
-    if let Some(cached) = cache.get(rel_path) {
-        return Ok(match cached {
-            BaseFile::Missing => BaseFile::Missing,
-            BaseFile::Binary => BaseFile::Binary,
-            BaseFile::Text(s) => BaseFile::Text(s.clone()),
-        });
-    }
-    let loaded = git_show_file(root, base, rel_path)?;
-    let cloned = match &loaded {
-        BaseFile::Missing => BaseFile::Missing,
-        BaseFile::Binary => BaseFile::Binary,
-        BaseFile::Text(s) => BaseFile::Text(s.clone()),
-    };
-    cache.insert(rel_path.to_string(), cloned);
-    Ok(loaded)
 }
 
 struct DiffOptions {
@@ -4949,7 +4920,8 @@ mod tests {
         fs::write(root.join("ply.toml"), &config).unwrap();
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-m", "submodule"]);
-        let listed = paths_with_a_base(&root, "HEAD").unwrap();
+        let listed =
+            paths_with_a_base(&root, "HEAD", listed(&changed_files(&root, "HEAD"))).unwrap();
 
         let rule = "[[sources.rules]]\npath = \"shared/**\"\nlock = false\n";
         fs::write(root.join("ply.toml"), format!("{config}\n{rule}")).unwrap();
@@ -4990,7 +4962,7 @@ mod tests {
         let rule = "[[sources.rules]]\npath = \"docs/pay.md\"\nlock = false\n";
         fs::write(root.join("ply.toml"), format!("{config}\n{rule}")).unwrap();
 
-        let listed = paths_with_a_base(&root, "HEAD");
+        let listed = paths_with_a_base(&root, "HEAD", listed(&changed_files(&root, "HEAD")));
         let (_, report) = build_diff_report(&root, "HEAD", false).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert!(listed.is_err(), "{listed:?}");
