@@ -32,9 +32,9 @@ use ply_core::{
     other_source_folders, parse_document_str, parse_document_str_with, parse_document_with,
     parse_lock, render_job_summary_markdown, render_pr_markdown_with, retired_docs,
     root_source_files, unified_diff, unified_diff_paths, verify, write_lock_atomic, AnchorKind,
-    ChangedFiles, CompiledContext, Coverage, Diagnostic, DriftEvidence, DriftStatus, Evidence,
-    FailOn, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport, RenderOptions,
-    RuleEdit, Severity, LOCK_PATH,
+    ChangedFiles, CompiledContext, ContextSlice, Coverage, Diagnostic, DriftEvidence, DriftStatus,
+    Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport,
+    RenderOptions, RuleEdit, Severity, SliceSection, LOCK_PATH,
 };
 
 /// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
@@ -1710,13 +1710,47 @@ fn context_markdown(compiled: &CompiledContext) -> String {
             slice.reason,
             slice.status.label()
         );
+        if slice.partial {
+            // The header's blank line moves below the added line.
+            out.pop();
+            let _ = writeln!(
+                out,
+                "- **Partial:** lines {}, about {} of {} tokens{}. The rest of the doc isn't in this bundle and can still apply.\n",
+                line_ranges(&slice.sections),
+                slice.approx_tokens,
+                slice.doc_tokens,
+                not_included(slice)
+            );
+        }
         let _ = writeln!(out, "{}\n", slice.body.trim());
     }
 
-    if !compiled.omitted.is_empty() {
-        let _ = writeln!(out, "---\n## Omitted: docs left out of this bundle\n");
-        for doc in &compiled.omitted {
+    let partial: Vec<&ContextSlice> = compiled.slices.iter().filter(|s| s.partial).collect();
+    if !partial.is_empty() {
+        let _ = writeln!(
+            out,
+            "---\n## Partial: relevant docs that this bundle holds only in part\n"
+        );
+        for slice in &partial {
             let _ = writeln!(
+                out,
+                "- [{}] {} (`{}`, about {} of {} tokens): lines {}{}.",
+                slice.kind.as_str().to_uppercase(),
+                slice.title,
+                slice.path,
+                slice.approx_tokens,
+                slice.doc_tokens,
+                line_ranges(&slice.sections),
+                not_included(slice)
+            );
+        }
+        let _ = writeln!(out);
+    }
+    if !compiled.omitted.is_empty() {
+        let rule = if partial.is_empty() { "---\n" } else { "" };
+        let _ = writeln!(out, "{rule}## Omitted: docs left out of this bundle\n");
+        for doc in &compiled.omitted {
+            let _ = write!(
                 out,
                 "- [{}] {} (`{}`, ~{} tokens, {:?}, status: {}): {}",
                 doc.kind.as_str().to_uppercase(),
@@ -1727,14 +1761,60 @@ fn context_markdown(compiled: &CompiledContext) -> String {
                 doc.status.label(),
                 doc.reason
             );
+            if !doc.sections.is_empty() {
+                let _ = write!(
+                    out,
+                    ". Sections to read: lines {}.",
+                    line_ranges(&doc.sections)
+                );
+            }
+            let _ = writeln!(out);
         }
-        let _ = writeln!(
-            out,
-            "\nRead an omitted doc before you change code that it might govern."
-        );
+        let _ = writeln!(out);
+    }
+    let read = match (partial.is_empty(), compiled.omitted.is_empty()) {
+        (true, true) => None,
+        (true, false) => Some("Read an omitted doc"),
+        (false, true) => Some("Read the rest of a partial doc"),
+        (false, false) => Some("Read an omitted doc, or the rest of a partial one,"),
+    };
+    if let Some(read) = read {
+        // The list's blank line comes before this line.
+        let _ = writeln!(out, "{read} before you change code that it might govern.");
     }
 
     out
+}
+
+/// The file lines that `sections` cover, with adjacent ranges merged:
+/// `14-66, 74-86`.
+fn line_ranges(sections: &[SliceSection]) -> String {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for s in sections {
+        match ranges.last_mut() {
+            Some(last) if last.1 + 1 >= s.start_line => last.1 = last.1.max(s.end_line),
+            _ => ranges.push((s.start_line, s.end_line)),
+        }
+    }
+    (ranges.iter())
+        .map(|(a, b)| format!("{a}-{b}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The sections that a partial slice was to hold and that didn't fit, as
+/// `. Not included: `## Step 4: UI snapshot`, lines 121-140`, or nothing.
+fn not_included(slice: &ContextSlice) -> String {
+    if slice.dropped_sections.is_empty() {
+        return String::new();
+    }
+    let dropped: Vec<String> = (slice.dropped_sections.iter())
+        .map(|s| {
+            let heading = s.heading.as_deref().unwrap_or("the lead");
+            format!("`{heading}`, lines {}-{}", s.start_line, s.end_line)
+        })
+        .collect();
+    format!(". Not included: {}", dropped.join("; "))
 }
 
 /// Normalizes `.` and `..` path components lexically without touching the
@@ -4253,6 +4333,100 @@ mod tests {
             line.contains("tokens, Advisory, status: proposed, not in force): anchors `charge`"),
             "{line}"
         );
+    }
+
+    /// A partial doc that looks whole would read as the whole rule. The
+    /// header says which lines are here and that the rest can still apply,
+    /// and the closing lists say what to read for the rest.
+    #[test]
+    fn the_markdown_bundle_marks_partial_slices_and_lists_what_is_missing() {
+        let root = init_fixture_repo("partial-markdown");
+        let filler = |words: usize| "word ".repeat(words);
+        fs::write(
+            root.join("docs/pay.md"),
+            format!(
+                "---\nid: spec/pay\nkind: spec\n---\n# Pay\n\nLead.\n\n## Background\n\n{}\n\n## Charging\n\n[[sym:charge]] rounds to the cent.\n\n## Refunds\n\n[[file:src/lib.rs]] {}\n",
+                filler(2000),
+                filler(2000)
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/ledger.md"),
+            format!(
+                "---\nid: spec/ledger\nkind: spec\n---\n# Ledger\n\n## Ledger\n\n[[sym:charge]] {}\n",
+                filler(2000)
+            ),
+        )
+        .unwrap();
+        let cfg = PlyConfig::load_or_default(&root).unwrap();
+        let kg = KnowledgeGraph::build_from_repo(&root, &cfg).unwrap();
+        let syms = SymbolIndex::build_from_repo(&root, &cfg.project.code).unwrap();
+        let paths = ["src/lib.rs".to_string()];
+        let compiled = context_for(&root, &cfg, &kg, &syms, &paths, Some(900), None).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let pay = compiled
+            .slices
+            .iter()
+            .find(|s| s.doc_id == "spec/pay")
+            .unwrap();
+        let ledger = compiled
+            .omitted
+            .iter()
+            .find(|o| o.doc_id == "spec/ledger")
+            .unwrap();
+        let bundle = context_markdown(&compiled);
+
+        let header = format!(
+            "- **Status:** active\n- **Partial:** lines 13-16, about {} of {} tokens. Not included: `## Refunds`, lines 17-19. The rest of the doc isn't in this bundle and can still apply.\n\n# Pay\n[ply: lines 6-12 omitted]\n## Charging\n\n[[sym:charge]] rounds to the cent.\n\n",
+            pay.approx_tokens, pay.doc_tokens
+        );
+        assert!(bundle.contains(&header), "{bundle}");
+        let end = format!(
+            "---\n## Partial: relevant docs that this bundle holds only in part\n\n- [SPEC] Pay (`docs/pay.md`, about {} of {} tokens): lines 13-16. Not included: `## Refunds`, lines 17-19.\n\n## Omitted: docs left out of this bundle\n\n- [SPEC] Ledger (`docs/ledger.md`, ~{} tokens, Advisory, status: active): anchors `charge`; over the token budget. Sections to read: lines 7-9.\n\nRead an omitted doc, or the rest of a partial one, before you change code that it might govern.\n",
+            pay.approx_tokens, pay.doc_tokens, ledger.approx_tokens
+        );
+        assert!(bundle.ends_with(&end), "{bundle}");
+        // A whole doc's header has no added line.
+        assert_eq!(bundle.matches("- **Partial:**").count(), 1, "{bundle}");
+
+        // With no omitted doc, the closing list names the partial ones.
+        let mut only_partial = compiled.clone();
+        only_partial.omitted.clear();
+        let text = context_markdown(&only_partial);
+        assert!(!text.contains("## Omitted"), "{text}");
+        assert!(
+            text.ends_with("lines 17-19.\n\nRead the rest of a partial doc before you change code that it might govern.\n"),
+            "{text}"
+        );
+        // With no partial doc, the omitted list is as it was before slices.
+        let mut only_omitted = compiled.clone();
+        only_omitted.slices.retain(|s| !s.partial);
+        let text = context_markdown(&only_omitted);
+        assert!(!text.contains("## Partial"), "{text}");
+        assert!(
+            text.contains("---\n## Omitted: docs left out of this bundle\n\n- [SPEC] Ledger")
+                && text.ends_with(
+                    ".\n\nRead an omitted doc before you change code that it might govern.\n"
+                ),
+            "{text}"
+        );
+        // Sections that meet are one range of lines.
+        let section = |start_line, end_line| SliceSection {
+            heading: None,
+            start_line,
+            end_line,
+            approx_tokens: 1,
+            anchors: Vec::new(),
+            rules: false,
+        };
+        let sections = [
+            section(13, 16),
+            section(17, 19),
+            section(21, 30),
+            section(22, 25),
+        ];
+        assert_eq!(line_ranges(&sections), "13-19, 21-30");
     }
 
     #[test]

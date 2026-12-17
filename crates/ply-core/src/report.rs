@@ -14,7 +14,7 @@ use crate::config_diff::{
 use crate::graph::KnowledgeGraph;
 use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
-use crate::parser::{heading_level, step_fence};
+use crate::parser::{heading_level, DocOutline};
 use crate::retired::RetiredDoc;
 use crate::rule_edit::{mark_words, RuleEdit};
 use crate::tracked::ChangedFiles;
@@ -2828,51 +2828,22 @@ pub fn extract_doc_section(doc: &Document, anchor: &Anchor) -> (Option<String>, 
     let Some(target_heading) = anchor.section.as_deref() else {
         return (None, doc.body.trim().to_string());
     };
-    let target_level = heading_level(target_heading).unwrap_or(1);
-
+    let outline = DocOutline::of(&doc.body, doc.body_line_offset);
+    let sections: Vec<(usize, usize)> = (outline.headings.iter().enumerate())
+        .filter(|(_, h)| h.text == target_heading)
+        .map(|(i, h)| (h.line, outline.section_end(i)))
+        .collect();
     let lines: Vec<&str> = doc.body.lines().collect();
-    let mut sections: Vec<(usize, usize, String)> = Vec::new();
-    let mut open_fence: Option<(char, usize)> = None;
-    let mut idx = 0;
-
-    while idx < lines.len() {
-        let trimmed = lines[idx].trim();
-        if step_fence(&mut open_fence, trimmed) {
-            idx += 1;
-            continue;
-        }
-        if trimmed == target_heading {
-            let start = idx;
-            idx += 1;
-            let mut inner_fence: Option<(char, usize)> = None;
-            while idx < lines.len() {
-                let t = lines[idx].trim();
-                if !step_fence(&mut inner_fence, t) {
-                    if let Some(level) = heading_level(t) {
-                        if level <= target_level {
-                            break;
-                        }
-                    }
-                }
-                idx += 1;
-            }
-            let start_line = doc.body_line_offset + start + 1;
-            let end_line = doc.body_line_offset + idx;
-            sections.push((
-                start_line,
-                end_line,
-                lines[start..idx].join("\n").trim().to_string(),
-            ));
-            continue;
-        }
-        idx += 1;
-    }
-
-    let chosen = sections
-        .iter()
-        .find(|(start, end, _)| anchor.line >= *start && anchor.line <= *end)
+    let chosen = (sections.iter())
+        .find(|(start, end)| (*start..=*end).contains(&anchor.line))
         .or_else(|| sections.first())
-        .map(|(_, _, text)| text.clone())
+        .map(|&(start, end)| {
+            let from = start - outline.first_line;
+            lines[from..=end - outline.first_line]
+                .join("\n")
+                .trim()
+                .to_string()
+        })
         .unwrap_or_else(|| doc.body.trim().to_string());
 
     (Some(target_heading.to_string()), chosen)

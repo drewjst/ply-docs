@@ -297,6 +297,82 @@ pub(crate) fn heading_level(trimmed: &str) -> Option<usize> {
     }
 }
 
+/// A heading of a doc body: an ATX heading from `#` to `######` on a line
+/// that CommonMark reads as a heading, so a `#` line in a fenced code block
+/// isn't one, and neither is a setext heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    /// The file line, counted from the top of the file as anchor lines are.
+    pub line: usize,
+    pub level: usize,
+    /// The heading line, trimmed, as an anchor's `section` holds it.
+    pub text: String,
+}
+
+/// The headings of a doc body and the lines that each one's section spans.
+/// The PR report's section text and the slices of `ply context` both read
+/// sections from here, so they agree on what a section is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocOutline {
+    pub headings: Vec<Heading>,
+    /// The file line of the body's first line.
+    pub first_line: usize,
+    /// The file line of the body's last line.
+    pub last_line: usize,
+}
+
+impl DocOutline {
+    /// The outline of `body`, whose first line is file line `line_offset + 1`.
+    pub fn of(body: &str, line_offset: usize) -> Self {
+        let lines: Vec<&str> = body.lines().collect();
+        let headings = heading_lines(body, &Layout::of(body).headings)
+            .into_iter()
+            .map(|(idx, level)| Heading {
+                line: line_offset + idx + 1,
+                level,
+                text: lines[idx].trim().to_string(),
+            })
+            .collect();
+        Self {
+            headings,
+            first_line: line_offset + 1,
+            last_line: line_offset + lines.len(),
+        }
+    }
+
+    /// The last line of the section that heading `i` starts: the line before
+    /// the next heading of the same or a higher level, or the body's last
+    /// line. A section holds its subsections.
+    pub fn section_end(&self, i: usize) -> usize {
+        let level = self.headings[i].level;
+        self.headings[i + 1..]
+            .iter()
+            .find(|h| h.level <= level)
+            .map_or(self.last_line, |h| h.line - 1)
+    }
+}
+
+/// The 0-based index and level of each line of `body` that is a heading,
+/// given where CommonMark starts each heading.
+fn heading_lines(body: &str, starts: &[usize]) -> Vec<(usize, usize)> {
+    let mut starts = starts.iter().peekable();
+    let mut found = Vec::new();
+    let mut line_end = 0;
+    for (idx, line) in body.lines().enumerate() {
+        line_end += body[line_end..]
+            .find('\n')
+            .map_or(body.len() - line_end, |i| i + 1);
+        let mut heading_here = false;
+        while starts.next_if(|&&start| start < line_end).is_some() {
+            heading_here = true;
+        }
+        if let Some(level) = heading_level(line.trim()).filter(|_| heading_here) {
+            found.push((idx, level));
+        }
+    }
+    found
+}
+
 fn scan_markdown_body(
     body: &str,
     line_offset: usize,
@@ -321,7 +397,7 @@ fn scan_markdown_body(
     let mut spans = spans_in(body, &layout.literal, preset, authority)
         .into_iter()
         .peekable();
-    let mut headings = layout.headings.into_iter().peekable();
+    let mut headings = heading_lines(body, &layout.headings).into_iter().peekable();
     let mut line_spans = Vec::new();
     let mut line_end = 0;
 
@@ -337,10 +413,9 @@ fn scan_markdown_body(
         }
         // CommonMark decides which lines are headings, as it decides which
         // text holds anchors, so a `# ` line in code is not one.
-        let mut heading_here = false;
-        while headings.next_if(|&start| start < line_end).is_some() {
-            heading_here = true;
-        }
+        let heading = headings
+            .next_if(|&(at, _)| at == idx)
+            .map(|(_, level)| level);
 
         let was_in_fence = open_fence.is_some();
         if step_fence(&mut open_fence, trimmed) {
@@ -363,7 +438,7 @@ fn scan_markdown_body(
                 graph_buf.push('\n');
             }
         }
-        if let Some(level) = heading_level(trimmed).filter(|_| heading_here) {
+        if let Some(level) = heading {
             if level == 1 && title.is_none() {
                 title = Some(trimmed[1..].trim().to_string());
             }

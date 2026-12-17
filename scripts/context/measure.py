@@ -13,8 +13,10 @@ only the Python standard library and calls no model. Usage:
                docs that it delivered whole and that --ply doesn't.
 --simulate     Also scores two simulated slicers on the bundles of --ply: the
                spec's rules, and a known-wrong control that delivers each
-               doc's first section in place of its anchoring sections. --ply
-               must be a binary that doesn't slice.
+               doc's first section in place of its anchoring sections. The
+               run fails unless the simulation reproduces each bundle of
+               --ply exactly: the fill with no slicer for a binary that
+               doesn't slice, and the spec's slicer for one that does.
 --json OUT     Writes the numbers for each file to OUT.
 
 An anchor counts as delivered when its text, such as `[[sym:Go]]`, is in the
@@ -44,7 +46,10 @@ ALL_FIT = 1_000_000_000
 # `compile_context` writes one entry for each anchor that matches the target.
 REASON_RE = re.compile(r"anchors (file )?`([^`]*)`")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]|$)")
+HEADING_RE = re.compile(r"^ {0,3}(#{1,6}) ")
+# A level-2 section with one of these names states the doc's rules, as in the
+# eval's index arm.
+RULE_NAMES = {"constraints", "decision", "decisions", "guarantees", "rules"}
 
 
 class Fail(Exception):
@@ -158,7 +163,7 @@ def outline(body):
     to the next heading of the same or a higher level. The title is the first
     level-1 heading, and the lead runs from it to the first section.
     """
-    lines = body.split("\n")
+    lines = body.replace("\r\n", "\n").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     heads = []
@@ -177,26 +182,31 @@ def outline(body):
         if h:
             heads.append((i, len(h.group(1))))
     title = next((i for i, level in heads if level == 1), None)
-    after = [(i, level) for i, level in heads if title is None or i > title]
     sections = []
-    for k, (start, level) in enumerate(after):
+    for k, (start, level) in enumerate(heads):
+        if start == title:
+            continue
         end = len(lines)
-        for nxt, other in after[k + 1:]:
+        for nxt, other in heads[k + 1:]:
             if other <= level:
                 end = nxt - 1
                 break
         sections.append({"start": start, "end": end, "level": level, "heading": lines[start - 1]})
     lead = {
         "start": title or 1,
-        "end": after[0][0] - 1 if after else len(lines),
+        "end": next((i - 1 for i, _ in heads if i > (title or 0)), len(lines)),
         "level": 1,
         "heading": None,
     }
-    return {"lines": lines, "title": title, "lead": lead, "sections": sections}
+    preamble = {"start": 1, "end": heads[0][0] - 1 if heads else len(lines),
+                "level": 1, "heading": None}
+    return {"lines": lines, "title": title, "lead": lead, "preamble": preamble, "sections": sections}
 
 
 def holding(shape, line):
     """The innermost section that holds a body line, or the lead."""
+    if line <= shape["preamble"]["end"]:
+        return shape["preamble"]
     inside = [s for s in shape["sections"] if s["start"] <= line <= s["end"]]
     return max(inside, key=lambda s: s["start"]) if inside else shape["lead"]
 
@@ -228,23 +238,39 @@ def slice_body(doc, shape, chosen):
 def anchoring_sections(doc, shape, entries):
     """The sections that hold the doc's anchoring anchors, most anchors first
     and earlier first among equals. An outer section holds the anchors of the
-    sections inside it."""
+    sections inside it, and a section inside another is listed too, so that it
+    can fit when the outer one doesn't; the body holds its text once."""
     offset = doc["body_line_offset"]
     found = {}
-    for entry in entries:
+    for k, entry in enumerate(entries):
         for line in entry["lines"]:
+            if line <= offset:  # A frontmatter anchor has no section in the body.
+                continue
             s = holding(shape, line - offset)
-            found.setdefault(id(s), (s, set()))[1].add(entry["target"])
+            found.setdefault(id(s), (s, set()))[1].add(k)
     found = list(found.values())
-    outer = []
+    counted = []
     for s, targets in found:
         inner = [t for o, ts in found
                  if s["start"] <= o["start"] and o["end"] <= s["end"] for t in ts]
-        if not any(o is not s and o["start"] <= s["start"] and s["end"] <= o["end"]
-                   for o, _ in found):
-            outer.append((s, len(set(inner) | targets)))
-    outer.sort(key=lambda p: (-p[1], p[0]["start"]))
-    return [s for s, _ in outer]
+        counted.append((s, len(set(inner) | targets)))
+    counted.sort(key=lambda p: (-p[1], p[0]["start"]))
+    return [s for s, _ in counted]
+
+
+def is_rules(section):
+    """A level-2 section named for the doc's rules, such as `## Constraints`."""
+    return section["level"] == 2 and section["heading"].lstrip()[3:].strip().lower() in RULE_NAMES
+
+
+def slice_sections(doc, shape, entries):
+    """What a slice holds, in the order the fill tries them: the doc's rule
+    sections in the doc's order, and then its anchoring sections. A rule that
+    constrains a file is often stated away from the anchors that link the doc
+    to it. An anchoring section inside a rule section is listed too, so that
+    it can fit when the rule section doesn't; the body holds its text once."""
+    rules = [s for s in shape["sections"] if is_rules(s)]
+    return rules + [s for s in anchoring_sections(doc, shape, entries) if not is_rules(s)]
 
 
 def first_section(doc, shape, entries):
@@ -309,6 +335,11 @@ def simulate(candidates, docs, budget, slicer):
                     used += part["approx_tokens"]
                     taken[c["doc_id"]] = part
     return [taken[c["doc_id"]] for c in candidates if c["doc_id"] in taken], used
+
+
+def delivered(slices):
+    """What the agent reads of each doc, in order."""
+    return [(s["doc_id"], s.get("partial", False), s["body"], s["approx_tokens"]) for s in slices]
 
 
 def candidates_of(full, docs):
@@ -418,7 +449,8 @@ def measure(args):
                 pairs.append({"doc_id": doc["id"], "entries": entries,
                               "approx_tokens": doc["approx_tokens"]})
         missing_text = [(p["doc_id"], e["target"]) for p in pairs for e in p["entries"]
-                        if not any(t in docs[p["doc_id"]]["body"] for t in e["texts"])]
+                        if (not e["lines"] or max(e["lines"]) > docs[p["doc_id"]]["body_line_offset"])
+                        and not any(t in docs[p["doc_id"]]["body"] for t in e["texts"])]
         if missing_text:
             raise Fail("%s: no text in the doc for the anchors %s" % (path, missing_text))
         f = {"today": score(pairs, real["slices"])}
@@ -430,14 +462,15 @@ def measure(args):
             old = context(args.before, root, path, args.budget)
             f["before"] = score(pairs, old["slices"])
         if args.simulate:
-            if any(s.get("partial") for s in real["slices"]):
-                raise Fail("%s: --simulate needs a binary that doesn't slice" % path)
-            cands = candidates_of(context(args.ply, root, path, ALL_FIT), docs)
-            again, used = simulate(cands, docs, budget, None)
-            if [s["doc_id"] for s in again] != [s["doc_id"] for s in real["slices"]] \
-                    or used != real["tokens_used"]:
+            full = context(args.ply, root, path, ALL_FIT)
+            cands = candidates_of(full, docs)
+            # A binary that slices writes `partial` on every slice.
+            slices = any("partial" in s for s in full["slices"])
+            again, used = simulate(cands, docs, budget, slice_sections if slices else None)
+            if delivered(again) != delivered(real["slices"]) or used != real["tokens_used"]:
                 raise Fail("%s: the simulated fill doesn't reproduce the bundle" % path)
-            for key, slicer in (("simulated", anchoring_sections), ("control", first_section)):
+            for key, slicer in (("unsliced", None), ("simulated", slice_sections),
+                                ("control", first_section)):
                 f[key] = score(pairs, simulate(cands, docs, budget, slicer)[0])
         per_file[path] = f
     return {"root": root, "budget": budget, "per_file": per_file, "docs": docs}
@@ -494,8 +527,8 @@ def report(m, args):
             failures.append("%d current docs that %s delivered whole aren't whole in %s"
                             % (len(lost["current"]), old, new))
     if args.simulate:
-        if by["simulated"]["delivered"] == today["delivered"]:
-            lines += ["", "The slicer delivers nothing that today's bundles leave out, so "
+        if not any(f["unsliced"]["pairs"]["none"] for f in per_file.values()):
+            lines += ["", "Every anchoring doc fits whole, so "
                       "this corpus can't show the control scoring lower."]
         elif by["control"]["delivered"] >= by["simulated"]["delivered"]:
             failures.append("the known-wrong control delivers at least as many anchors as "

@@ -114,6 +114,18 @@ class Sections(unittest.TestCase):
         lead = measure.holding(shape, 2)
         self.assertEqual((lead["start"], lead["end"], lead["heading"]), (1, 2, None))
 
+    def test_only_body_anchors_select_lines_even_before_the_title(self):
+        body = "[[sym:a]]\n## Rules\nKeep cents.\n# T\nIntro\n## History\n"
+        d = doc("s", body, offset=3, anchors=[anchor("b", 1), anchor("a", 4)])
+        shape = measure.outline(body)
+        entries = measure.anchoring(d, "anchors `a`, anchors `b`")
+        parts = measure.slice_sections(d, shape, entries)
+        self.assertEqual([(s["start"], s["end"]) for s in parts], [(2, 3), (1, 1)])
+        self.assertEqual(measure.slice_body(d, shape, parts), body.split("Intro")[0])
+        # With only the YAML link, even the preamble has no matching line.
+        yaml_only = measure.anchoring(d, "anchors `b`")
+        self.assertEqual(measure.anchoring_sections(d, shape, yaml_only), [])
+
     def test_a_slice_carries_its_title_parent_headings_and_gap_markers(self):
         # The agent sees where the section sits and that lines are missing.
         d = big()
@@ -130,7 +142,7 @@ class Sections(unittest.TestCase):
         d = doc("s", body, anchors=[anchor("a", 3), anchor("b", 5)])
         shape = measure.outline(body)
         sections = measure.anchoring_sections(d, shape, measure.anchoring(d, "anchors `a`, anchors `b`"))
-        self.assertEqual([s["heading"] for s in sections], ["## A"])
+        self.assertEqual([s["heading"] for s in sections], ["## A", "### B"])
         self.assertEqual(measure.slice_body(d, shape, sections).count("[[sym:b]]"), 1)
 
     def test_the_section_with_the_most_anchors_comes_first(self):
@@ -140,6 +152,56 @@ class Sections(unittest.TestCase):
         entries = measure.anchoring(d, "anchors `a`, anchors `b`, anchors `c`")
         self.assertEqual([s["heading"] for s in measure.anchoring_sections(d, shape, entries)],
                          ["## B", "## A"])
+
+    def test_a_slice_holds_the_docs_rule_sections_first(self):
+        # On the eval's goal tasks, every rule that anchoring sections missed
+        # was in a `## Constraints` or `## Decisions` section, away from the
+        # anchors. Only a level-2 section with one of the names counts, as in
+        # the eval's index arm.
+        body = ("# T\n## Decisions\nkeep\n### Constraints\nx\n## A\n[[sym:a]]\n"
+                "## B\n[[sym:b]]\n## rules\nr\n#### Rules\n")
+        d = doc("s", body, anchors=[anchor("a", 7), anchor("b", 9)])
+        shape = measure.outline(body)
+        entries = measure.anchoring(d, "anchors `a`, anchors `b`")
+        self.assertEqual([s["heading"] for s in measure.slice_sections(d, shape, entries)],
+                         ["## Decisions", "## rules", "## A", "## B"])
+
+    def test_a_rule_with_an_anchor_gets_one_chance_in_the_fill(self):
+        # A second attempt after a gap shrinks could change which sections fit.
+        d = doc("s", "# T\n## Rules\n[[sym:a]]\n", anchors=[anchor("a", 3)])
+        shape = measure.outline(d["body"])
+        entries = measure.anchoring(d, "anchors `a`")
+        self.assertEqual(measure.slice_sections(d, shape, entries), shape["sections"])
+        self.assertEqual(len(shape["sections"]), 1)
+
+    def test_shorter_lead_replaces_a_gap_so_both_sections_fit(self):
+        both = "# Pay\n[[sym:a]]\n## Rules\nKeep cents.\n"
+        d = doc("s", both + "## Rest\n" + "x" * 400, anchors=[anchor("a", 2)])
+        entries = measure.anchoring(d, "anchors `a`")
+        cut = measure.cut(d, entries, measure.slice_sections, measure.tokens(both))
+        self.assertEqual(cut["body"], both)
+
+    def test_an_anchoring_section_inside_a_rule_section_can_fit_alone(self):
+        # The rule section holds the anchoring one, which is delivered once
+        # when both fit, and alone when the rule section is too large.
+        body = "# T\n## Constraints\n" + "x" * 400 + "\n### A\n[[sym:a]]\n## B\nb\n"
+        d = doc("s", body, anchors=[anchor("a", 5)])
+        shape = measure.outline(body)
+        entries = measure.anchoring(d, "anchors `a`")
+        sections = measure.slice_sections(d, shape, entries)
+        self.assertEqual([s["heading"] for s in sections], ["## Constraints", "### A"])
+        self.assertEqual(measure.slice_body(d, shape, sections).count("[[sym:a]]"), 1)
+        part = measure.cut(d, entries, measure.slice_sections, 20)
+        self.assertEqual(part["body"], "# T\n## Constraints\n[ply: lines 3-3 omitted]\n### A\n[[sym:a]]\n")
+
+    def test_an_outer_section_counts_the_anchors_inside_it(self):
+        # `## A` says more about the file than `## B`, through its subsection.
+        body = "# T\n## B\n[[sym:c]]\n## A\n[[sym:a]]\n### A1\n[[sym:b]]\n"
+        d = doc("s", body, anchors=[anchor("c", 3), anchor("a", 5), anchor("b", 7)])
+        shape = measure.outline(body)
+        entries = measure.anchoring(d, "anchors `a`, anchors `b`, anchors `c`")
+        self.assertEqual([s["heading"] for s in measure.anchoring_sections(d, shape, entries)],
+                         ["## A", "## B", "### A1"])
 
 
 class Fill(unittest.TestCase):
@@ -222,10 +284,10 @@ else:
 class Guards(unittest.TestCase):
     """The run fails, and says why, when its numbers can't be trusted."""
 
-    def fake(self, real, extra_docs=()):
+    def fake(self, real, extra_docs=(), slicing=False, first="First text."):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
-        d = big()
+        d = big(first)
         small = doc("adr/small", "# Small\n[[sym:alpha]]\n", kind="adr", anchors=[anchor("alpha", 2)])
         data = {
             "graph": [d, small] + list(extra_docs),
@@ -238,6 +300,9 @@ class Guards(unittest.TestCase):
             ]},
             "real": real(d, small),
         }
+        if slicing:
+            for s in data["full"]["slices"]:
+                s["partial"] = False
         with open(os.path.join(root, "data.json"), "w") as f:
             json.dump(data, f)
         binary = os.path.join(root, "ply")
@@ -270,6 +335,28 @@ class Guards(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("doesn't reproduce the bundle", err)
 
+    def test_a_slicer_that_cuts_other_lines_than_the_simulation_stops_the_run(self):
+        # A slicing binary's bundle must be the simulated slicer's, or the
+        # simulation's numbers describe another slicer. Here the binary
+        # delivers the doc's lead.
+        def real(d, small):
+            shape = measure.outline(d["body"])
+            right = measure.slice_body(d, shape, measure.slice_sections(
+                d, shape, measure.anchoring(d, "anchors `alpha`")))
+            body = measure.slice_body(d, shape, [shape["lead"]])
+            budget = small["approx_tokens"] + measure.tokens(right)
+            assert measure.tokens(body) <= measure.tokens(right) and d["approx_tokens"] > budget
+            return {"token_budget": budget, "tokens_used": budget,
+                    "omitted": [], "slices": [
+                        {"doc_id": "spec/big", "reason": "anchors `alpha`", "body": body,
+                         "partial": True, "approx_tokens": measure.tokens(body)},
+                        {"doc_id": "adr/small", "reason": "anchors `alpha`", "body": small["body"],
+                         "partial": False, "approx_tokens": small["approx_tokens"]}]}
+        binary, root = self.fake(real, slicing=True, first="Text about no code. " * 30)
+        code, err = self.run_script(binary, root, "--simulate")
+        self.assertEqual(code, 1, err)
+        self.assertIn("doesn't reproduce the bundle", err)
+
     def test_a_control_that_scores_as_high_as_the_slicer_fails_the_run(self):
         # Here the only anchor is in the doc's first section, so the control
         # is right by chance, and the run can't show that the metric works.
@@ -278,7 +365,8 @@ class Guards(unittest.TestCase):
         m = {"root": ".", "budget": 50, "docs": {first["id"]: first}, "per_file": {}}
         cands = [candidate(first, "anchors `alpha`")]
         pairs = [{"doc_id": first["id"], "entries": cands[0]["entries"]}]
-        f = {"today": measure.score(pairs, []), "printed_tokens": 1, "omitted_over_budget_alone": True}
+        f = {"today": measure.score(pairs, []), "unsliced": measure.score(pairs, []),
+             "printed_tokens": 1, "omitted_over_budget_alone": True}
         for key, slicer in (("simulated", measure.anchoring_sections), ("control", measure.first_section)):
             f[key] = measure.score(pairs, measure.simulate(cands, m["docs"], 200, slicer)[0])
         m["per_file"]["src/lib.rs"] = f
@@ -338,15 +426,61 @@ class EndToEnd(unittest.TestCase):
 
     def test_the_control_scores_lower_than_the_slicer(self):
         # The known-wrong control is the check that the metric measures
-        # slicing: it delivers the first section, which holds no anchor.
+        # slicing: it delivers the first section, which holds no anchor. With
+        # no slicer, the doc is left out.
         code, out, text = self.run_script("--budget", "400", "--simulate")
         self.assertEqual(code, 0, text)
         f = out["files"]["src/lib.rs"]
-        self.assertEqual((f["today"]["anchors"], f["today"]["delivered"]), (1, 0), text)
+        self.assertEqual((f["unsliced"]["anchors"], f["unsliced"]["delivered"]), (1, 0), text)
+        self.assertTrue(f["unsliced"]["only_repo_wide"], text)
         self.assertEqual(f["simulated"]["delivered"], 1, text)
         self.assertEqual(f["control"]["delivered"], 0, text)
         self.assertEqual(f["control"]["pairs"]["none"], 1, text)
-        self.assertTrue(f["today"]["only_repo_wide"], text)
+        self.assertNotIn("can't show the control", text)
+
+    def test_frontmatter_links_are_not_text_delivered_in_the_body(self):
+        self.write("docs/specs/big.md", '---\nanchors: ["sym:alpha"]\n---\n## Details\n' + "x" * 400)
+        code, out, text = self.run_script("--budget", "50")
+        self.assertEqual(code, 0, text)
+        today = out["files"]["src/lib.rs"]["today"]
+        self.assertEqual((today["anchors"], today["delivered"], today["tokens"]), (1, 0, 0))
+
+    def test_rule_indent_and_crlf_match_the_slicers_body_and_cost(self):
+        # Legal heading indentation and checkout line endings must not
+        # change which rule the simulation expects the agent to read.
+        for indent, newline in [("  ", "\n"), ("", "\r\n")]:
+            with self.subTest(indent=indent, newline=newline):
+                body = ("# Big\n## Intro\n" + "history " * 200 + "\n" +
+                        indent + "## Rules\nKeep cents.\n## Details\n[[sym:alpha]]\n")
+                self.write("docs/specs/big.md", body.replace("\n", newline))
+                code, out, text = self.run_script("--budget", "100", "--simulate")
+                self.assertEqual(code, 0, text)
+                f = out["files"]["src/lib.rs"]
+                self.assertEqual(f["simulated"]["delivered"], 1)
+                self.assertEqual(f["simulated"]["tokens"], measure.tokens(
+                    "# Big\n[ply: lines 2-3 omitted]\n" + indent +
+                    "## Rules\nKeep cents.\n## Details\n[[sym:alpha]]\n"))
+
+    def test_the_real_slicer_is_the_simulated_one(self):
+        # Step 3 measures the slicer through the simulation, so the two must
+        # cut the same lines. A binary from before Step 2 leaves the doc out.
+        full = measure.context(os.environ["PLY"], self.root, "src/lib.rs", measure.ALL_FIT)
+        if "partial" not in full["slices"][0]:
+            self.skipTest("PLY is a binary that doesn't slice")
+        code, out, text = self.run_script("--budget", "400", "--simulate")
+        self.assertEqual(code, 0, text)
+        f = out["files"]["src/lib.rs"]
+        self.assertEqual(f["today"], f["simulated"], text)
+        self.assertEqual(f["today"]["pairs"]["all"], 1, text)
+
+    def test_rule_only_delivery_cannot_excuse_a_winning_control(self):
+        # The rules consume the available room. The wrong slicer can give
+        # the agent an anchor that neither the real nor unsliced fill did.
+        self.write("docs/specs/big.md", "# Pay\n## Detail\n[[sym:alpha]] plus twenty letters here\n"
+                   "## Rules\nDo pay\n## Else\n" + "tail " * 400)
+        code, _, text = self.run_script("--budget", "14", "--simulate")
+        self.assertEqual(code, 1, text)
+        self.assertIn("known-wrong control delivers", text)
 
     def test_a_doc_that_fits_is_delivered_whole(self):
         code, out, text = self.run_script("--simulate")

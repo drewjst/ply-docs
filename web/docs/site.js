@@ -155,7 +155,9 @@ window.Ply = (function () {
   // Highlights a context bundle or a doc's Markdown source. The text stays
   // byte for byte the same; only spans are added.
   function highlight(text) {
-    let front = text.startsWith('---\n');
+    // A doc's front matter, but not a bundle block, which starts with a
+    // rule and a heading.
+    let front = text.startsWith('---\n') && !text.startsWith('---\n## ');
     return text.split('\n').map((line, i) => {
       if (front) {
         if (i > 0 && line === '---') front = false;
@@ -165,8 +167,10 @@ window.Ply = (function () {
       if (line === '---') return `<span class="k-rule">${line}</span>`;
       const m = line.match(/^## (\[[A-Z]+\])( .*)$/);
       if (m) return `<span class="k-slice">## <span class="k-kind">${esc(m[1])}</span>${inline(m[2])}</span>`;
-      if (/^## Omitted/.test(line)) return `<span class="k-slice k-omit">${esc(line)}</span>`;
-      if (/^(- \*\*(Authority|Status)|\*\*Coverage):\*\*/.test(line)) return `<span class="k-meta">${inline(line)}</span>`;
+      if (/^## (Omitted|Partial)/.test(line)) return `<span class="k-slice k-omit">${esc(line)}</span>`;
+      if (/^(- \*\*(Authority|Status|Partial)|\*\*Coverage):\*\*/.test(line)) return `<span class="k-meta">${inline(line)}</span>`;
+      // The line that a slice writes in place of the doc lines it leaves out.
+      if (/^\[ply: lines \d+-\d+ omitted\]$/.test(line)) return `<span class="k-meta">${esc(line)}</span>`;
       if (/^#{1,6} /.test(line)) return `<span class="k-h">${inline(line)}</span>`;
       return inline(line);
     }).join('\n');

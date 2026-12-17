@@ -11,6 +11,7 @@ pub mod report;
 pub mod retired;
 pub mod rule_edit;
 pub mod rules;
+mod slice;
 pub mod sources;
 pub mod tracked;
 pub mod verify;
@@ -20,7 +21,7 @@ pub use code_roots::{other_source_folders, root_source_files};
 pub use config::PlyConfig;
 pub use graph::{
     ChangeSelection, CompiledContext, ContextSlice, Coverage, KnowledgeGraph, OmittedDoc,
-    Relevance, RelevanceOrigin, TargetCoverage,
+    Relevance, RelevanceOrigin, SliceSection, TargetCoverage,
 };
 pub use lock::{
     build_lock, build_scoped_lock, diff_locks, file_content_hash, load_lock, parse_lock,
