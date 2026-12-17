@@ -1896,6 +1896,50 @@ mod tests {
         assert!(!report.passes(true));
     }
 
+    /// A hand edit, or a merge that kept both sides of a conflict in the lock,
+    /// can leave two records for one anchor: the one that was acknowledged and
+    /// one that holds the current hashes. Reading either one decides the check
+    /// by the order of the lines, and reading the current one passes drift that
+    /// nobody acknowledged. So the lock is refused in either order, and the
+    /// error says which lines to delete and which doc to acknowledge again.
+    #[test]
+    fn a_second_record_for_an_anchor_is_refused_in_either_order() {
+        let drifted = CODE.replace("{ amount }", "{ amount + 1 }");
+        let stale = acked(DOCS, CODE);
+        let current = acked(DOCS, &drifted);
+        // The stale record reports the drift, and the current one would hide it.
+        assert!(!run(DOCS, &drifted, &stale).passes(true));
+        assert!(run(DOCS, &drifted, &current).passes(true));
+
+        let lines = |state: &LockState| -> Vec<String> {
+            let LockState::Loaded(lock) = state else {
+                panic!("no lock");
+            };
+            lock.render().unwrap().lines().map(str::to_string).collect()
+        };
+        let is_bind = |line: &String| line.starts_with("{\"bind\"");
+        let stale = lines(&stale);
+        let at = stale.iter().position(is_bind).unwrap();
+        let hiding = lines(&current).into_iter().find(is_bind).unwrap();
+        for (order, insert_at) in [("before", at), ("after", at + 1)] {
+            let mut text = stale.clone();
+            text.insert(insert_at, hiding.clone());
+            let text = text.join("\n");
+            let err = crate::lock::parse_lock(&text)
+                .map(|_| ())
+                .expect_err(&format!("a current record {order} the stale one: {text}"));
+            assert_eq!(
+                format!("{err:#}"),
+                format!(
+                    "lines {} and {} hold records for anchor `sym:Billing::charge` of doc `inv/idempotent`, so Ply can't tell which one was acknowledged; delete those lines, review the doc, and run `ply ack inv/idempotent`",
+                    at + 1,
+                    at + 2
+                ),
+                "{order}"
+            );
+        }
+    }
+
     #[test]
     fn signature_change_is_an_error() {
         let changed = CODE.replace("amount: u64", "amount: u32");

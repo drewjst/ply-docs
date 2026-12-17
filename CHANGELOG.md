@@ -4,6 +4,7 @@ This file lists the changes that people who run Ply notice. A release's tag is `
 
 ## Unreleased
 
+- **Two records for one anchor**: every command that reads `.ply/anchors.lock`, `ply ack` included, refuses a lock that holds more than one record for the same binding doc or anchor, and the error names the lines. In 0.1.1, Ply read the last of them. A hand edit, or a merge that kept both sides of a conflict in the lock, could put a record with the current hashes after the acknowledged one, and `ply check` then reported no drift. To fix the file, delete the lines that the error names, review the doc, and run `ply ack <doc>`. `ply ack` doesn't rewrite such a lock, because two records for an anchor don't say what was acknowledged before. When the lock at the base commit holds such records, `ply diff` prints a note and lists the change's record for that anchor as acknowledged, so the change that fixes the lock can pass.
 - **Faster pull request reports**. When `ply diff` builds drift evidence for `--format json` or `--summary-out`, it shares a Git process for ordinary file reads and parses each base source path at most once across all anchors. In a generated Rust repository with 1,000 edits and 200 function moves (1,400 changed files in total), the JSON report used 9 Git processes, down from 1,423 in 0.1.1.
 
 ## 0.1.1 (2026-12-16)

@@ -412,4 +412,70 @@ mod diff {
         assert!(json["retired_unknown"].is_string(), "{json}");
         assert_eq!(strict.status.code(), Some(0));
     }
+
+    /// A merge that kept both sides of a lock conflict leaves two records for
+    /// one anchor: the acknowledged one and one with the current hashes, which
+    /// hides the drift. Every command that reads the working tree's lock
+    /// refuses it, `ply ack` too, and says how to fix the file. The change that
+    /// fixes it can't edit the base commit's lock, so `ply diff` reads the base
+    /// as having no record for that anchor and lists the change's record as
+    /// acknowledged, which shows the reviewer what the fix accepted.
+    #[test]
+    fn two_records_for_an_anchor_are_refused_and_the_fix_can_be_reviewed() {
+        let rule = format!("{PRIVACY}\nSee [[sym:charge]].\n");
+        let root = repo("two-records", &[("docs/privacy.md", &rule)]);
+        stdout(&root, &["ack"]);
+        let stale = fs::read_to_string(root.join(".ply/anchors.lock")).unwrap();
+        write(&root, "src/lib.rs", "pub fn charge() { let _ = 1; }\n");
+        stdout(&root, &["ack"]);
+        let current = fs::read_to_string(root.join(".ply/anchors.lock")).unwrap();
+        let hiding = current
+            .lines()
+            .find(|l| l.starts_with("{\"bind\""))
+            .unwrap();
+        write(&root, ".ply/anchors.lock", &format!("{stale}{hiding}\n"));
+        commit(&root);
+
+        let refused = "lines 3 and 4 hold records for anchor `sym:charge` of doc `inv/privacy`, so Ply can't tell which one was acknowledged; delete those lines, review the doc, and run `ply ack inv/privacy`";
+        let check = ply(&root, &["check"]);
+        let ack = ply(&root, &["ack"]);
+        let diff = ply(&root, &["diff", "HEAD"]);
+
+        // The fix that the error gives: delete the lines, then acknowledge the
+        // doc again.
+        let fixed: String = stale
+            .lines()
+            .filter(|l| !l.starts_with("{\"bind\""))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        write(&root, ".ply/anchors.lock", &fixed);
+        let unlocked = ply(&root, &["check", "--strict"]);
+        stdout(&root, &["ack", "inv/privacy"]);
+        let after = ply(&root, &["diff", "HEAD", "--format", "json"]);
+        fs::remove_dir_all(&root).unwrap();
+
+        for out in [&check, &ack, &diff] {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{stderr}");
+            assert!(stderr.contains(refused), "{stderr}");
+        }
+        // Without its lines, the anchor isn't acknowledged and fails a strict
+        // check until someone runs `ply ack`.
+        let stderr = String::from_utf8_lossy(&unlocked.stderr);
+        assert!(!unlocked.status.success(), "{stderr}");
+        assert!(stderr.contains("W_UNLOCKED_ANCHOR"), "{stderr}");
+
+        let stderr = String::from_utf8_lossy(&after.stderr);
+        assert!(after.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("note: in the lock at `HEAD`, lines 3 and 4 hold records for anchor `sym:charge` of doc `inv/privacy`"),
+            "{stderr}"
+        );
+        let json: Value = serde_json::from_slice(&after.stdout).unwrap();
+        assert_eq!(
+            json["acknowledged"]["anchors_added"],
+            json!([["inv/privacy", "sym:charge"]]),
+            "{json}"
+        );
+    }
 }
