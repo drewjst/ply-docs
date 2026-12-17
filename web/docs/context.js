@@ -116,7 +116,8 @@
       }),
     );
     const track = el('div', { class: 'b-track' }, el('div', { class: 'b-used' }, segs));
-    const usedPct = f.slices.reduce((a, sl) => a + sl.approx_tokens, 0) * scale;
+    // The budget also pays for the headers and lists, which have no segment.
+    const usedPct = f.tokens_used * scale;
     const ghosts = f.omitted.slice(0, 3).map((o) => {
       const doc = docsById.get(o.doc_id);
       const name = doc ? P.shortTitle(doc.title) : o.doc_id;
