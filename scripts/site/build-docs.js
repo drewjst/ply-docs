@@ -173,9 +173,13 @@ function main() {
   ];
   writeFile('llms.txt', lines.join('\n'));
 
-  const src = path.join(root, 'web', 'docs');
-  for (const name of fs.readdirSync(src)) {
-    fs.copyFileSync(path.join(src, name), path.join(out, name));
+  // The page, its scripts, and the header that it shares with the landing
+  // page, which the Pages workflow copies to the site root as well.
+  for (const dir of ['docs', 'shared']) {
+    const src = path.join(root, 'web', dir);
+    for (const name of fs.readdirSync(src)) {
+      fs.copyFileSync(path.join(src, name), path.join(out, name));
+    }
   }
 
   const short = files.filter((f) => f.omitted.length).length;
