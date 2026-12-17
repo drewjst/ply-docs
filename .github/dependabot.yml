@@ -12,6 +12,11 @@ version: 2
 # W_FILE_DRIFT. That is intended: check the spec still holds, then run
 # `cargo run -q -p ply-cli -- ack spec/v0.3-first-run-and-review-loop` and
 # push the lock to the Dependabot branch.
+#
+# A bump to actions/checkout also fails scripts/check-workflow-examples.sh,
+# because Dependabot doesn't edit the example in README.md. Copy the new pin
+# and its version comment into README.md, and if the major version changed,
+# change `actions/checkout@v<major>` in web/landing/index.html.
 updates:
   - package-ecosystem: github-actions
     directory: /
