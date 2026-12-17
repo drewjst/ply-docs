@@ -1134,8 +1134,6 @@ fn build_diff_report_with_syms(
             lock_diff.binding_removed.push(doc.clone());
         }
     }
-    lock_diff.intent_changed.sort();
-    lock_diff.binding_removed.sort();
     let evidence = if include_evidence {
         collect_drift_evidence(
             &kg,

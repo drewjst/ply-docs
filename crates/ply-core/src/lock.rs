@@ -1604,4 +1604,35 @@ mod tests {
         assert!(!next.docs.contains_key("inv/b"));
         assert!(!next.binds.keys().any(|(d, _)| d == "inv/b"));
     }
+
+    /// Someone fixes the file by deleting the lines that the error names. A
+    /// line that it leaves out stays in the lock as the only record, and then
+    /// passes for the acknowledged one.
+    #[test]
+    fn the_error_names_every_line_and_counts_the_other_keys() {
+        let bind = |body: &str| {
+            format!(r#"{{"bind":"inv/a","anchor":"sym:f","symbol":"f","sig":"s","body":"{body}"}}"#)
+        };
+        let doc = |id: &str| format!(r#"{{"doc":"{id}","text":"t"}}"#);
+        let mut lines = vec![r#"{"ply_lock":5}"#.to_string()];
+        lines.extend([bind("1"), bind("2"), doc("inv/a"), bind("3"), doc("inv/a")]);
+        let error = |lines: &[String]| parse_lock(&lines.join("\n")).unwrap_err().to_string();
+
+        let two_keys = error(&lines);
+        assert!(
+            two_keys.starts_with("lines 2, 3, and 5 hold records for anchor `sym:f`"),
+            "{two_keys}"
+        );
+        assert!(
+            two_keys.ends_with("; 1 other key also has more than one record"),
+            "{two_keys}"
+        );
+
+        lines.extend([doc("inv/b"), doc("inv/b")]);
+        let three_keys = error(&lines);
+        assert!(
+            three_keys.ends_with("; 2 other keys also have more than one record"),
+            "{three_keys}"
+        );
+    }
 }

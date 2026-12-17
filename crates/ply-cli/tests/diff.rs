@@ -515,6 +515,7 @@ mod diff {
         write(&root, ".ply/anchors.lock", &without_doc);
         stdout(&root, &["ack"]);
         let edit = report(&root);
+        let note = ply(&root, &["diff", "main"]).stderr;
         let edit_md = stdout(&root, &["diff", "main", "--format", "markdown"]);
 
         fs::remove_file(&doc).unwrap();
@@ -532,6 +533,10 @@ mod diff {
             json!(["inv/privacy"])
         );
         assert_eq!(edit["acknowledged"]["binding_added"], json!([]), "{edit}");
+        // The note must not say that the base has no record for the rule.
+        let note = String::from_utf8_lossy(&note);
+        assert!(note.contains("binding doc `inv/privacy`"), "{note}");
+        assert!(note.contains("reports the doc's text as edited"), "{note}");
         assert_eq!(edit["rule_edits"][0]["doc"], "inv/privacy", "{edit}");
         assert!(edit_md.contains("Feel free to"), "{edit_md}");
 
