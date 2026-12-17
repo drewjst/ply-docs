@@ -5,6 +5,11 @@ Blockers: v0.4 Step 3 needs Neovim, which isn't installed; installing it with Ho
 Findings (2026-12-17, Step 3 of section-level context, branch `claude/section-context-step-3`):
 - Slicing works as predicted (340 of 509 anchoring anchors in place of 90, no current doc displaced, 7 of 11 goal tasks in place of 6). Of the 6 task files still without their rule, 4 have no doc that names them, so links (6a) matter more than more slicing.
 - Open: the printed bundle exceeds `--budget` for 14 of 54 files, by up to 26%, because the budget counts slice bodies and not headers. Not fixed.
+
+Decisions (2026-12-17, shared site header, branch `claude/beautiful-tharp-2c3414`):
+- The landing page and the docs site share one header: the markup is in both pages, the styles and theme button are in `web/shared/`, and `scripts/site/header.test.js` fails when the two copies differ. The docs view tabs moved to a second bar, and GitHub is an icon link at the far right. Why: the docs page dropped the landing page's links. Rejected: rendering the header from JS (no header without JS).
+- Legal notices are in the landing footer at `#legal`, and a one-line strip on the docs site links to them. They are a draft for the owner's review, not legal advice.
+
 Decisions (2026-12-16, `ply diff` evidence at scale, branch `claude/diff-evidence-scale`):
 - Drift evidence, rule edits, the base graph and tracking share one `git cat-file --batch` process for ordinary paths. Folders, names with line breaks, non-ASCII paths on macOS and failed batch reads use `git show`. The lock and config still use separate commands. `changed_files` runs once per report. Drift evidence caches symbols per path to preserve which file wins when two files name the same symbol.
 - Measured on generated branches (`compare.sh` in the session scratchpad, not committed): 1,000 edits and 200 moves (1,400 changed files in total) went from 36.4 s and 1,423 git processes to 0.72 s and 9, with stdout, stderr, exit code, and the Job Summary byte-identical to `fb13c1b` in all 18 runs.

@@ -40,8 +40,8 @@ jobs:
         run: cargo build --locked -p ply-cli
       - name: Build the docs site
         run: node scripts/site/build-docs.js --ply target/debug/ply --out _site/docs
-      - name: Add the landing page
-        run: cp -R web/landing/. _site/
+      - name: Add the landing page and the header it shares with the docs site
+        run: cp -R web/landing/. web/shared/. _site/
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: "_site"
