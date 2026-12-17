@@ -31,21 +31,19 @@ Ply doesn't judge whether a doc is still true. It reports that the code a doc ci
 
 ## Install
 
-Ply builds with Rust 1.90 or later, and CI builds it with that version on every pull request. No release binary is published, so install from source:
-
-```bash
-cargo install --locked --git https://github.com/innerply/ply ply-cli
-```
-
-The command installs the `ply` binary.
-
-After the first release, `v0.1.0`, you can install a prebuilt binary for Linux or macOS without Rust. Until then, the following command fails and says that it can't download the archive:
+On Linux or macOS, install the latest [release](https://github.com/innerply/ply/releases). You don't need Rust:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/innerply/ply/main/scripts/install.sh | sh
 ```
 
 [The script](./scripts/install.sh) checks the archive's SHA-256 checksum and writes `ply` to `~/.local/bin`. To pick a version or a folder, set `PLY_VERSION` or `PLY_INSTALL_DIR` for `sh`. To check who built an archive that you downloaded yourself, run `gh attestation verify ply-<target>.tar.gz --repo innerply/ply`.
+
+To build the newest code on `main` instead, use Rust 1.90 or later. CI builds Ply with that version on every pull request:
+
+```bash
+cargo install --locked --git https://github.com/innerply/ply ply-cli
+```
 
 ---
 
@@ -273,16 +271,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: innerply/ply@main
+      - uses: innerply/ply@v0.1.0
 ```
 
 The action needs the full history to find the merge base, so `fetch-depth: 0` is required. If the checkout is shallow, the action fails and says so. The action doesn't push or fetch, so `persist-credentials: false` keeps the token out of `.git/config` and costs nothing.
 
-The action runs with a token that can write pull request comments. To make sure a later push to the action can't change what runs in your repository, replace `main` with a commit SHA. The action pins its own dependencies to commit SHAs for the same reason.
+The action runs with a token that can write pull request comments. A tag can be moved. To make sure that a later push to the action can't change what runs in your repository, replace `v0.1.0` with a commit SHA. The action then builds `ply` from source. The action pins its own dependencies to commit SHAs for the same reason.
 
 The action gets `ply` in one of two ways:
 
-- **Release tag**: if you pin the action to a release tag, such as `innerply/ply@v0.1.0`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64. No release is published, so pin a branch or a commit.
+- **Release tag**: if you pin the action to a release tag, such as `innerply/ply@v0.1.0`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64.
 - **Branch or commit**: if you pin the action to a branch or a commit SHA, it builds `ply` from that source with the pinned Rust toolchain. The runner caches the binary by a hash of the source, so the build runs once for each version. It also caches the compiled dependencies by `Cargo.lock` and the toolchain, so a new version recompiles only Ply's own crates.
 
 GitHub scopes a cache to the branch that saved it, and a pull request can also restore caches from its base branch. A run on a pull request alone never fills the cache for the next pull request. To share it, also run the workflow on pushes to the default branch, with `base: ${{ github.event.before }}` and `comment: false` for that event. This repository's [`ply-report.yml`](.github/workflows/ply-report.yml) does that.
@@ -344,7 +342,7 @@ For the technical design, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 ## Status and roadmap
 
-Version labels name milestones, not releases. No release is published, and the workspace version is `0.1.0`.
+The latest release is [`v0.1.0`](https://github.com/innerply/ply/releases/tag/v0.1.0). In the roadmap and the specs, version labels such as v0.4 name milestones, not releases.
 
 The roadmap is in [docs/ROADMAP.md](./docs/ROADMAP.md). It lists what shipped on `main`, the next deliverables in build order with the gate for each, later work, and what is out of scope. It also gives the state of every spec step: shipped, next, later, or dropped.
 

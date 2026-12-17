@@ -924,6 +924,7 @@
     }
 
     .setup-card {
+      min-width: 0; /* a long command scrolls in its box and doesn't widen the grid */
       background: var(--bg-surface);
       border: 1px solid var(--border-strong);
       border-radius: var(--r-md);
@@ -1199,7 +1200,7 @@
           <path fill="currentColor" d="M34 78H44L50.6 90H72.6L66 78H96L78 102H16Z"/>
         </svg>
         <span>Ply</span>
-        <span class="brand-pkg">pre-release</span>
+        <span class="brand-pkg">v0.1.0</span>
       </a>
 
       <nav aria-label="Primary">
@@ -1541,17 +1542,17 @@ ply diff 67daac0: <strong>0 unacknowledged</strong>,
               <span class="status-pill status-ok">Rust Binary</span>
             </div>
             <h3>Install the <code>ply</code> CLI</h3>
-            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Install from GitHub (or clone this repo to test it on Ply's own dogfooded docs immediately).</p>
+            <p style="font-size: 13.5px; color: var(--text-muted); margin: 0;">Install on Linux or macOS, without Rust. To try it on Ply's own docs, clone this repository.</p>
             <div class="code-wrap">
-              <pre class="code-box code-rounded" style="font-size: 11.4px; padding: 14px;"><span class="t-dim"># Install binary from source</span>
-cargo install --git \
-  https://github.com/innerply/ply \
-  ply-cli
+              <pre class="code-box code-rounded" style="font-size: 11.4px; padding: 14px;"><span class="t-dim"># Install the latest release</span>
+curl -fsSL \
+  https://raw.githubusercontent.com/innerply/ply/main/scripts/install.sh \
+  | sh
 
 <span class="t-dim"># Initialize &amp; snapshot lockfile</span>
 ply init
 ply ack</pre>
-              <button type="button" class="copy-mini" data-copy="cargo install --git https://github.com/innerply/ply ply-cli">Copy</button>
+              <button type="button" class="copy-mini" data-copy="curl -fsSL https://raw.githubusercontent.com/innerply/ply/main/scripts/install.sh | sh">Copy</button>
             </div>
           </div>
 
@@ -1601,7 +1602,7 @@ authority: binding
 <span class="tok-c"># on: pull_request; posts one PR comment</span>
 - uses: actions/checkout@v4
   with: { fetch-depth: 0 }
-- uses: innerply/ply@main</pre>
+- uses: innerply/ply@v0.1.0</pre>
               <button type="button" class="copy-mini" data-copy="- Before editing code, run `ply context --for <files>`
 - Do not weaken `kind: invariant` docs without human approval.
 - Before finishing, run `ply check --strict`">Copy</button>
@@ -1740,12 +1741,6 @@ authority: binding
             <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
               <h3 style="margin:0;">Up Next (Roadmap)</h3>
               <span class="status-pill status-violet">In Progress</span>
-            </div>
-            <div class="road-item">
-              <div>
-                <strong>Stage 1 · Release-Ready Free Core (<code>v0.1.0</code>)</strong>
-                <span>Pull request reports that tell a Ply upgrade from a code change, open-core wire contracts, and prebuilt release binaries.</span>
-              </div>
             </div>
             <div class="road-item">
               <div>
