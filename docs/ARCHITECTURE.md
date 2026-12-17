@@ -205,10 +205,10 @@ Rust is the ideal foundation because Ply must run **sub-50ms incremental checks*
 ## 5. How Teams & Agents Actually Use It
 
 ### 5.1 Installation & Setup (Zero Runtime Dependency)
-Teams never import Ply into production code. They install the CLI with Cargo, or with `scripts/install.sh` after the first release. The GitHub Action installs its own copy:
+Teams never import Ply into production code. They install the CLI with `scripts/install.sh`, or build it with Cargo. The GitHub Action installs its own copy:
 
 ```bash
-cargo install --locked --git https://github.com/innerply/ply ply-cli
+curl -fsSL https://raw.githubusercontent.com/innerply/ply/main/scripts/install.sh | sh
 ply init                      # detects languages, creates ply.toml, indexes existing docs/
 ply ui                        # serves the read-only graph, spec board, and drift heatmap on 127.0.0.1:4173
 ```
