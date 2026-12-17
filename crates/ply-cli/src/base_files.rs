@@ -30,6 +30,9 @@ pub(crate) struct BaseReader<'a> {
     batch: Option<Batch>,
     /// Set when the batch couldn't start or stopped answering.
     broken: bool,
+    /// How many file reads reached the reader.
+    #[cfg(test)]
+    reads: usize,
     /// How many reads fell back to `git show`.
     #[cfg(test)]
     shown: usize,
@@ -45,6 +48,8 @@ impl<'a> BaseReader<'a> {
             commit,
             batch: None,
             broken: false,
+            #[cfg(test)]
+            reads: 0,
             #[cfg(test)]
             shown: 0,
             #[cfg(test)]
@@ -62,6 +67,10 @@ impl<'a> BaseReader<'a> {
     ///
     /// Returns an error when git can't run.
     pub(crate) fn read(&mut self, rel_path: &str) -> Result<BaseFile> {
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
         let normalized = rel_path.replace('\\', "/");
         // The batch reads one name per line, and git drops a carriage return
         // at the end of one. On macOS, git can precompose Unicode in
@@ -237,25 +246,21 @@ impl<'r, 'a> BaseSources<'r, 'a> {
             let root = self.reader.root();
             let index = match self.text(rel_path)? {
                 BaseFile::Text(src) => {
-                    SymbolIndex::index_single_source(root, Path::new(rel_path), src).ok()
+                    let parsed = SymbolIndex::index_single_source(root, Path::new(rel_path), src);
+                    #[cfg(test)]
+                    {
+                        self.parses += 1;
+                    }
+                    parsed.ok()
                 }
                 BaseFile::Missing | BaseFile::Binary => None,
             };
-            #[cfg(test)]
-            {
-                self.parses += 1;
-            }
             self.symbols.insert(rel_path.to_string(), index);
         }
         match (self.texts.get(rel_path), self.symbols.get(rel_path)) {
             (Some(BaseFile::Text(src)), Some(Some(index))) => Ok(Some((src, index))),
             _ => Ok(None),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn parses(&self) -> usize {
-        self.parses
     }
 }
 
@@ -392,10 +397,8 @@ mod tests {
         assert_eq!(read, shown);
     }
 
-    /// A refactor that moves many anchored symbols out of a changed file once
-    /// parsed every changed file again for each anchor, so a pull request
-    /// with 200 moves and 1,000 changed files took 37 seconds. Each file is
-    /// read and parsed once, however many anchors look in it.
+    /// File and symbol anchors share one read per path. Only text goes to
+    /// the indexer, even when a move makes every anchor search every path.
     #[test]
     fn each_base_file_is_read_and_parsed_once_for_any_number_of_anchors() {
         let top = repo(
@@ -414,21 +417,22 @@ mod tests {
         let mut found = Vec::new();
         for _ in 0..50 {
             for path in ["a.rs", "b.rs", "notes.bin", "never-was.rs"] {
+                sources.text(path).unwrap();
                 if let Some((src, index)) = sources.symbols(path).unwrap() {
                     found.push((path, src.len(), index.total_symbols()));
                 }
             }
         }
-        let parses = sources.parses();
-        let texts = sources.texts.len();
+        let parses = sources.parses;
         drop(sources);
+        let reads = reader.reads;
         let (fallbacks, started) = (reader.shown, reader.started);
         drop(reader);
         fs::remove_dir_all(&top).unwrap();
 
-        assert_eq!(parses, 4);
+        assert_eq!(reads, 4, "cache binary and missing paths too");
+        assert_eq!(parses, 2, "index only the two text files, once each");
         assert_eq!(started, 1);
-        assert_eq!(texts, 4);
         assert_eq!(fallbacks, 0);
         assert_eq!(found.len(), 100);
         assert_eq!(found[0], ("a.rs", 32, 2));
