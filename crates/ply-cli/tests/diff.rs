@@ -548,10 +548,34 @@ mod diff {
         for md in [&edit_md, &removal_md] {
             assert!(md.contains("binding rules were altered"), "{md}");
         }
-        assert!(
-            !gate.status.success(),
+        assert_eq!(
+            gate.status.code(),
+            Some(3),
             "{}",
             String::from_utf8_lossy(&gate.stdout)
         );
+    }
+
+    /// Deleting the rules and the lock together leaves nothing for `ply check`
+    /// to report, so the gate has to notice that the base had a lock. A base
+    /// lock in which every record is there twice is still a lock.
+    #[test]
+    fn deleting_the_rules_and_a_lock_with_doubled_records_fails_the_gate() {
+        for (name, every_record) in [("all-doubled", true), ("rule-doubled", false)] {
+            let doubled = if every_record {
+                |_: &str| true
+            } else {
+                is_doc_record
+            };
+            let root = repo_with_doubled_records(name, doubled);
+            fs::remove_file(root.join("docs/privacy.md")).unwrap();
+            fs::remove_dir_all(root.join(".ply")).unwrap();
+            let gate = ply(&root, &["diff", "main", "--fail-on", "binding"]);
+            fs::remove_dir_all(&root).unwrap();
+
+            let stdout = String::from_utf8_lossy(&gate.stdout);
+            assert_eq!(gate.status.code(), Some(3), "{name}: {stdout}");
+            assert!(stdout.contains("W_NO_LOCK"), "{name}: {stdout}");
+        }
     }
 }

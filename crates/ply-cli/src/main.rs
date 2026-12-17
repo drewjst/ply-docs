@@ -1081,7 +1081,11 @@ fn build_diff_report_with_syms(
     let mut verify_report = verify(root, &kg, &syms, &head_lock_state, &cfg);
     // Deleting an existing lock alongside removing every anchored/binding doc
     // leaves `lockable == 0` in `verify()`, which would otherwise bypass `FailOn`.
-    let base_had_lock = !old.docs.is_empty() || !old.binds.is_empty() || !old.files.is_empty();
+    // `old` leaves out the keys with more than one record, which a lock also held.
+    let base_had_lock = !old.docs.is_empty()
+        || !old.binds.is_empty()
+        || !old.files.is_empty()
+        || !base_duplicates.is_empty();
     if matches!(head_lock_state, LockState::Missing)
         && base_had_lock
         && !verify_report.has("W_NO_LOCK")
