@@ -128,3 +128,56 @@ jobs:
             gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
               --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           fi
+
+  # Installs the release that publish just created, the way the action does for
+  # a caller that pins `innerply/ply@<tag>`, on a runner of each target that
+  # build publishes. CI runs the action only as `uses: ./`, which builds from
+  # source, so this job is the only automated run of the download.
+  verify-release:
+    needs: publish
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # install is release, never auto: auto falls back to a source build with
+      # only a notice, so a broken download would still pass.
+      - name: Install the published release
+        env:
+          PLY_INSTALL: release
+          PLY_BIN_DIR: ${{ runner.temp }}/ply-bin
+          PLY_ACTION_REPO: ${{ github.repository }}
+          PLY_ACTION_REF: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          log="$RUNNER_TEMP/install.log"
+          GITHUB_ACTION_PATH=$GITHUB_WORKSPACE sh scripts/action/install-ply.sh >"$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          # The runner must get the archive of its own target, not another
+          # one that happens to run there.
+          grep -F "/$PLY_ACTION_REF/ply-$TARGET.tar.gz" "$log"
+      - name: Check the installed binary
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          installed=$(command -v ply || true)
+          if [ "$installed" != "$RUNNER_TEMP/ply-bin/ply" ]; then
+            echo "::error::ply on PATH is '$installed', not the binary that install-ply.sh installed."
+            exit 1
+          fi
+          sh scripts/action/check-release-binary.sh "$installed" "$TAG"
