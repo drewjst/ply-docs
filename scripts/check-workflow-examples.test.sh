@@ -1,6 +1,7 @@
 #!/bin/sh
 # Shows that scripts/check-workflow-examples.sh fails on each kind of drift it
-# names, and passes on this repository and on a release pull request.
+# names, and passes on this repository and on a release pull request that
+# moves the examples with the workspace version.
 # scripts/check.sh runs this file.
 #
 # Each case copies the files the check reads into a temporary repository,
@@ -103,18 +104,28 @@ d=$(fresh landing-no-tag)
 edit "$d/web/landing/index.html" '/innerply\/ply@v/d'
 expect_fail "$d" "web/landing/index.html has no innerply/ply@v<version> example"
 
-# Every example names v99.0.0, which no workspace version has reached.
+# Every example names v99.0.0, which the workspace version isn't.
 d=$(fresh tag-ahead)
 edit "$d/README.md" 's/innerply\/ply@v[0-9][0-9.]*/innerply\/ply@v99.0.0/g'
 edit "$d/README.md" 's/innerply\/ply\/releases\/tag\/v[0-9][0-9.]*/innerply\/ply\/releases\/tag\/v99.0.0/g'
 edit "$d/web/landing/index.html" 's/innerply\/ply@v[0-9][0-9.]*/innerply\/ply@v99.0.0/g'
 edit "$d/web/landing/index.html" 's/\(class="brand-pkg">\)[^<]*/\1v99.0.0/'
-expect_fail "$d" "the examples name v99.0.0, which is newer than the workspace version"
+expect_fail "$d" "the examples name v99.0.0, but the workspace version in Cargo.toml is"
 
-# A release pull request: the workspace version is bumped and the examples
-# still name the released tag. That passes; see the check's comment.
+# A release pull request that bumps the workspace version and leaves every
+# example at the previous tag fails: the examples would stay behind.
+d=$(fresh release-pr-examples-behind)
+edit "$d/Cargo.toml" '/^\[workspace.package\]/,/^\[/s/^version *= *".*"$/version = "99.0.0"/'
+expect_fail "$d" "but the workspace version in Cargo.toml is 99.0.0"
+
+# A release pull request that moves every example with the workspace version
+# passes; see the check's comment.
 d=$(fresh release-pr)
 edit "$d/Cargo.toml" '/^\[workspace.package\]/,/^\[/s/^version *= *".*"$/version = "99.0.0"/'
+edit "$d/README.md" 's/innerply\/ply@v[0-9][0-9.]*/innerply\/ply@v99.0.0/g'
+edit "$d/README.md" 's/innerply\/ply\/releases\/tag\/v[0-9][0-9.]*/innerply\/ply\/releases\/tag\/v99.0.0/g'
+edit "$d/web/landing/index.html" 's/innerply\/ply@v[0-9][0-9.]*/innerply\/ply@v99.0.0/g'
+edit "$d/web/landing/index.html" 's/\(class="brand-pkg">\)[^<]*/\1v99.0.0/'
 expect_pass "$d"
 
 echo

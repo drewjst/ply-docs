@@ -12,19 +12,18 @@
 # - Every `innerply/ply@v<version>` and `innerply/ply/releases/tag/v<version>`
 #   in README.md and web/landing/index.html, and the version in the landing
 #   page's header, name one release tag.
-# - That tag isn't newer than the workspace version in Cargo.toml.
+# - That tag is `v<version>`, where <version> is `version` in the
+#   `[workspace.package]` table of Cargo.toml.
 #
-# A release pull request bumps the workspace version before its tag exists.
-# The examples must name a tag that users can pin, so they may lag the
-# workspace version, and the check fails only when they name a newer one. The
-# release pull request leaves them at the previous tag, and a pull request
-# after the release workflow publishes the new tag moves them to it. Rejected:
-# requiring the tag to equal the workspace version, which puts a tag that
-# doesn't exist yet into the example on main from the merge of the release pull
-# request until the release is published, or for good if the release fails.
-# The cost: this check can't tell when the examples still name the previous
-# release after the new one is out. It reads no git tags, so that its result
-# doesn't depend on how deep the checkout is.
+# A release pull request bumps the workspace version before its tag exists,
+# and it moves the examples to the new tag in the same change, as the
+# `v0.1.1` pull request (#77) did. From its merge until the release workflow
+# publishes the tag, the examples on main name a tag without a release. The
+# release workflow's verify-release job fails if publishing goes wrong.
+# Rejected: letting the examples lag the workspace version, which passes a
+# release pull request that leaves them at the previous tag, but can't tell
+# when they still name it after the new release is out. The check reads no git
+# tags, so that its result doesn't depend on how deep the checkout is.
 #
 # Usage: scripts/check-workflow-examples.sh [repository-root]
 set -eu
@@ -133,20 +132,10 @@ fi
 
 # --- the tag against the workspace version
 workspace=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' Cargo.toml)
-# $1: a version, with or without a leading v. Prints "major minor patch".
-core() { printf '%s\n' "${1#v}" | sed -n 's/^\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p'; }
-if [ -n "$tag" ]; then
-  tag_core=$(core "$tag")
-  ws_core=$(core "$workspace")
-  if [ -z "$tag_core" ]; then
-    err "the examples' tag '$tag' isn't v<major>.<minor>.<patch>"
-  elif [ -z "$ws_core" ]; then
-    err "cannot read the workspace version from Cargo.toml ('$workspace')"
-  else
-    # shellcheck disable=SC2086 # split into three numbers on purpose.
-    newer=$(echo $tag_core $ws_core | awk '{ print ($1 > $4 || ($1 == $4 && ($2 > $5 || ($2 == $5 && $3 > $6)))) }')
-    [ "$newer" -eq 0 ] || err "the examples name $tag, which is newer than the workspace version $workspace in Cargo.toml"
-  fi
+if [ -z "$workspace" ]; then
+  err "cannot read the workspace version from Cargo.toml"
+elif [ -n "$tag" ] && [ "$tag" != "v$workspace" ]; then
+  err "the examples name $tag, but the workspace version in Cargo.toml is $workspace; a release pull request changes both"
 fi
 
 if [ "$errors" -ne 0 ]; then

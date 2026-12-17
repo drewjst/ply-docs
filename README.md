@@ -100,7 +100,7 @@ When you upgrade Ply, a language's hash rules can change. The lock also holds a 
 
 Upgrade Ply in its own pull request: if `ply check --strict` passes with the new version, run `ply ack`. The pull request report then gives the number of records that only moved to the new rules, on one line. If it reports `W_HASH_RULES_CHANGED`, the lock can't show whether something changed, as in a lock that an earlier version of Ply wrote without text hashes. In that case, run `ply check --strict` with the earlier version first. For the reasoning, see [ADR-005](./docs/adrs/005-lock-records-name-their-hash-rules.md).
 
-Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't follow calls, so if an anchored function delegates its rule to a helper, a change to the helper isn't drift on that anchor. Anchor the function that holds the rule, or anchor the helper too.
+Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't follow the names in it. If an anchored function takes a limit from a constant or delegates its rule to a helper, a change to the constant or the helper isn't drift on that anchor. Anchor whatever holds the rule: for a rule such as "at most three attempts", anchor the constant that holds the 3 and the function that applies it.
 
 ---
 
@@ -247,9 +247,9 @@ cargo run -p ply-cli -- build --out ply-site
 
 ## Add the PR report to your repository
 
-The PR report action runs `ply diff` on each pull request. It writes the full report to the job summary, with each drifted doc section next to the code diff, and it creates or updates one triage comment on the pull request. When the pull request edits, downgrades, or deletes a binding doc, the comment shows each changed passage with the removed words struck through and the added words in bold. It also names each doc that the pull request retires, and what retires it. By default, drift doesn't fail the job. To fail the job on drift, set the `fail-on` input, or run `ply check --strict` in CI. A pull request can weaken `ply.toml` and pass `ply check`, so set `fail-on` to `binding` or `strict` to fail on that too.
+The PR report action runs `ply diff` on each pull request. It writes the full report to the job summary, with each drifted doc section next to the code diff, and it creates or updates one triage comment on the pull request. When the pull request edits, downgrades, or deletes a binding doc, the comment shows each changed passage with the removed words struck through and the added words in bold. It also names each doc that the pull request retires, and what retires it. By default, drift doesn't fail the job. To fail the job on drift, set the `fail-on` input, or run `ply check --strict` in CI. A pull request can weaken `ply.toml` and pass `ply check`, so set `fail-on` to `binding` or `strict` to fail on that too. No threshold fails on a rule that the author edited and acknowledged with `ply ack`: the comment shows the old and new wording for a reviewer to judge. To require a second person, list your binding docs and `.ply/anchors.lock` in `CODEOWNERS`, and require review from code owners on the branch.
 
-The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. Each report says how many of the changed files Ply tracks. A file is tracked when the lock records something in it: the text of a binding doc, a symbol that a doc anchors, or a file that a doc anchors by its path. When Ply tracks none of them, as on a repository without anchors, the report says **No tracked files changed** instead of **All clear**.
+The report compares `.ply/anchors.lock` at the base branch with the pull request, so it reports only docs with `[[...]]` anchors and a committed lock. To create the lock, run `ply ack` and commit `.ply/anchors.lock`. Each report says how many of the changed files Ply tracks. A file is tracked when the lock records something in it: the text of a binding doc, a symbol that a doc anchors, or a file that a doc anchors by its path. When Ply tracks none of them, as on a repository without anchors, the report says **No tracked files changed**. When a tracked file changed and nothing anchored in it did, the report says **No anchored code changed**. Ply doesn't compare the rest of that file, so the line isn't a statement that the change is safe.
 
 To add the report, create `.github/workflows/ply-report.yml`:
 
@@ -271,16 +271,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: innerply/ply@v0.1.0
+      - uses: innerply/ply@v0.1.1
 ```
 
 The action needs the full history to find the merge base, so `fetch-depth: 0` is required. If the checkout is shallow, the action fails and says so. The action doesn't push or fetch, so `persist-credentials: false` keeps the token out of `.git/config` and costs nothing.
 
-The action runs with a token that can write pull request comments. A tag can be moved. To make sure that a later push to the action can't change what runs in your repository, replace `v0.1.0` with a commit SHA. The action then builds `ply` from source. The action pins its own dependencies to commit SHAs for the same reason.
+The action runs with a token that can write pull request comments. A tag can be moved. To make sure that a later push to the action can't change what runs in your repository, replace `v0.1.1` with a commit SHA. The action then builds `ply` from source. The action pins its own dependencies to commit SHAs for the same reason.
 
 The action gets `ply` in one of two ways:
 
-- **Release tag**: if you pin the action to a release tag, such as `innerply/ply@v0.1.0`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64.
+- **Release tag**: if you pin the action to a release tag, such as `innerply/ply@v0.1.1`, it downloads the prebuilt binary for that tag and checks its SHA-256 checksum. The release workflow builds binaries for Linux and macOS on x86_64 and ARM64.
 - **Branch or commit**: if you pin the action to a branch or a commit SHA, it builds `ply` from that source with the pinned Rust toolchain. The runner caches the binary by a hash of the source, so the build runs once for each version. It also caches the compiled dependencies by `Cargo.lock` and the toolchain, so a new version recompiles only Ply's own crates.
 
 GitHub scopes a cache to the branch that saved it, and a pull request can also restore caches from its base branch. A run on a pull request alone never fills the cache for the next pull request. To share it, also run the workflow on pushes to the default branch, with `base: ${{ github.event.before }}` and `comment: false` for that event. This repository's [`ply-report.yml`](.github/workflows/ply-report.yml) does that.
@@ -342,7 +342,7 @@ For the technical design, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 ## Status and roadmap
 
-The latest release is [`v0.1.0`](https://github.com/innerply/ply/releases/tag/v0.1.0). In the roadmap and the specs, version labels such as v0.4 name milestones, not releases.
+The latest release is [`v0.1.1`](https://github.com/innerply/ply/releases/tag/v0.1.1). In the roadmap and the specs, version labels such as v0.4 name milestones, not releases.
 
 The roadmap is in [docs/ROADMAP.md](./docs/ROADMAP.md). It lists what shipped on `main`, the next deliverables in build order with the gate for each, later work, and what is out of scope. It also gives the state of every spec step: shipped, next, later, or dropped.
 

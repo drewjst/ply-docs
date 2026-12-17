@@ -295,22 +295,22 @@ out=$(PATH="$CRASH_BIN:$PATH" sh "$REPORT" 2>&1); rc=$?
 git -C "$FIX" checkout -q main
 fresh_env p1e; export PLY_BASE=main PLY_WORKDIR=$FIX
 out=$(sh "$REPORT" 2>&1); rc=$?; ic=$(sed -n 's/^is-clean=//p' "$GITHUB_OUTPUT")
-if [ $rc -eq 0 ] && [ "$ic" = "true" ] && echo "$out" | grep -q "All clear"; then
-  ok "clean branch sets is-clean=true and prints all-clear line"
+if [ $rc -eq 0 ] && [ "$ic" = "true" ] && echo "$out" | grep -q "No anchored code changed"; then
+  ok "clean branch sets is-clean=true and says that no anchored code changed"
 else
   bad "p1e: rc=$rc ic=$ic $out"
 fi
 
 # A change to files that no doc anchors touches nothing documented either, so
-# quiet-when-clean must still skip the comment, and the line must not say that
-# all is clear. Drift that is only a note isn't clean, whatever the count says.
+# quiet-when-clean must still skip the comment, and the line must say that Ply
+# tracks none of them. Drift that is only a note isn't clean, whatever the count says.
 git -C "$FIX" checkout -qb untracked main
 echo "echo hi" >"$FIX/run.sh"; git -C "$FIX" add run.sh; git -C "$FIX" commit -qm untracked
 fresh_env p1u; export PLY_BASE=main PLY_WORKDIR=$FIX
 out=$(sh "$REPORT" 2>&1); rc=$?; ic=$(sed -n 's/^is-clean=//p' "$GITHUB_OUTPUT")
-if [ $rc -eq 0 ] && [ "$ic" = "true" ] && ! echo "$out" | grep -q "All clear" \
+if [ $rc -eq 0 ] && [ "$ic" = "true" ] && echo "$out" | grep -q "No tracked files changed" \
   && echo "$out" | grep -q "in 0 of the 1 changed file"; then
-  ok "a change to untracked files sets is-clean=true and doesn't say all clear"
+  ok "a change to untracked files sets is-clean=true and says that none is tracked"
 else
   bad "p1u: rc=$rc ic=$ic $out"
 fi
