@@ -2,6 +2,10 @@
 
 This file lists the changes that people who run Ply notice. A release's tag is `v` and the version. Until version 1.0, a minor version can change commands, settings, and file formats.
 
+## Unreleased
+
+- **Faster pull request reports**. When `ply diff` builds drift evidence for `--format json` or `--summary-out`, it shares a Git process for ordinary file reads and parses each base source path at most once across all anchors. In a generated Rust repository with 1,000 edits and 200 function moves (1,400 changed files in total), the JSON report used 9 Git processes, down from 1,423 in 0.1.1.
+
 ## 0.1.1 (2026-12-16)
 
 - **Clean reports**: `ply diff` and the pull request report no longer say "All clear". When a changed file holds anchored code and that code is the same, the first line is "No anchored code changed", and it says that Ply didn't compare the rest of the file. In 0.1.0, the report said "All clear" for a change to a constant that an anchored function reads. If a script matches "All clear" in the output, change it to match the new line.

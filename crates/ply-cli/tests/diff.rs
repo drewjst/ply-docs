@@ -1,6 +1,4 @@
-//! End-to-end tests for how `ply diff` names the docs that a branch retires.
-//! Each one is about a doc that leaves force through an edit somewhere else,
-//! which no other finding names.
+//! End-to-end tests for `ply diff` reports.
 
 // Helpers sit in a `cfg(test)` module so that the workspace lint that bans
 // `unwrap` in shipped code treats them as test code.
@@ -97,6 +95,41 @@ mod diff {
     }
 
     const PRIVACY: &str = "---\nid: inv/privacy\nkind: invariant\nowners: [\"sec\"]\n---\n# Privacy\n\nNever log secrets.\n";
+
+    /// Git scans the whole working tree to detect renames. Counting files,
+    /// checking retirements and looking for moved code must share that scan.
+    #[test]
+    fn one_changed_file_list_serves_the_whole_report() {
+        let rule = format!("{PRIVACY}\nSee [[sym:charge]].\n");
+        let root = repo("one-scan", &[("docs/privacy.md", &rule)]);
+        stdout(&root, &["ack"]);
+        commit(&root);
+        fs::remove_file(root.join("src/lib.rs")).unwrap();
+        write(&root, "src/fees.rs", "pub fn charge() -> u64 { 42 }\n");
+        git(&root, &["add", "-A"]);
+        let trace = root.join("git-trace.json");
+        let out = Command::new(env!("CARGO_BIN_EXE_ply"))
+            .arg("--root")
+            .arg(&root)
+            .args(["diff", "HEAD", "--format", "json"])
+            .env("GIT_TRACE2_EVENT", &trace)
+            .output()
+            .unwrap();
+        let events = fs::read_to_string(trace).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(out.status.success(), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["changed_files"]["total"], 2);
+        let diff = report["evidence"][0]["symbol_diff"].as_str().unwrap();
+        assert!(diff.contains("--- a/src/lib.rs"), "{diff}");
+        let scans = events
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|e| e["event"] == "cmd_name" && e["name"] == "diff")
+            .count();
+        assert_eq!(scans, 1);
+    }
 
     /// A rule in a Kiro steering file is held to the file that it references.
     /// Each command answers a different person, so one that read the reference
