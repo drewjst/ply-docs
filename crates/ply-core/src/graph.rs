@@ -1171,6 +1171,22 @@ mod tests {
         );
     }
 
+    /// No budget brings back a rule that the config leaves out, so its line
+    /// must say so and not look like one more doc that didn't fit. The line is
+    /// printed, so it counts.
+    #[test]
+    fn a_rule_that_the_config_leaves_out_is_counted_and_says_why() {
+        let wide = doc("inv/wide", "invariant", "", "Never log card numbers.");
+        let cfg = PlyConfig::parse("[agent]\nalways_include_kinds = []\n").unwrap();
+        let ctx = compile_with(&[("docs/b.md", &wide)], &cfg, None);
+        let text = ctx.markdown();
+        assert!(
+            text.contains("; left out by `always_include_kinds`.\n"),
+            "{text}"
+        );
+        assert_eq!(ctx.tokens_used, text.len() / 4);
+    }
+
     /// Rule 3 of `inv/agent-authority-boundaries`: invariant and contract
     /// slices tell the agent that it must not edit them.
     #[test]

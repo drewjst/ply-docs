@@ -263,6 +263,7 @@ impl CompiledContext {
 mod tests {
     use super::*;
     use crate::graph::TargetCoverage;
+    use crate::model::{Authority, DocKind, DocStatus, Evidence};
 
     /// The line is there only when there is something that the bundle can't
     /// know, and a long list of targets doesn't fill the bundle.
@@ -317,6 +318,45 @@ mod tests {
         assert_eq!(
             why(&[anchor("file:src/a.rs".to_string())]),
             "anchors file `src/a.rs`"
+        );
+    }
+
+    /// A spec can have hundreds of sections that didn't fit. Naming each one
+    /// would spend the budget on headings in place of rules.
+    #[test]
+    fn a_partial_header_names_three_missing_sections_and_counts_the_rest() {
+        let dropped_sections = (1..=5)
+            .map(|i| SliceSection {
+                heading: Some(format!("## S{i}")),
+                start_line: i * 10,
+                end_line: i * 10 + 1,
+                approx_tokens: 1,
+                anchors: Vec::new(),
+                rules: false,
+            })
+            .collect();
+        let slice = ContextSlice {
+            doc_id: "spec/a".to_string(),
+            path: "docs/a.md".to_string(),
+            title: "A".to_string(),
+            kind: DocKind::Spec,
+            status: DocStatus::Active,
+            current: true,
+            authority: Authority::Advisory,
+            editable_by_agent: true,
+            evidence: Evidence::Anchored,
+            reason: String::new(),
+            relevance: Vec::new(),
+            approx_tokens: 1,
+            body: String::new(),
+            partial: true,
+            doc_tokens: 9,
+            sections: Vec::new(),
+            dropped_sections,
+        };
+        assert_eq!(
+            not_included(&slice),
+            ". Not included: `## S1`, lines 10-11; `## S2`, lines 20-21; `## S3`, lines 30-31; and 2 more"
         );
     }
 
