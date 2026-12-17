@@ -278,23 +278,23 @@
     return ranges.map(([a, b]) => `${a}-${b}`).join(', ');
   }
 
-  // Splits the bundle into its header, one block per slice, and the closing
-  // list of partial and omitted docs. Returns null if the blocks don't line
-  // up with the JSON slices.
+  // Splits the bundle into its header, one block per slice, and the end: the
+  // list of omitted docs and the line that says to read what is missing.
+  // Returns null if the blocks don't line up with the JSON slices.
   function splitBundle(f) {
     // A section can quote an entire bundle. Match the expected doc
     // headings in order and take the final closing list, if there is one.
     const parts = [];
     let start = 0;
     for (const s of f.slices) {
-      const heading = `\n---\n## [${s.kind.toUpperCase()}] ${s.title} (\`${s.path}\`)\n`;
+      const heading = `\n---\n## [${s.kind.toUpperCase()}] \`${s.path}\`\n`;
       const at = f.md.indexOf(heading, start);
       if (at < 0) return null;
       parts.push(f.md.slice(start, at));
       start = at + 1;
     }
-    const closing = f.slices.some((s) => s.partial) ? 'Partial' : f.omitted.length ? 'Omitted' : null;
-    const end = closing ? f.md.lastIndexOf(`\n---\n## ${closing}:`) : f.md.length;
+    const closing = f.omitted.length ? '## Omitted:' : f.slices.some((s) => s.partial) ? 'Read the rest of a partial doc' : null;
+    const end = closing ? f.md.lastIndexOf(`\n---\n${closing}`) : f.md.length;
     if (end < start) return null;
     parts.push(f.md.slice(start, end));
     return { head: parts.shift(), slices: parts, omitted: closing ? f.md.slice(end + 1) : null };
@@ -347,9 +347,7 @@
           class: 'block',
           'data-pair': 'omitted',
           'data-auth': 'other',
-          'data-cut': f.slices.some((s) => s.partial)
-            ? `The bundle ends here, at ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. The list below names each doc that the agent got only in part${f.omitted.length ? ' or not at all' : ''}.`
-            : `The bundle ends here, at ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. The list below shows which docs didn’t fit and where to read more.`,
+          'data-cut': `The bundle’s docs end here. With its headers and lists, the bundle takes ${fmt(f.tokens_used)} of ${fmt(f.token_budget)} tokens. ${f.omitted.length ? 'The list below shows which docs didn’t fit and where to read more.' : 'A doc above is here only in part.'}`,
         });
         b.innerHTML = '\n' + P.highlight(parts.omitted);
         blocks.push(b);

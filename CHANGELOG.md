@@ -4,6 +4,8 @@ This file lists the changes that people who run Ply notice. A release's tag is `
 
 ## Unreleased
 
+- **The `ply context` budget**: the budget now limits everything that `ply context` prints. Before, it counted only the docs' text, and a bundle could print 26% more than its budget. Headers are shorter: each one names the doc by its path, gives three anchors and a count of the rest, and puts the status on the same line. The "Partial" list at the end is gone, because each partial doc's header says what is missing. With the same budget, a bundle can hold less of your docs than before. To get more, raise `default_token_budget` or pass `--budget`.
+- **`tokens_used` in `ply context --json`**: the value is the size of the printed bundle, and it was the size of the docs' text. No field was removed, and `reason` and `relevance` still list every anchor.
 - **Faster pull request reports**. When `ply diff` builds drift evidence for `--format json` or `--summary-out`, it shares a Git process for ordinary file reads and parses each base source path at most once across all anchors. In a generated Rust repository with 1,000 edits and 200 function moves (1,400 changed files in total), the JSON report used 9 Git processes, down from 1,423 in 0.1.1.
 
 ## 0.1.1 (2026-12-16)

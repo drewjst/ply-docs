@@ -71,6 +71,11 @@ def candidate(d, reason, current=True):
     }
 
 
+def within(room):
+    """Whether a slice's body fits in `room` tokens."""
+    return lambda part: part["approx_tokens"] <= room
+
+
 class Metric(unittest.TestCase):
     def test_an_anchor_counts_only_when_its_text_is_in_the_slice(self):
         # A count of slices would score a slice of the wrong section as a
@@ -178,7 +183,7 @@ class Sections(unittest.TestCase):
         both = "# Pay\n[[sym:a]]\n## Rules\nKeep cents.\n"
         d = doc("s", both + "## Rest\n" + "x" * 400, anchors=[anchor("a", 2)])
         entries = measure.anchoring(d, "anchors `a`")
-        cut = measure.cut(d, entries, measure.slice_sections, measure.tokens(both))
+        cut = measure.cut(d, entries, measure.slice_sections, within(measure.tokens(both)))
         self.assertEqual(cut["body"], both)
 
     def test_an_anchoring_section_inside_a_rule_section_can_fit_alone(self):
@@ -191,7 +196,7 @@ class Sections(unittest.TestCase):
         sections = measure.slice_sections(d, shape, entries)
         self.assertEqual([s["heading"] for s in sections], ["## Constraints", "### A"])
         self.assertEqual(measure.slice_body(d, shape, sections).count("[[sym:a]]"), 1)
-        part = measure.cut(d, entries, measure.slice_sections, 20)
+        part = measure.cut(d, entries, measure.slice_sections, within(20))
         self.assertEqual(part["body"], "# T\n## Constraints\n[ply: lines 3-3 omitted]\n### A\n[[sym:a]]\n")
 
     def test_an_outer_section_counts_the_anchors_inside_it(self):
@@ -439,11 +444,11 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("can't show the control", text)
 
     def test_frontmatter_links_are_not_text_delivered_in_the_body(self):
-        self.write("docs/specs/big.md", '---\nanchors: ["sym:alpha"]\n---\n## Details\n' + "x" * 400)
-        code, out, text = self.run_script("--budget", "50")
+        self.write("docs/specs/big.md", '---\nanchors: ["sym:alpha"]\n---\n## Details\n' + "x" * 2000)
+        code, out, text = self.run_script("--budget", "230")
         self.assertEqual(code, 0, text)
         today = out["files"]["src/lib.rs"]["today"]
-        self.assertEqual((today["anchors"], today["delivered"], today["tokens"]), (1, 0, 0))
+        self.assertEqual((today["anchors"], today["delivered"], today["pairs"]["none"]), (1, 0, 1))
 
     def test_rule_indent_and_crlf_match_the_slicers_body_and_cost(self):
         # Legal heading indentation and checkout line endings must not
@@ -453,13 +458,12 @@ class EndToEnd(unittest.TestCase):
                 body = ("# Big\n## Intro\n" + "history " * 200 + "\n" +
                         indent + "## Rules\nKeep cents.\n## Details\n[[sym:alpha]]\n")
                 self.write("docs/specs/big.md", body.replace("\n", newline))
-                code, out, text = self.run_script("--budget", "100", "--simulate")
+                code, out, text = self.run_script("--budget", "230", "--simulate")
                 self.assertEqual(code, 0, text)
                 f = out["files"]["src/lib.rs"]
                 self.assertEqual(f["simulated"]["delivered"], 1)
-                self.assertEqual(f["simulated"]["tokens"], measure.tokens(
-                    "# Big\n[ply: lines 2-3 omitted]\n" + indent +
-                    "## Rules\nKeep cents.\n## Details\n[[sym:alpha]]\n"))
+                self.assertEqual(f["simulated"]["pairs"]["all"], 1, text)
+                self.assertEqual(f["simulated"]["tokens"], f["printed_tokens"], text)
 
     def test_the_real_slicer_is_the_simulated_one(self):
         # Step 3 measures the slicer through the simulation, so the two must
@@ -476,11 +480,37 @@ class EndToEnd(unittest.TestCase):
     def test_rule_only_delivery_cannot_excuse_a_winning_control(self):
         # The rules consume the available room. The wrong slicer can give
         # the agent an anchor that neither the real nor unsliced fill did.
-        self.write("docs/specs/big.md", "# Pay\n## Detail\n[[sym:alpha]] plus twenty letters here\n"
-                   "## Rules\nDo pay\n## Else\n" + "tail " * 400)
-        code, _, text = self.run_script("--budget", "14", "--simulate")
+        self.write("docs/specs/big.md", "# Pay\n## Detail\n[[sym:alpha]] " + "word " * 40 +
+                   "\n## Rules\n" + "Do pay. " * 25 + "\n## Else\n" + "tail " * 400)
+        code, _, text = self.run_script("--budget", "190", "--simulate")
         self.assertEqual(code, 1, text)
+        self.assertIn("Anchoring anchors delivered | 0 of 1 | 0 of 1 | 1 of 1 |", text)
         self.assertIn("known-wrong control delivers", text)
+
+    def test_the_simulation_counts_what_the_binary_prints(self):
+        # The budget is the size of the printed bundle. A simulation that
+        # counted the docs alone would fill bundles that no binary prints.
+        # The budgets go from a list of omitted docs alone to every doc whole.
+        self.write("docs/specs/more.md",
+                   "---\nkind: spec\nstatus: proposed\n---\n# More\n\n## Rules\n\nOne.\n\n"
+                   "## Beta\n\n[[sym:beta]] %s\n\n## Rest\n\n%s\n" % ("b " * 200, "r " * 200))
+        kinds = set()
+        for budget in range(60, 1400, 45):
+            code, out, text = self.run_script("--budget", str(budget))
+            self.assertEqual(code, 0, text)
+            f = out["files"]["src/lib.rs"]
+            self.assertEqual(f["today"]["tokens"], f["printed_tokens"], budget)
+            real = measure.context(os.environ["PLY"], self.root, "src/lib.rs", budget)
+            docs = measure.load_docs(os.environ["PLY"], self.root)
+            full = measure.context(os.environ["PLY"], self.root, "src/lib.rs", measure.ALL_FIT)
+            price = measure.price_of(os.environ["PLY"], self.root, "src/lib.rs", full)
+            self.assertIsInstance(price, measure.Printed)
+            again, used = measure.simulate(measure.candidates_of(full, docs), docs, budget,
+                                           measure.slice_sections, price)
+            self.assertEqual(measure.delivered(again), measure.delivered(real["slices"]), budget)
+            self.assertEqual(used, real["tokens_used"], budget)
+            kinds.add(tuple(s["partial"] for s in again))
+        self.assertGreaterEqual(len(kinds), 4, kinds)
 
     def test_a_doc_that_fits_is_delivered_whole(self):
         code, out, text = self.run_script("--simulate")

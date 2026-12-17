@@ -62,15 +62,15 @@ def tokens(text):
 
 
 def ply(binary, root, args, ok=(0,)):
-    proc = subprocess.run(
-        [binary] + args + ["--root", root], capture_output=True, text=True
-    )
+    proc = subprocess.run([binary] + args + ["--root", root], capture_output=True)
+    # Not text mode, which would turn a doc's CRLF into LF and change its size.
+    out, err = proc.stdout.decode("utf-8"), proc.stderr.decode("utf-8", "replace")
     if proc.returncode not in ok:
         raise Fail(
             "`%s %s` exited with %d: %s"
-            % (binary, " ".join(args), proc.returncode, proc.stderr.strip())
+            % (binary, " ".join(args), proc.returncode, err.strip())
         )
-    return proc.stdout
+    return out
 
 
 def code_roots(root):
@@ -279,6 +279,112 @@ def first_section(doc, shape, entries):
     return shape["sections"][:1]
 
 
+# ---------------------------------------------------------------- the price
+
+
+def outermost(sections):
+    """The sections that no other one holds, in the doc's order."""
+    return sorted((s for s in sections
+                   if not any(o is not s and o["start"] <= s["start"] and s["end"] <= o["end"]
+                              for o in sections)), key=lambda s: s["start"])
+
+
+def line_ranges(spans):
+    """`14-66, 74-86`: adjacent ranges merged, and at most 10 named."""
+    merged = []
+    for start, end in spans:
+        if merged and merged[-1][1] + 1 >= start:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return capped(["%d-%d" % tuple(r) for r in merged], 10, ", ")
+
+
+def capped(items, shown, sep):
+    more = ["and %d more" % (len(items) - shown)] if len(items) > shown else []
+    return sep.join(items[:shown] + more)
+
+
+class Bodies:
+    """What the budget counted before it counted headers: the docs' bodies."""
+
+    def used(self, taken, budget):
+        return sum(s["approx_tokens"] for s in taken.values())
+
+
+class Printed:
+    """The size of the Markdown that `ply context` prints for a bundle.
+
+    The text around each doc comes from two of the binary's own bundles, so
+    that only the parts that depend on a cut are written here: one bundle in
+    which every doc fits, and one with no room, which lists them all.
+    """
+
+    def __init__(self, full, full_text, none, none_text):
+        self.headers = {}
+        at = full_text.index("\n---\n") + 1 if full["slices"] else len(full_text)
+        self.head = full_text[:at]
+        for s in full["slices"]:
+            end = full_text.index("\n\n", at) + 1
+            self.headers[s["doc_id"]] = full_text[at:end]
+            at = end + 1 + len(s["body"].strip()) + 2
+        lines = none_text[none_text.rfind("\n## Omitted: "):].split("\n\n")
+        lines = lines[1].splitlines(True) if none["omitted"] else []
+        if len(lines) != len(none["omitted"]):
+            raise Fail("the list of omitted docs has %d lines for %d docs"
+                       % (len(lines), len(none["omitted"])))
+        # The last line lost its line break to the split.
+        self.lines = {o["doc_id"]: line.rstrip("\n") + "\n"
+                      for o, line in zip(none["omitted"], lines)}
+
+    def block(self, s):
+        header = self.headers[s["doc_id"]]
+        if s["partial"]:
+            dropped = capped(["`%s`, lines %d-%d" % ((d["heading"] or "the lead").strip(), *span)
+                              for d, span in s["dropped"]], 3, "; ")
+            header += (
+                "- **Partial:** lines %s, about %d of %d tokens%s. The rest of the doc isn't in "
+                "this bundle and can still apply.\n"
+                % (line_ranges(s["kept"]), s["approx_tokens"], s["doc_tokens"],
+                   ". Not included: " + dropped if dropped else ""))
+        return header + "\n" + s["body"].strip() + "\n\n"
+
+    def used(self, taken, budget):
+        omitted = "".join(line for doc_id, line in self.lines.items() if doc_id not in taken)
+        partial = any(s["partial"] for s in taken.values())
+        rest = "".join(self.block(s) for s in taken.values())
+        if partial or omitted:
+            rest += "---\n"
+        if omitted:
+            rest += "## Omitted: docs left out of this bundle\n\n%s\n" % omitted
+        read = {(True, True): "Read an omitted doc, or the rest of a partial one,",
+                (False, True): "Read an omitted doc",
+                (True, False): "Read the rest of a partial doc"}.get((partial, bool(omitted)))
+        if read:
+            rest += read + " before you change code that it might govern.\n"
+        # The head states the size, so it's part of what it measures.
+        used = 0
+        while True:
+            head = re.sub(r"\(\d+ / \d+ tokens", "(%d / %d tokens" % (used, budget), self.head, count=1)
+            if used > budget:
+                head = head.replace("\n\n", (
+                    "\n\n> Over budget: this bundle is %d tokens. Ply never drops a binding doc that "
+                    "governs these files, or the list of docs that it leaves out.\n\n" % used), 1)
+            again = tokens(head + rest)
+            if again == used:
+                return used
+            used = again
+
+
+def price_of(binary, root, path, full):
+    """How `binary` counts a bundle's size, which its own count shows."""
+    full_text = context(binary, root, path, ALL_FIT, markdown=True)
+    if not full["slices"] or full["tokens_used"] != tokens(full_text):
+        return Bodies()
+    return Printed(full, full_text, context(binary, root, path, 0),
+                   context(binary, root, path, 0, markdown=True))
+
+
 # ---------------------------------------------------------------- the fill
 
 
@@ -287,8 +393,8 @@ def whole(doc):
             "approx_tokens": doc["approx_tokens"]}
 
 
-def cut(doc, entries, slicer, room):
-    """The slice of a doc that fits in `room` tokens, or None.
+def cut(doc, entries, slicer, fits):
+    """The slice of a doc for which `fits` is true, or None.
 
     It holds every section that the slicer picks if they all fit. If not, it
     adds them one at a time, in the slicer's order, and skips each one that
@@ -296,45 +402,57 @@ def cut(doc, entries, slicer, room):
     """
     shape = outline(doc["body"])
     sections = slicer(doc, shape, entries)
-    picked = []
-    if sections and tokens(slice_body(doc, shape, sections)) <= room:
-        picked = sections
-    else:
-        for s in sections:
-            if tokens(slice_body(doc, shape, picked + [s])) <= room:
-                picked.append(s)
-    if not picked:
+    offset = doc["body_line_offset"]
+
+    def part(picked):
+        body = slice_body(doc, shape, picked)
+        kept = outermost(picked)
+        dropped = outermost([s for s in sections if not any(
+            k["start"] <= s["start"] and s["end"] <= k["end"] for k in kept)])
+        span = lambda s: (s["start"] + offset, s["end"] + offset)
+        return {"doc_id": doc["id"], "body": body, "partial": True, "approx_tokens": tokens(body),
+                "doc_tokens": doc["approx_tokens"], "kept": [span(s) for s in kept],
+                "dropped": [(s, span(s)) for s in dropped]}
+
+    if not sections:
         return None
-    body = slice_body(doc, shape, picked)
-    return {"doc_id": doc["id"], "body": body, "partial": True, "approx_tokens": tokens(body)}
+    if fits(part(sections)):
+        return part(sections)
+    picked = []
+    for s in sections:
+        if fits(part(picked + [s])):
+            picked.append(s)
+    return part(picked) if picked else None
 
 
-def simulate(candidates, docs, budget, slicer):
+def simulate(candidates, docs, budget, slicer, price=None):
     """The fill in "Ranking and budget order": two rounds, current docs and
     then the rest, each with a pass of whole docs and then a pass of slices.
 
-    With no slicer it is today's fill, which must reproduce the real bundle.
+    With no slicer it is the fill from before slices. `price` says how the
+    binary counts a bundle's size.
     """
-    used = 0
+    price = price or Bodies()
     taken = {}
+
+    def fits(part):
+        return price.used(dict(taken, **{part["doc_id"]: part}), budget) <= budget
+
+    everything = {c["doc_id"]: whole(docs[c["doc_id"]]) for c in candidates}
+    if price.used(everything, budget) <= budget:
+        taken = everything
     first = [c for c in candidates if c["required"] or c["current"]]
     second = [c for c in candidates if not (c["required"] or c["current"])]
     for rnd in (first, second):
-        aside = []
         for c in rnd:
-            doc = docs[c["doc_id"]]
-            if c["required"] or used + doc["approx_tokens"] <= budget:
-                used += doc["approx_tokens"]
-                taken[c["doc_id"]] = whole(doc)
-            else:
-                aside.append(c)
-        for c in aside if slicer else ():
-            if c["sliceable"] and c["entries"]:
-                part = cut(docs[c["doc_id"]], c["entries"], slicer, budget - used)
+            if c["required"] or fits(everything[c["doc_id"]]):
+                taken[c["doc_id"]] = everything[c["doc_id"]]
+        for c in rnd if slicer else ():
+            if c["doc_id"] not in taken and c["sliceable"] and c["entries"]:
+                part = cut(docs[c["doc_id"]], c["entries"], slicer, fits)
                 if part:
-                    used += part["approx_tokens"]
                     taken[c["doc_id"]] = part
-    return [taken[c["doc_id"]] for c in candidates if c["doc_id"] in taken], used
+    return [taken[c["doc_id"]] for c in candidates if c["doc_id"] in taken], price.used(taken, budget)
 
 
 def delivered(slices):
@@ -466,12 +584,15 @@ def measure(args):
             cands = candidates_of(full, docs)
             # A binary that slices writes `partial` on every slice.
             slices = any("partial" in s for s in full["slices"])
-            again, used = simulate(cands, docs, budget, slice_sections if slices else None)
+            price = price_of(args.ply, root, path, full)
+            again, used = simulate(cands, docs, budget, slice_sections if slices else None, price)
             if delivered(again) != delivered(real["slices"]) or used != real["tokens_used"]:
                 raise Fail("%s: the simulated fill doesn't reproduce the bundle" % path)
             for key, slicer in (("unsliced", None), ("simulated", slice_sections),
                                 ("control", first_section)):
-                f[key] = score(pairs, simulate(cands, docs, budget, slicer)[0])
+                filled, used = simulate(cands, docs, budget, slicer, price)
+                f[key] = score(pairs, filled)
+                f[key]["tokens"] = used
         per_file[path] = f
     return {"root": root, "budget": budget, "per_file": per_file, "docs": docs}
 

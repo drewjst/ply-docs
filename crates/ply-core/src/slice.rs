@@ -247,21 +247,24 @@ impl Plan<'_> {
         let missing: Vec<&Candidate> = (self.parts.iter())
             .filter(|c| !kept.iter().any(|k| k.part.holds(&c.part)))
             .collect();
-        let mut outer = Self::outer(&missing);
-        outer.sort_by_key(|c| c.part.start);
-        outer.into_iter().map(|c| self.section(c)).collect()
+        (Self::outer(&missing).into_iter())
+            .map(|c| self.section(c))
+            .collect()
     }
 
     /// The chosen parts that no other chosen part holds, in the doc's order.
     fn outer<'p>(chosen: &[&'p Candidate]) -> Vec<&'p Candidate> {
-        let mut outer: Vec<&Candidate> = (chosen.iter().copied())
-            .filter(|c| {
-                !chosen
-                    .iter()
-                    .any(|o| o.part != c.part && o.part.holds(&c.part))
-            })
-            .collect();
-        outer.sort_by_key(|c| c.part.start);
+        let mut outer = chosen.to_vec();
+        outer.sort_by_key(|c| (c.part.start, std::cmp::Reverse(c.part.end)));
+        // An earlier part that ends at this one's end or later holds it.
+        let mut end = None;
+        outer.retain(|c| {
+            let outside = end.is_none_or(|end| c.part.end > end);
+            if outside {
+                end = Some(c.part.end);
+            }
+            outside
+        });
         outer
     }
 
@@ -292,33 +295,41 @@ impl Plan<'_> {
         out
     }
 
-    /// The slice that fits in `room` tokens: every part if they all fit, or
-    /// else the parts that fit when they are added one at a time in the
-    /// plan's order. `None` when no part fits.
-    pub(crate) fn cut(&self, room: usize) -> Option<Cut> {
+    /// The slice that `fit` accepts: every part if it accepts them all, or
+    /// else the parts that it accepts when they are added one at a time in the
+    /// plan's order. `None` when it accepts no part.
+    ///
+    /// `fit` gets the whole cut and not its size, because the header that the
+    /// bundle prints depends on which parts the cut holds and drops.
+    pub(crate) fn cut<T>(&self, mut fit: impl FnMut(Cut) -> Option<T>) -> Option<T> {
+        if self.parts.is_empty() {
+            return None;
+        }
         let all: Vec<&Candidate> = self.parts.iter().collect();
-        let mut chosen = Vec::new();
-        if !all.is_empty() && tokens(&self.body(&all)) <= room {
-            chosen = all;
-        } else {
+        let mut best = fit(self.cut_of(&all));
+        if best.is_none() {
+            let mut chosen = Vec::new();
             for c in &self.parts {
                 chosen.push(c);
-                if tokens(&self.body(&chosen)) > room {
-                    chosen.pop();
+                match fit(self.cut_of(&chosen)) {
+                    Some(fits) => best = Some(fits),
+                    None => {
+                        chosen.pop();
+                    }
                 }
             }
         }
-        if chosen.is_empty() {
-            return None;
-        }
-        let body = self.body(&chosen);
-        let outer = Self::outer(&chosen);
-        let dropped = self.missing(&outer);
-        Some(Cut {
+        best
+    }
+
+    fn cut_of(&self, chosen: &[&Candidate]) -> Cut {
+        let body = self.body(chosen);
+        let outer = Self::outer(chosen);
+        Cut {
             approx_tokens: tokens(&body),
+            dropped: self.missing(&outer),
             kept: outer.into_iter().map(|c| self.section(c)).collect(),
-            dropped,
             body,
-        })
+        }
     }
 }
