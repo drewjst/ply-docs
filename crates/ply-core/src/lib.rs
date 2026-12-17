@@ -1,4 +1,5 @@
 mod atomic_write;
+mod bundle;
 pub mod code_roots;
 pub mod config;
 pub mod config_diff;

@@ -148,6 +148,8 @@ exclude_kinds = ["scratch"]
 always_include_kinds = ["invariant", "contract"]
 ```
 
+`default_token_budget` is the most that `ply context` prints for one call, in tokens of 4 bytes, with its headers and its list of omitted docs. A binding doc that anchors a target file is always whole, and every omitted doc is listed, so these can exceed the budget, and the bundle then says so. To set the budget for one call, use `--budget`.
+
 `exclude_kinds` leaves docs of those kinds out of `ply context`, except binding docs. If you take `invariant` or `contract` out of `always_include_kinds`, a binding doc of that kind that doesn't anchor the target file is listed as omitted, without its text.
 
 A doc with the status `draft`, `proposed`, or `stale` isn't in force, so it comes after every current doc in `ply context`. The exception is a binding doc that anchors the target file, which is always included, with its status. To work on a proposal, select it with `--change`.
