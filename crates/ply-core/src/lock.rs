@@ -19,9 +19,12 @@
 //! everything that a change re-acknowledged.
 //!
 //! The file is JSON Lines, sorted, with one record per line, so that two
-//! branches that touch different anchors merge without a conflict.
+//! branches that touch different anchors merge without a conflict. Each binding
+//! doc and each anchor has one record, and [`parse_lock`] refuses a lock that
+//! holds more than one for the same key: see [`DuplicateRecord`].
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
@@ -195,14 +198,94 @@ impl Lock {
     }
 }
 
+/// A key that more than one line of a lock holds a record for.
+///
+/// `ply ack` writes one record for each binding doc and each anchor. A hand
+/// edit, or a merge that keeps both sides of a conflict in the lock, can add
+/// another. Ply can't tell which of them someone acknowledged, and a reader
+/// that kept one of them would hide the drift that the other reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateRecord {
+    /// ID of the doc that the records belong to.
+    pub doc: String,
+    /// The anchor, or `None` for the records of a binding doc's text.
+    pub anchor: Option<String>,
+    /// Every line that holds a record for the key, counted from 1, in order.
+    pub lines: Vec<usize>,
+}
+
+impl fmt::Display for DuplicateRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let numbers: Vec<String> = self.lines.iter().map(ToString::to_string).collect();
+        let lines = match numbers.split_last() {
+            Some((last, rest)) if rest.len() > 1 => format!("{}, and {last}", rest.join(", ")),
+            _ => numbers.join(" and "),
+        };
+        match &self.anchor {
+            Some(anchor) => write!(
+                f,
+                "lines {lines} hold records for anchor `{anchor}` of doc `{}`",
+                self.doc
+            ),
+            None => write!(
+                f,
+                "lines {lines} hold records for binding doc `{}`",
+                self.doc
+            ),
+        }
+    }
+}
+
+/// Reads a lock file.
+///
+/// # Errors
+///
+/// Returns an error if a line isn't a lock record, if the header is missing or
+/// names a version that this build doesn't read, or if more than one line
+/// holds a record for the same binding doc or anchor. For a key with more than
+/// one record, the error names the lines and says how to fix the file. `ply
+/// ack` refuses such a lock too: Ply can't say what an acknowledgment accepts
+/// when the lock holds two versions of what was accepted before.
 pub fn parse_lock(raw: &str) -> Result<LockState> {
+    let (state, duplicates) = parse_lock_skipping_duplicates(raw)?;
+    let Some(first) = duplicates.first() else {
+        return Ok(state);
+    };
+    let others = match duplicates.len() - 1 {
+        0 => String::new(),
+        1 => "; 1 other key also has more than one record".to_string(),
+        n => format!("; {n} other keys also have more than one record"),
+    };
+    bail!(
+        "{first}, so Ply can't tell which one was acknowledged; delete those lines, review the doc, and run `ply ack {}`{others}",
+        first.doc
+    )
+}
+
+/// Reads a lock as [`parse_lock`] does, except that each key that more than one
+/// line holds a record for is left out of the lock and returned, instead of
+/// failing the read.
+///
+/// `ply diff` reads the lock of the base commit this way. A change can't edit
+/// that lock, so failing would also fail the change that fixes it. An anchor
+/// that the base holds no record for lists the change's own record as new, which
+/// shows a reviewer what the change acknowledged. A doc that is returned here was
+/// binding, so `ply diff` reports its text as edited or removed, and not as new.
+///
+/// # Errors
+///
+/// Returns an error for every other problem that [`parse_lock`] reports.
+pub fn parse_lock_skipping_duplicates(raw: &str) -> Result<(LockState, Vec<DuplicateRecord>)> {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
         if value.get("version").is_some() && value.get("entries").is_some() {
-            return Ok(LockState::Legacy);
+            return Ok((LockState::Legacy, Vec::new()));
         }
     }
 
     let mut lock = Lock::default();
+    let mut doc_lines: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut bind_lines: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut file_lines: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     let mut saw_header = false;
     for (idx, line) in raw.lines().enumerate() {
         if line.trim().is_empty() {
@@ -223,22 +306,60 @@ pub fn parse_lock(raw: &str) -> Result<LockState> {
             }
             _ if !saw_header => bail!("lock is missing its `ply_lock` header line"),
             Line::Doc { doc, text, rules } => {
+                doc_lines.entry(doc.clone()).or_default().push(idx + 1);
                 lock.docs.insert(doc, DocRecord { text, rules });
             }
             Line::Bind(record) => {
-                lock.binds
-                    .insert((record.doc.clone(), record.anchor.clone()), record);
+                let key = (record.doc.clone(), record.anchor.clone());
+                bind_lines.entry(key.clone()).or_default().push(idx + 1);
+                lock.binds.insert(key, record);
             }
             Line::File(record) => {
-                lock.files
-                    .insert((record.doc.clone(), record.anchor.clone()), record);
+                let key = (record.doc.clone(), record.anchor.clone());
+                file_lines.entry(key.clone()).or_default().push(idx + 1);
+                lock.files.insert(key, record);
             }
         }
     }
     if !saw_header {
         bail!("lock is missing its `ply_lock` header line");
     }
-    Ok(LockState::Loaded(lock))
+
+    let mut duplicates = Vec::new();
+    for (doc, lines) in doc_lines {
+        if lines.len() > 1 {
+            lock.docs.remove(&doc);
+            duplicates.push(DuplicateRecord {
+                doc,
+                anchor: None,
+                lines,
+            });
+        }
+    }
+    take_duplicates(bind_lines, &mut lock.binds, &mut duplicates);
+    take_duplicates(file_lines, &mut lock.files, &mut duplicates);
+    duplicates.sort_by_key(|d| d.lines[0]);
+    Ok((LockState::Loaded(lock), duplicates))
+}
+
+/// Moves each `(doc, anchor)` key that more than one line holds out of
+/// `records` and into `duplicates`.
+fn take_duplicates<R>(
+    lines: BTreeMap<(String, String), Vec<usize>>,
+    records: &mut BTreeMap<(String, String), R>,
+    duplicates: &mut Vec<DuplicateRecord>,
+) {
+    for (key, lines) in lines {
+        if lines.len() > 1 {
+            records.remove(&key);
+            let (doc, anchor) = key;
+            duplicates.push(DuplicateRecord {
+                doc,
+                anchor: Some(anchor),
+                lines,
+            });
+        }
+    }
 }
 
 pub fn load_lock(repo_root: &Path) -> Result<LockState> {
@@ -1482,5 +1603,36 @@ mod tests {
         assert!(next.docs.contains_key("inv/a"));
         assert!(!next.docs.contains_key("inv/b"));
         assert!(!next.binds.keys().any(|(d, _)| d == "inv/b"));
+    }
+
+    /// Someone fixes the file by deleting the lines that the error names. A
+    /// line that it leaves out stays in the lock as the only record, and then
+    /// passes for the acknowledged one.
+    #[test]
+    fn the_error_names_every_line_and_counts_the_other_keys() {
+        let bind = |body: &str| {
+            format!(r#"{{"bind":"inv/a","anchor":"sym:f","symbol":"f","sig":"s","body":"{body}"}}"#)
+        };
+        let doc = |id: &str| format!(r#"{{"doc":"{id}","text":"t"}}"#);
+        let mut lines = vec![r#"{"ply_lock":5}"#.to_string()];
+        lines.extend([bind("1"), bind("2"), doc("inv/a"), bind("3"), doc("inv/a")]);
+        let error = |lines: &[String]| parse_lock(&lines.join("\n")).unwrap_err().to_string();
+
+        let two_keys = error(&lines);
+        assert!(
+            two_keys.starts_with("lines 2, 3, and 5 hold records for anchor `sym:f`"),
+            "{two_keys}"
+        );
+        assert!(
+            two_keys.ends_with("; 1 other key also has more than one record"),
+            "{two_keys}"
+        );
+
+        lines.extend([doc("inv/b"), doc("inv/b")]);
+        let three_keys = error(&lines);
+        assert!(
+            three_keys.ends_with("; 2 other keys also have more than one record"),
+            "{three_keys}"
+        );
     }
 }

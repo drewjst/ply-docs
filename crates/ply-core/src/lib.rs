@@ -26,7 +26,8 @@ pub use graph::{
 };
 pub use lock::{
     build_lock, build_scoped_lock, diff_locks, file_content_hash, load_lock, parse_lock,
-    write_lock_atomic, BindRecord, DocRecord, FileRecord, Lock, LockDiff, LockState, LOCK_PATH,
+    parse_lock_skipping_duplicates, write_lock_atomic, BindRecord, DocRecord, DuplicateRecord,
+    FileRecord, Lock, LockDiff, LockState, LOCK_PATH,
 };
 pub use model::{Anchor, AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 pub use parser::{

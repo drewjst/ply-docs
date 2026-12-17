@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ply_core::lock::{parse_lock, BindRecord, DocRecord, FileRecord, Lock, LockState};
+use ply_core::lock::{
+    parse_lock, parse_lock_skipping_duplicates, BindRecord, DocRecord, DuplicateRecord, FileRecord,
+    Lock, LockState,
+};
 use ply_core::parser::{parse_anchor_token, parse_document_str};
 use ply_core::render::{BEGIN_MARKER, END_MARKER};
 use ply_core::sources::glob_matches;
@@ -327,6 +330,131 @@ fn every_lock_reads_back_as_written() {
         let read = parse_lock(&text).unwrap_or_else(|e| panic!("{e:#}: {text}"));
         assert_eq!(read, LockState::Loaded(lock), "{text}");
     }
+}
+
+// The helper sits in a `cfg(test)` module so that the workspace lint that bans
+// `expect` in shipped code treats it as test code.
+#[cfg(test)]
+mod lock_line {
+    use ply_core::lock::Lock;
+
+    /// A lock line: the field that holds its hash, its doc ID, and its anchor,
+    /// which a doc record has none of.
+    pub struct LockLine {
+        pub hash_field: &'static str,
+        pub doc: String,
+        pub anchor: Option<String>,
+    }
+
+    impl LockLine {
+        pub fn read(line: &str) -> (Self, serde_json::Value) {
+            let record: serde_json::Value = serde_json::from_str(line).expect("a record");
+            let hash_field = ["text", "body", "content"]
+                .into_iter()
+                .find(|f| record.get(*f).is_some())
+                .expect("a hash");
+            let text = |name: &str| record.get(name).and_then(|v| v.as_str()).map(String::from);
+            let (doc, anchor) = match text("doc") {
+                Some(doc) => (doc, None),
+                None => (text("bind").expect("a doc ID"), text("anchor")),
+            };
+            let line = Self {
+                hash_field,
+                doc,
+                anchor,
+            };
+            (line, record)
+        }
+
+        /// `lock` without the record that this line holds.
+        pub fn removed_from(&self, lock: &Lock) -> Lock {
+            let mut lock = lock.clone();
+            let key = (self.doc.clone(), self.anchor.clone().unwrap_or_default());
+            match self.hash_field {
+                "text" => drop(lock.docs.remove(&self.doc)),
+                "body" => drop(lock.binds.remove(&key)),
+                _ => drop(lock.files.remove(&key)),
+            }
+            lock
+        }
+    }
+}
+
+use lock_line::LockLine;
+
+/// A lock holds one record for each binding doc and each anchor. Another
+/// record for the same key, from a hand edit or a merge that kept both sides of
+/// a conflict, is refused wherever it is and whatever it holds: reading either
+/// one would let the order of the lines decide whether drift is reported. A
+/// lock without one reads as before.
+#[test]
+fn a_second_record_for_a_key_is_refused_wherever_it_is() {
+    let mut rng = Rng::new(0x5eed_0007);
+    let mut refused = 0;
+    for _ in 0..2_000 {
+        let lock = random_lock(&mut rng);
+        let text = lock.render().expect("renders");
+        let (read, duplicates) = parse_lock_skipping_duplicates(&text).expect("reads");
+        assert_eq!(read, LockState::Loaded(lock.clone()), "{text}");
+        assert!(duplicates.is_empty(), "{text}");
+
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        if lines.len() < 2 {
+            continue;
+        }
+        // Line 0 is the header.
+        let original = 1 + rng.below(lines.len() - 1);
+        // The copy holds another hash, as a hand edit or the other side of a
+        // merge would write it, or the same one.
+        let (record, mut copy) = LockLine::read(&lines[original]);
+        if rng.below(4) > 0 {
+            let other = format!("{}0", copy[record.hash_field].as_str().expect("a string"));
+            copy[record.hash_field] = other.into();
+        }
+        let copy = copy.to_string();
+        let at = 1 + rng.below(lines.len());
+        lines.insert(at, copy);
+        let mut expected = if at <= original {
+            vec![at + 1, original + 2]
+        } else {
+            vec![original + 1, at + 1]
+        };
+        expected.sort_unstable();
+        let damaged = lines.join("\n");
+
+        let err = parse_lock(&damaged).expect_err(&damaged);
+        let message = format!("{err:#}");
+        let doc = &record.doc;
+        let named = match &record.anchor {
+            Some(anchor) => format!("anchor `{anchor}` of doc `{doc}`"),
+            None => format!("binding doc `{doc}`"),
+        };
+        let lines_named = format!(
+            "lines {} and {} hold records for {named}",
+            expected[0], expected[1]
+        );
+        assert!(message.starts_with(&lines_named), "{message}\n{damaged}");
+
+        // Read leniently, the record is left out and everything else is as
+        // written.
+        let (read, duplicates) = parse_lock_skipping_duplicates(&damaged).expect("reads");
+        assert_eq!(
+            read,
+            LockState::Loaded(record.removed_from(&lock)),
+            "{damaged}"
+        );
+        assert_eq!(
+            duplicates,
+            vec![DuplicateRecord {
+                doc: record.doc.clone(),
+                anchor: record.anchor.clone(),
+                lines: expected
+            }],
+            "{damaged}"
+        );
+        refused += 1;
+    }
+    assert!(refused > 1_000, "only {refused} locks had a record to copy");
 }
 
 /// A lock with a merge conflict or a bad hand edit is an error that names the

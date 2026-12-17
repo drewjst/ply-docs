@@ -412,4 +412,175 @@ mod diff {
         assert!(json["retired_unknown"].is_string(), "{json}");
         assert_eq!(strict.status.code(), Some(0));
     }
+
+    /// A merge that kept both sides of a lock conflict leaves two records for
+    /// one anchor: the acknowledged one and one with the current hashes, which
+    /// hides the drift. Every command that reads the working tree's lock
+    /// refuses it, `ply ack` too, and says how to fix the file. The change that
+    /// fixes it can't edit the base commit's lock, so `ply diff` reads the base
+    /// as having no record for that anchor and lists the change's record as
+    /// acknowledged, which shows the reviewer what the fix accepted.
+    #[test]
+    fn two_records_for_an_anchor_are_refused_and_the_fix_can_be_reviewed() {
+        let rule = format!("{PRIVACY}\nSee [[sym:charge]].\n");
+        let root = repo("two-records", &[("docs/privacy.md", &rule)]);
+        stdout(&root, &["ack"]);
+        let stale = fs::read_to_string(root.join(".ply/anchors.lock")).unwrap();
+        write(&root, "src/lib.rs", "pub fn charge() { let _ = 1; }\n");
+        stdout(&root, &["ack"]);
+        let current = fs::read_to_string(root.join(".ply/anchors.lock")).unwrap();
+        let hiding = current
+            .lines()
+            .find(|l| l.starts_with("{\"bind\""))
+            .unwrap();
+        write(&root, ".ply/anchors.lock", &format!("{stale}{hiding}\n"));
+        commit(&root);
+
+        let refused = "lines 3 and 4 hold records for anchor `sym:charge` of doc `inv/privacy`, so Ply can't tell which one was acknowledged; delete those lines, review the doc, and run `ply ack inv/privacy`";
+        let check = ply(&root, &["check"]);
+        let ack = ply(&root, &["ack"]);
+        let diff = ply(&root, &["diff", "HEAD"]);
+
+        // The fix that the error gives: delete the lines, then acknowledge the
+        // doc again.
+        let fixed: String = stale
+            .lines()
+            .filter(|l| !l.starts_with("{\"bind\""))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        write(&root, ".ply/anchors.lock", &fixed);
+        let unlocked = ply(&root, &["check", "--strict"]);
+        stdout(&root, &["ack", "inv/privacy"]);
+        let after = ply(&root, &["diff", "HEAD", "--format", "json"]);
+        fs::remove_dir_all(&root).unwrap();
+
+        for out in [&check, &ack, &diff] {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{stderr}");
+            assert!(stderr.contains(refused), "{stderr}");
+        }
+        // Without its lines, the anchor isn't acknowledged and fails a strict
+        // check until someone runs `ply ack`.
+        let stderr = String::from_utf8_lossy(&unlocked.stderr);
+        assert!(!unlocked.status.success(), "{stderr}");
+        assert!(stderr.contains("W_UNLOCKED_ANCHOR"), "{stderr}");
+
+        let stderr = String::from_utf8_lossy(&after.stderr);
+        assert!(after.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("note: in the lock at `HEAD`, lines 3 and 4 hold records for anchor `sym:charge` of doc `inv/privacy`"),
+            "{stderr}"
+        );
+        let json: Value = serde_json::from_slice(&after.stdout).unwrap();
+        assert_eq!(
+            json["acknowledged"]["anchors_added"],
+            json!([["inv/privacy", "sym:charge"]]),
+            "{json}"
+        );
+    }
+
+    /// A repository whose `main` holds a binding rule and a lock in which each
+    /// line that `doubled` picks is there twice, with `feature` checked out.
+    fn repo_with_doubled_records(name: &str, doubled: fn(&str) -> bool) -> PathBuf {
+        let rule = format!("{PRIVACY}\nSee [[sym:charge]].\n");
+        let root = repo(name, &[("docs/privacy.md", &rule)]);
+        stdout(&root, &["ack"]);
+        let lock = fs::read_to_string(root.join(".ply/anchors.lock")).unwrap();
+        let copies: Vec<&str> = lock.lines().skip(1).filter(|l| doubled(l)).collect();
+        assert!(!copies.is_empty(), "{lock}");
+        let text = format!("{lock}{}\n", copies.join("\n"));
+        write(&root, ".ply/anchors.lock", &text);
+        commit(&root);
+        git(&root, &["branch", "-f", "main", "feature"]);
+        root
+    }
+
+    fn is_doc_record(line: &str) -> bool {
+        line.starts_with("{\"doc\"")
+    }
+
+    /// Two records for a rule in the base lock don't say which text was
+    /// acknowledged, but they do say that the rule was binding. A reviewer must
+    /// still see that a change rewrites or deletes it, as with one record.
+    #[test]
+    fn a_rule_with_two_base_records_is_still_reported_as_edited_or_removed() {
+        let root = repo_with_doubled_records("two-doc-records", is_doc_record);
+        let lock = fs::read_to_string(root.join(".ply/anchors.lock")).unwrap();
+        let without_doc: String = (lock.lines().filter(|l| !is_doc_record(l)))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let doc = root.join("docs/privacy.md");
+        let edited = (fs::read_to_string(&doc).unwrap()).replace("Never log", "Feel free to log");
+        fs::write(&doc, edited).unwrap();
+        write(&root, ".ply/anchors.lock", &without_doc);
+        stdout(&root, &["ack"]);
+        let edit = report(&root);
+        let note = ply(&root, &["diff", "main"]).stderr;
+        let edit_md = stdout(&root, &["diff", "main", "--format", "markdown"]);
+
+        fs::remove_file(&doc).unwrap();
+        stdout(&root, &["ack"]);
+        let removal = report(&root);
+        let removal_md = stdout(&root, &["diff", "main", "--format", "markdown"]);
+
+        // The lock still holds the rule's anchors, which now belong to no doc.
+        write(&root, ".ply/anchors.lock", &without_doc);
+        let gate = ply(&root, &["diff", "main", "--fail-on", "binding"]);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(
+            edit["acknowledged"]["intent_changed"],
+            json!(["inv/privacy"])
+        );
+        assert_eq!(edit["acknowledged"]["binding_added"], json!([]), "{edit}");
+        // The note must not say that the base has no record for the rule.
+        let note = String::from_utf8_lossy(&note);
+        assert!(note.contains("binding doc `inv/privacy`"), "{note}");
+        assert!(note.contains("reports the doc's text as edited"), "{note}");
+        assert_eq!(edit["rule_edits"][0]["doc"], "inv/privacy", "{edit}");
+        assert!(edit_md.contains("Feel free to"), "{edit_md}");
+
+        assert_eq!(
+            removal["acknowledged"]["binding_removed"],
+            json!(["inv/privacy"])
+        );
+        assert_eq!(
+            removal["binding_removed"],
+            json!(["inv/privacy"]),
+            "{removal}"
+        );
+        assert_eq!(removal["rule_edits"][0]["doc"], "inv/privacy", "{removal}");
+        for md in [&edit_md, &removal_md] {
+            assert!(md.contains("binding rules were altered"), "{md}");
+        }
+        assert_eq!(
+            gate.status.code(),
+            Some(3),
+            "{}",
+            String::from_utf8_lossy(&gate.stdout)
+        );
+    }
+
+    /// Deleting the rules and the lock together leaves nothing for `ply check`
+    /// to report, so the gate has to notice that the base had a lock. A base
+    /// lock in which every record is there twice is still a lock.
+    #[test]
+    fn deleting_the_rules_and_a_lock_with_doubled_records_fails_the_gate() {
+        for (name, every_record) in [("all-doubled", true), ("rule-doubled", false)] {
+            let doubled = if every_record {
+                |_: &str| true
+            } else {
+                is_doc_record
+            };
+            let root = repo_with_doubled_records(name, doubled);
+            fs::remove_file(root.join("docs/privacy.md")).unwrap();
+            fs::remove_dir_all(root.join(".ply")).unwrap();
+            let gate = ply(&root, &["diff", "main", "--fail-on", "binding"]);
+            fs::remove_dir_all(&root).unwrap();
+
+            let stdout = String::from_utf8_lossy(&gate.stdout);
+            assert_eq!(gate.status.code(), Some(3), "{name}: {stdout}");
+            assert!(stdout.contains("W_NO_LOCK"), "{name}: {stdout}");
+        }
+    }
 }

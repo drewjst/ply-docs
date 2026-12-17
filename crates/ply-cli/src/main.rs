@@ -32,11 +32,11 @@ use base_files::{BaseReader, BaseSources};
 use ply_core::{
     build_lock, build_pr_report, build_scoped_lock, diff_locks, extract_doc_section, load_lock,
     other_source_folders, parse_document_str, parse_document_str_with, parse_document_with,
-    parse_lock, render_job_summary_markdown, render_pr_markdown_with, retired_docs,
-    root_source_files, unified_diff, unified_diff_paths, verify, write_lock_atomic, AnchorKind,
-    ChangedFiles, CompiledContext, Diagnostic, DriftEvidence, DriftStatus, Evidence, FailOn,
-    KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig, PrReport, RenderOptions, RuleEdit,
-    Severity, LOCK_PATH,
+    parse_lock_skipping_duplicates, render_job_summary_markdown, render_pr_markdown_with,
+    retired_docs, root_source_files, unified_diff, unified_diff_paths, verify, write_lock_atomic,
+    AnchorKind, ChangedFiles, CompiledContext, Diagnostic, DriftEvidence, DriftStatus,
+    DuplicateRecord, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig,
+    PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
 };
 
 /// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
@@ -739,7 +739,12 @@ fn resolve_base_commit(root: &Path, base: &str) -> Result<String> {
 }
 
 /// Reads the lock as it was at a git commit. A commit without a lock file is an empty baseline.
-fn lock_at_ref(root: &Path, commit: &str) -> Result<LockState> {
+///
+/// A key that more than one line of that lock holds a record for is left out
+/// and returned, and is not an error: the change can't edit the base's lock,
+/// and an error would also fail the change that fixes it. The working tree's
+/// lock is read with [`load_lock`], which refuses such a key.
+fn lock_at_ref(root: &Path, commit: &str) -> Result<(LockState, Vec<DuplicateRecord>)> {
     let show = git_command(root)
         .args(["show", "--end-of-options"])
         // `./` makes git resolve the path against `root`. Without it, git
@@ -749,9 +754,9 @@ fn lock_at_ref(root: &Path, commit: &str) -> Result<LockState> {
         .output()
         .context("failed to run git")?;
     if !show.status.success() {
-        return Ok(LockState::Missing);
+        return Ok((LockState::Missing, Vec::new()));
     }
-    parse_lock(&String::from_utf8_lossy(&show.stdout))
+    parse_lock_skipping_duplicates(&String::from_utf8_lossy(&show.stdout))
         .with_context(|| format!("failed to parse {LOCK_PATH} at `{commit}`"))
 }
 
@@ -1045,7 +1050,17 @@ fn build_diff_report_with_syms(
     let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
 
     let resolved_base = resolve_base_commit(root, base)?;
-    let old = match lock_at_ref(root, &resolved_base)? {
+    let (base_lock, base_duplicates) = lock_at_ref(root, &resolved_base)?;
+    for duplicate in &base_duplicates {
+        let effect = match duplicate.anchor {
+            Some(_) => "compares as if the base had no record for it",
+            None => "reports the doc's text as edited, or as removed if it has no record now",
+        };
+        eprintln!(
+            "note: in the lock at `{base}`, {duplicate}; Ply can't tell which one was acknowledged, so it {effect}"
+        );
+    }
+    let old = match base_lock {
         LockState::Loaded(lock) => lock,
         LockState::Missing => Lock::default(),
         LockState::Legacy => {
@@ -1065,7 +1080,11 @@ fn build_diff_report_with_syms(
     let mut verify_report = verify(root, &kg, &syms, &head_lock_state, &cfg);
     // Deleting an existing lock alongside removing every anchored/binding doc
     // leaves `lockable == 0` in `verify()`, which would otherwise bypass `FailOn`.
-    let base_had_lock = !old.docs.is_empty() || !old.binds.is_empty() || !old.files.is_empty();
+    // `old` leaves out the keys with more than one record, which a lock also held.
+    let base_had_lock = !old.docs.is_empty()
+        || !old.binds.is_empty()
+        || !old.files.is_empty()
+        || !base_duplicates.is_empty();
     if matches!(head_lock_state, LockState::Missing)
         && base_had_lock
         && !verify_report.has("W_NO_LOCK")
@@ -1099,8 +1118,21 @@ fn build_diff_report_with_syms(
         Err(err) => vec![config_not_compared(&format!("{err:#}"))],
     };
     verify_report.diagnostics.extend(weakened);
-    let lock_diff = diff_locks(&old, &new);
-    let base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
+    let mut lock_diff = diff_locks(&old, &new);
+    let mut base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
+    // Two records for a doc's text don't say which text was acknowledged, but
+    // they do say that the doc was binding. As a doc without a record, an
+    // edited rule would be reported as a new one, and a removed rule not at all.
+    for duplicate in base_duplicates.iter().filter(|d| d.anchor.is_none()) {
+        let doc = &duplicate.doc;
+        base_binding_docs.insert(doc.clone());
+        lock_diff.binding_added.retain(|added| added != doc);
+        if new.docs.contains_key(doc) {
+            lock_diff.intent_changed.push(doc.clone());
+        } else {
+            lock_diff.binding_removed.push(doc.clone());
+        }
+    }
     let evidence = if include_evidence {
         collect_drift_evidence(
             &kg,
