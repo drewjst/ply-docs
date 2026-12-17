@@ -1,0 +1,192 @@
+/* The header that the landing page and the docs site share, so a visitor sees
+   the same links on every page. The Pages workflow copies this file to the
+   site root, and scripts/site/build-docs.js copies it next to the docs page.
+   It sets its own colors and fonts, so it looks the same whatever the page
+   around it uses. Each page loads Space Grotesk, Inter, and JetBrains Mono.
+   scripts/site/header.test.js fails when the two pages' headers differ. */
+
+.site-header {
+  --sh-bg: light-dark(#f6f8fc, #07090e);
+  --sh-surface: light-dark(#ffffff, #0d111a);
+  --sh-text: light-dark(#0f172a, #f1f5f9);
+  --sh-muted: light-dark(#526075, #8f9db3);
+  --sh-border: light-dark(#d8dfe9, #1d2637);
+  --sh-border-strong: light-dark(#bcc7d8, #2d3950);
+  --sh-signal: light-dark(#e8590c, #fc6d26);
+  --sh-signal-soft: light-dark(rgba(232, 89, 12, 0.10), rgba(252, 109, 38, 0.14));
+  --sh-signal-border: light-dark(rgba(232, 89, 12, 0.30), rgba(252, 109, 38, 0.38));
+  --sh-focus: light-dark(#1d4ed8, #60a5fa);
+  --sh-display: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  --sh-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --sh-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  flex: none;
+  background: color-mix(in srgb, var(--sh-bg) 86%, transparent);
+  backdrop-filter: blur(14px);
+  border-block-end: 1px solid var(--sh-border);
+  color: var(--sh-text);
+  font-family: var(--sh-sans);
+  line-height: 1.5;
+}
+
+.site-header .header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 58px;
+  max-width: 1180px;
+  margin-inline: auto;
+  padding-inline: clamp(16px, 3.5vw, 32px);
+}
+
+.site-header .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: var(--sh-text);
+  font-family: var(--sh-display);
+  font-weight: 700;
+  font-size: 18px;
+  letter-spacing: -0.03em;
+}
+
+.site-header .brand-svg {
+  width: 26px;
+  height: 26px;
+  flex: none;
+}
+
+.site-header .brand-pkg {
+  font-family: var(--sh-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--sh-signal-soft);
+  color: var(--sh-signal);
+  border: 1px solid var(--sh-signal-border);
+}
+
+.site-header .nav-links {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.site-header .nav-links a {
+  white-space: nowrap;
+  text-decoration: none;
+  color: var(--sh-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: color 0.15s ease;
+}
+.site-header .nav-links a:hover,
+.site-header .nav-links a[aria-current="page"] { color: var(--sh-text); }
+.site-header .nav-links a[aria-current="page"] {
+  text-decoration: underline;
+  text-decoration-color: var(--sh-signal);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 6px;
+}
+
+.site-header .header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.site-header .icon-btn,
+.site-header .sh-cta,
+.site-header .sh-github {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  border-radius: 4px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.site-header .icon-btn {
+  gap: 6px;
+  padding: 0 11px;
+  border: 1px solid var(--sh-border);
+  background: var(--sh-surface);
+  color: var(--sh-text);
+  font-family: var(--sh-mono);
+  font-size: 11.5px;
+  transition: border-color 0.15s ease;
+}
+.site-header .icon-btn:hover { border-color: var(--sh-border-strong); }
+
+.site-header .sh-cta {
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--sh-signal) 70%, #fff 15%);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--sh-signal) 92%, #fff 8%), var(--sh-signal));
+  color: #fff;
+  font-weight: 600;
+  font-size: 12.5px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: filter 0.15s ease;
+}
+.site-header .sh-cta:hover { filter: brightness(1.07); }
+
+/* The repository link: the GitHub mark alone, at the far right. */
+.site-header .sh-github {
+  justify-content: center;
+  width: 34px;
+  color: var(--sh-muted);
+  transition: color 0.15s ease;
+}
+.site-header .sh-github:hover { color: var(--sh-text); }
+.site-header .sh-github svg { width: 22px; height: 22px; }
+
+.site-header a:focus-visible,
+.site-header button:focus-visible { outline: 2px solid var(--sh-focus); outline-offset: 2px; }
+
+/* The theme button shows the scheme it switches to. */
+.site-header .theme-opt-dark { display: inline-flex; align-items: center; gap: 5px; }
+.site-header .theme-opt-light { display: none; align-items: center; gap: 5px; }
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .site-header .theme-opt-dark { display: none; }
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .site-header .theme-opt-light { display: inline-flex; }
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .site-header .theme-opt-dark { display: none; }
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .site-header .theme-opt-light { display: inline-flex; }
+
+/* Below 1100px the links move to a second row that scrolls sideways, so
+   every page stays one tap away on a tablet or a phone. */
+@media (max-width: 1100px) {
+  .site-header .header-inner {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 58px;
+    row-gap: 0;
+  }
+  .site-header .header-inner > nav {
+    order: 3;
+    flex-basis: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .site-header .nav-links {
+    gap: 18px;
+    padding-block: 4px 10px;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 480px) {
+  .site-header .theme-opt-dark > span:last-child,
+  .site-header .theme-opt-light > span:last-child { display: none; }
+}

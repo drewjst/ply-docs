@@ -59,6 +59,7 @@ step "roadmap steps"
 if command -v node >/dev/null 2>&1; then
   node scripts/site/steps.test.js target/debug/ply
   node scripts/site/context.test.js
+  node scripts/site/header.test.js
 else
   echo "node is not installed, so the roadmap's step states are unchecked" >&2
   exit 1

@@ -5,26 +5,28 @@
 :root {
   color-scheme: light dark;
 
-  --rail: #eceff3;
-  --paper: #ffffff;
-  --paper-2: #f5f6f8;
-  --ink: #1b1f27;
-  --ink-2: #485062;
-  --ink-3: #737c8d;
-  --line: #dadfe6;
+  /* light-dark() follows color-scheme, which the shared header's theme
+     button sets through the color-scheme meta tag. */
+  --rail: light-dark(#eceff3, #12161d);
+  --paper: light-dark(#ffffff, #1a1f28);
+  --paper-2: light-dark(#f5f6f8, #212734);
+  --ink: light-dark(#1b1f27, #e5e8ee);
+  --ink-2: light-dark(#485062, #b4bbc8);
+  --ink-3: light-dark(#737c8d, #858e9f);
+  --line: light-dark(#dadfe6, #2d3442);
 
-  --term: #10151f;
-  --term-2: #182030;
-  --term-line: #263045;
+  --term: light-dark(#10151f, #0b0f17);
+  --term-2: light-dark(#182030, #121927);
+  --term-line: light-dark(#263045, #222b3d);
   --term-ink: #d3dae6;
   --term-dim: #8792a8;
 
   --binding: #e85a17;
-  --binding-ink: #b9460f;
+  --binding-ink: light-dark(#b9460f, #ff8a4f);
   --advisory: #7c4dff;
-  --advisory-ink: #6236e0;
+  --advisory-ink: light-dark(#6236e0, #a98bff);
   --historical: #2f6fde;
-  --historical-ink: #2459b8;
+  --historical-ink: light-dark(#2459b8, #6c9cf0);
   --other: #6b7280;
 
   --clean: #1d8f61;
@@ -35,36 +37,19 @@
   --serif: "Newsreader", Georgia, serif;
   --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
 
-  --bar-h: 52px;
   --rail-w: 292px;
   --read: 25%;
 }
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --rail: #12161d;
-    --paper: #1a1f28;
-    --paper-2: #212734;
-    --ink: #e5e8ee;
-    --ink-2: #b4bbc8;
-    --ink-3: #858e9f;
-    --line: #2d3442;
-
-    --term: #0b0f17;
-    --term-2: #121927;
-    --term-line: #222b3d;
-
-    --binding-ink: #ff8a4f;
-    --advisory-ink: #a98bff;
-    --historical-ink: #6c9cf0;
-  }
-}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
 
 * { box-sizing: border-box; }
 
 html, body { height: 100%; }
 
 body {
+  display: flex;
+  flex-direction: column;
   margin: 0;
   background: var(--rail);
   color: var(--ink);
@@ -89,10 +74,11 @@ code, kbd, pre { font-family: var(--mono); }
 }
 .skip:focus { top: 8px; }
 
-/* Bar */
+/* Views bar: the four views of the docs site, under the shared header. */
 
 .bar {
-  height: var(--bar-h);
+  flex: none;
+  min-height: 44px;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -100,15 +86,7 @@ code, kbd, pre { font-family: var(--mono); }
   border-bottom: 1px solid var(--line);
   background: var(--rail);
 }
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  font-size: 16px;
-  text-decoration: none;
-}
-.tabs { display: flex; gap: 2px; margin-left: 10px; }
+.tabs { display: flex; gap: 2px; }
 .tabs a {
   padding: 6px 12px;
   border-radius: 6px;
@@ -137,7 +115,21 @@ code, kbd, pre { font-family: var(--mono); }
 
 /* Layout */
 
-.views { height: calc(100% - var(--bar-h)); outline: none; }
+.views { flex: 1; min-height: 0; outline: none; }
+
+/* Legal strip: one line under the views. The full notices are on the
+   landing page, at #legal. */
+.legal-strip {
+  flex: none;
+  padding: 6px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--rail);
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.legal-strip p { margin: 0; }
+.legal-strip a { color: var(--ink-2); }
 .view { height: 100%; }
 .layout {
   display: grid;
@@ -591,9 +583,12 @@ code, kbd, pre { font-family: var(--mono); }
   .bar { padding: 0 16px; }
   .bar { gap: 8px; }
   .bar-meta, .bar-links { display: none; }
-  .brand span { display: none; }
   .tabs { margin-left: 0; overflow-x: auto; }
   .tabs a { padding: 6px 10px; }
+  body { display: block; height: auto; }
+  /* The views scroll with the page here, and the column switch sticks to
+     the top, so the header scrolls away instead of covering it. */
+  .site-header { position: static; }
   .views, .view { height: auto; }
   .head { padding: 16px; }
   .switch {
