@@ -2,6 +2,13 @@
 
 This file lists the changes that people who run Ply notice. A release's tag is `v` and the version. Until version 1.0, a minor version can change commands, settings, and file formats.
 
+## 0.1.1 (2026-12-16)
+
+- **Clean reports**: `ply diff` and the pull request report no longer say "All clear". When a changed file holds anchored code and that code is the same, the first line is "No anchored code changed", and it says that Ply didn't compare the rest of the file. In 0.1.0, the report said "All clear" for a change to a constant that an anchored function reads. If a script matches "All clear" in the output, change it to match the new line.
+- **Anchoring constants**: the README says to anchor the constant that holds a limit as well as the function that applies it, because Ply doesn't follow names from one symbol to another.
+
+The lock format and the hash rules are the same as in 0.1.0, so you don't need to run `ply ack` after you upgrade.
+
 ## 0.1.0 (2026-12-16)
 
 This is the first release. It has prebuilt binaries for Linux and macOS on x86_64 and ARM64. "Shipped on `main`" in [docs/ROADMAP.md](./docs/ROADMAP.md) describes what Ply does.

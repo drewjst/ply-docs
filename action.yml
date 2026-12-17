@@ -1,5 +1,5 @@
 name: Ply PR report
-description: Comment on a pull request with the docs whose anchored code changed without an acknowledgment, and the acknowledgments the change made.
+description: Comment on a pull request with each doc whose anchored code changed, and whether the author acknowledged the change.
 author: drewjst
 branding:
   icon: file-text

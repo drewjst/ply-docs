@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/innerply/ply"
@@ -67,9 +67,9 @@ walkdir = "2.5"
 # Each path dependency carries a version so `cargo deny` does not count it as a
 # wildcard. Keep these in step with `[workspace.package] version`; a mismatch
 # fails the build.
-ply-core = { path = "crates/ply-core", version = "0.1.0" }
-ply-ast = { path = "crates/ply-ast", version = "0.1.0" }
-ply-federation = { path = "crates/ply-federation", version = "0.1.0" }
-ply-mcp = { path = "crates/ply-mcp", version = "0.1.0" }
-ply-lsp = { path = "crates/ply-lsp", version = "0.1.0" }
-ply-ui = { path = "crates/ply-ui", version = "0.1.0" }
+ply-core = { path = "crates/ply-core", version = "0.1.1" }
+ply-ast = { path = "crates/ply-ast", version = "0.1.1" }
+ply-federation = { path = "crates/ply-federation", version = "0.1.1" }
+ply-mcp = { path = "crates/ply-mcp", version = "0.1.1" }
+ply-lsp = { path = "crates/ply-lsp", version = "0.1.1" }
+ply-ui = { path = "crates/ply-ui", version = "0.1.1" }

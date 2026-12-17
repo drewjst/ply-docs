@@ -2627,11 +2627,7 @@ mod tests {
         assert!(report.is_clean(), "{report:?}");
         assert!(report.evidence.is_empty());
         assert_eq!(md.lines().count(), 1, "expected 1 line, got:\n{md}");
-        assert!(md.contains("All clear"), "{md}");
-        assert!(
-            md.contains("no binding rules or documented code were touched"),
-            "{md}"
-        );
+        assert!(md.starts_with("Ply: **No anchored code changed**"), "{md}");
     }
 
     /// A repository whose `main` holds, next to the binding doc on `charge`,
@@ -2729,13 +2725,12 @@ mod tests {
         );
         let text = clean_summary(&report);
         assert!(text.contains("in 0 of the 3 changed files"), "{text}");
-        assert!(!text.contains("were touched"), "{text}");
+        assert!(!text.contains("no anchored code"), "{text}");
         assert_eq!(gate, ExitCode::SUCCESS);
     }
 
-    /// "All clear" stays for a change that Ply can speak for: at least one
-    /// changed file holds something that a doc anchors, and that part is
-    /// unchanged. Files that only `main` changed aren't part of the change.
+    /// Ply can speak for part of the change: at least one changed file holds
+    /// something that a doc anchors, and that part is unchanged. Files that only `main` changed aren't part of the change.
     #[test]
     fn a_clean_report_counts_the_changed_files_that_ply_tracks() {
         let root = tracking_fixture("tracks-some");
@@ -2770,15 +2765,64 @@ mod tests {
         assert_eq!(all_count, (1, 1));
         assert_eq!(
             all,
-            "Ply: **All clear** — no binding rules or documented code were touched. Ply tracks code or rules in 1 of the 1 changed file (compared against `main`)."
+            "Ply: **No anchored code changed** — Ply tracks code or rules in 1 of the 1 changed file, and it compares only the anchored parts. A change to something that they use, such as a constant, isn't reported (compared against `main`)."
         );
-        assert!(text.contains("were touched"), "{text}");
-        assert!(text.contains("in 1 of the 1 changed file."), "{text}");
+        assert!(text.contains("no anchored code or rules changed"), "{text}");
+        assert!(text.contains("in 1 of the 1 changed file, and"), "{text}");
         assert_eq!(some_count, (1, 3));
         assert_eq!(added_count, (1, 2));
-        assert!(some.starts_with("Ply: **All clear**"), "{some}");
+        assert!(
+            some.starts_with("Ply: **No anchored code changed**"),
+            "{some}"
+        );
         let count = after_main_moved.changed_files.unwrap();
         assert_eq!((count.tracked, count.total), (1, 3));
+    }
+
+    /// A doc limits retries and anchors the function that applies the limit,
+    /// which reads it from a constant. Raising the constant breaks the rule, and
+    /// Ply doesn't follow the name, so the report has no finding. It must not
+    /// reassure the reviewer. When the doc anchors the constant too, the same
+    /// change is a finding.
+    #[test]
+    fn a_changed_constant_behind_an_anchored_function_is_not_called_clear() {
+        let root = init_fixture_repo("constant-behind-function");
+        let code = |limit: u32| {
+            format!(
+                "pub const MAX_ATTEMPTS: u32 = {limit};\npub fn should_retry(attempt: u32) -> bool {{\n    attempt < MAX_ATTEMPTS\n}}\n"
+            )
+        };
+        let mut reports = Vec::new();
+        for (branch, anchors) in [
+            ("function-only", "[[sym:should_retry]]"),
+            (
+                "with-constant",
+                "[[sym:should_retry]], [[sym:MAX_ATTEMPTS]]",
+            ),
+        ] {
+            git(&root, &["checkout", "-q", "-f", "-B", branch, "main"]);
+            fs::write(root.join("src/retry.rs"), code(3)).unwrap();
+            fs::write(
+                root.join("docs/retry.md"),
+                format!("---\nkind: invariant\n---\n\n# Retries\n\nAt most three attempts: {anchors}.\n"),
+            )
+            .unwrap();
+            assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+            git(&root, &["add", "-A"]);
+            git(&root, &["commit", "-qm", "retry rule"]);
+            fs::write(root.join("src/retry.rs"), code(5)).unwrap();
+            let (kg, report) = build_diff_report(&root, branch, false).unwrap();
+            reports.push((render_pr_markdown(&report, &kg), report));
+        }
+        fs::remove_dir_all(&root).unwrap();
+
+        let (md, report) = &reports[0];
+        assert!(report.is_clean(), "{md}");
+        assert!(md.contains("compares only the anchored parts"), "{md}");
+        assert!(md.contains("such as a constant, isn't reported"), "{md}");
+        let (md, report) = &reports[1];
+        assert!(!report.is_clean(), "{md}");
+        assert!(md.contains("MAX_ATTEMPTS"), "{md}");
     }
 
     /// The branch has no file to look at, so the count comes from the lock at
@@ -4652,7 +4696,7 @@ mod tests {
         // no anchored code changed: a reviewer would believe it.
         assert_eq!(report.counts.advisory_drift, 1);
         let md = render_pr_markdown(&report, &_kg);
-        assert!(!md.contains("All clear"), "{md}");
+        assert!(!md.contains("No anchored code changed"), "{md}");
         assert!(
             md.contains("code under 1 anchor in advisory docs changed"),
             "{md}"
@@ -4702,8 +4746,8 @@ mod tests {
                 ),
                 "{text}"
             );
-            assert!(!text.contains("All clear"), "{text}");
-            assert!(!text.contains("were touched"), "{text}");
+            assert!(!text.contains("No anchored code changed"), "{text}");
+            assert!(!text.contains("no anchored code"), "{text}");
         }
     }
 
@@ -4988,7 +5032,12 @@ mod tests {
                 text.contains("code under 1 anchor in binding docs changed"),
                 "{text}"
             );
-            for claim in ["advisory", "No binding", "no binding", "All clear"] {
+            for claim in [
+                "advisory",
+                "No binding",
+                "no binding",
+                "No anchored code changed",
+            ] {
                 assert!(!text.contains(claim), "{claim}: {text}");
             }
         }

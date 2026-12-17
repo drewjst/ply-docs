@@ -371,7 +371,7 @@ mod diff {
                 "{report}"
             );
         }
-        assert!(!markdown.contains("All clear"), "{markdown}");
+        assert!(!markdown.contains("No anchored code changed"), "{markdown}");
         assert!(
             !markdown.contains("No binding rules affected"),
             "{markdown}"
