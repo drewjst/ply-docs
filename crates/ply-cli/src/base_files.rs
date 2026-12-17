@@ -328,6 +328,8 @@ mod tests {
                 ("app/empty.md", b""),
                 ("app/gone.rs", b"pub fn gone() {}\n"),
                 ("app/line\nbreak.rs", b"pub fn broken() {}\n"),
+                ("app/end", b"different file if Git strips the CR"),
+                ("app/end\r", b"trailing CR"),
                 ("outside.rs", b"pub fn outside() {}\n"),
             ],
         );
@@ -352,6 +354,7 @@ mod tests {
             "../outside.rs",
             "nested",
             "line\nbreak.rs",
+            "end\r",
         ];
         if cfg!(unix) {
             paths.push("link.rs");
@@ -366,6 +369,8 @@ mod tests {
         drop(reader);
         fs::remove_dir_all(&top).unwrap();
 
+        assert_eq!(read.len(), 13 + usize::from(cfg!(unix)));
+        assert_eq!(shown.len(), read.len());
         for ((path, read), shown) in paths.iter().zip(&read).zip(&shown) {
             assert_eq!(read, shown, "{path:?}");
         }
@@ -374,8 +379,31 @@ mod tests {
         assert_eq!(read[7], BaseFile::Missing, "an unreadable object");
         assert_eq!(read[8], BaseFile::Missing, "a path that never existed");
         assert_eq!(started, 1, "one process answers every read");
-        // The folder and the name with a line break.
-        assert_eq!(fallbacks, 2);
+        // The folder and both names with line breaks.
+        assert_eq!(fallbacks, 3);
+    }
+
+    /// A failed batch must not make this file or the next one look absent.
+    #[test]
+    fn a_stopped_batch_falls_back_without_losing_later_files() {
+        let top = repo("stopped", &[("app/a", b"first"), ("app/b", b"second")]);
+        let sha = commit(&top);
+        let root = top.join("app");
+        let mut reader = BaseReader::new(&root, &sha);
+        let first = reader.read("a").unwrap();
+        let child = &mut reader.batch.as_mut().unwrap().child;
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let second = reader.read("b").unwrap();
+        let again = reader.read("a").unwrap();
+        let started = reader.started;
+        drop(reader);
+        fs::remove_dir_all(&top).unwrap();
+
+        assert_eq!(second, BaseFile::Text("second".to_string()));
+        assert_eq!(again, first);
+        assert_eq!(started, 1, "a failed batch stays disabled");
     }
 
     /// An anchor can spell the same filename differently from the git tree.
