@@ -1014,8 +1014,9 @@ fn ui_responses_carry_a_content_security_policy() {
 }
 
 /// The page reloads when the fingerprint changes. If an edit to a doc, the
-/// code, or the lock did not change it, the page would show stale drift; if
-/// build output changed it, the page would reload all the time.
+/// code, the lock, or the links file did not change it, the page would show
+/// stale drift, or a warning about a link that was already fixed; if build
+/// output changed it, the page would reload all the time.
 #[test]
 fn ui_fingerprint_tracks_docs_code_and_lock() {
     let repo = Repo::with_config("fingerprint");
@@ -1055,7 +1056,15 @@ fn ui_fingerprint_tracks_docs_code_and_lock() {
     assert_ne!(after_code, after_doc, "code");
 
     repo.ack();
-    assert_ne!(fingerprint(&repo.root), after_code, "lock");
+    let after_lock = fingerprint(&repo.root);
+    assert_ne!(after_lock, after_code, "lock");
+
+    let entry = |code: &str| format!("[[links]]\ndoc = \"docs/inv.md\"\ncode = [\"{code}\"]\n");
+    repo.write(".ply/links.toml", &entry("src/gone/**"));
+    let after_links = fingerprint(&repo.root);
+    assert_ne!(after_links, after_lock, "a new links file");
+    repo.write(".ply/links.toml", &entry("src/**"));
+    assert_ne!(fingerprint(&repo.root), after_links, "an edited links file");
 }
 
 /// A commit changes no working file, but it changes the commit the page

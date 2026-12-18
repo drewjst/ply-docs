@@ -243,6 +243,43 @@ pub(crate) fn section_line(doc: &Document, heading: &str) -> Result<usize, usize
     }
 }
 
+/// The line of the part of `doc` that a link's `section` names, for a slice
+/// to deliver. The title's section is the whole doc, so a link that names the
+/// title is about the whole doc, as a link without `section` is.
+fn part_line(doc: &Document, heading: &str) -> Option<usize> {
+    let line = section_line(doc, heading).ok()?;
+    let outline = DocOutline::of(&doc.body, doc.body_line_offset);
+    let title = (outline.headings.iter()).find(|h| h.level == 1);
+    (title.map(|h| h.line) != Some(line)).then_some(line)
+}
+
+/// Whether `rel`, a path from the repository root, resolves to a place in
+/// the repository. A symbolic link can lead out of it, and a `code` path is a
+/// claim about this repository, as the path of a file anchor is.
+fn inside(repo_root: &Path, rel: &str) -> bool {
+    let root = repo_root.canonicalize();
+    let real = repo_root.join(rel).canonicalize();
+    matches!((root, real), (Ok(root), Ok(real)) if real.starts_with(&root))
+}
+
+/// Whether each part of `rel` is spelled as its folder lists it. On a file
+/// system that ignores case, a path in another case names the file too, and
+/// no target path has that spelling, so the link would match a file here and
+/// no target in `ply context`.
+fn spelled(repo_root: &Path, rel: &str) -> bool {
+    let mut dir = repo_root.to_path_buf();
+    for part in rel.split('/').filter(|part| !part.is_empty()) {
+        let listed = fs::read_dir(&dir).is_ok_and(|entries| {
+            (entries.flatten()).any(|entry| entry.file_name().to_str() == Some(part))
+        });
+        if !listed {
+            return false;
+        }
+        dir.push(part);
+    }
+    true
+}
+
 /// The files of the repository that each glob matches, read once for each
 /// glob. Folders that the doc walk skips, such as `.git` and `node_modules`,
 /// are skipped here too, unless the glob names one before its first wildcard.
@@ -264,11 +301,15 @@ impl Files {
 }
 
 /// Every file below `dir`, a folder relative to the repository, as a path
-/// from the repository root. The walk follows no link to a folder, so it
-/// stays inside the repository.
+/// from the repository root. A `dir` that a link leads out of the repository
+/// holds none, and the walk follows no link to a folder, so it stays inside
+/// the repository.
 pub(crate) fn files_below(repo_root: &Path, dir: &str) -> Vec<String> {
     let start = repo_root.join(dir);
     let mut files = Vec::new();
+    if !inside(repo_root, dir) {
+        return files;
+    }
     let walk = WalkDir::new(&start)
         .sort_by_file_name()
         .into_iter()
@@ -294,8 +335,11 @@ pub(crate) fn files_below(repo_root: &Path, dir: &str) -> Vec<String> {
 fn files_matching(repo_root: &Path, glob: &str) -> Vec<String> {
     let literal: Vec<&str> = (glob.split('/')).take_while(|s| !has_wildcard(s)).collect();
     let start = literal.join("/");
+    if !spelled(repo_root, &start) {
+        return Vec::new();
+    }
     if literal.len() == glob.split('/').count() {
-        let is_file = repo_root.join(&start).is_file();
+        let is_file = inside(repo_root, &start) && repo_root.join(&start).is_file();
         return is_file.then_some(start).into_iter().collect();
     }
     let mut files = files_below(repo_root, &start);
@@ -337,7 +381,8 @@ pub(crate) fn stale_links(repo_root: &Path, kg: &KnowledgeGraph) -> Vec<Diagnost
             .filter(|d| glob_matches(&link.doc, &plain_root(&d.path.to_string_lossy())))
             .collect();
         if matched.is_empty() {
-            let help = if !has_wildcard(&link.doc) && repo_root.join(&link.doc).is_file() {
+            let on_disk = |path: &str| !has_wildcard(path) && spelled(repo_root, path);
+            let help = if on_disk(&link.doc) && repo_root.join(&link.doc).is_file() {
                 format!(
                     "`{}` exists, and Ply doesn't read it; add its folder to `docs` in `ply.toml`",
                     link.doc
@@ -410,7 +455,11 @@ pub(crate) fn stale_links(repo_root: &Path, kg: &KnowledgeGraph) -> Vec<Diagnost
             if files.any(repo_root, glob) {
                 continue;
             }
-            let help = if !has_wildcard(glob) && repo_root.join(glob).is_dir() {
+            let is_folder = !has_wildcard(glob)
+                && spelled(repo_root, glob)
+                && inside(repo_root, glob)
+                && repo_root.join(glob).is_dir();
+            let help = if is_folder {
                 format!("`{glob}` is a folder; write `{glob}/**` to link every file in it")
             } else {
                 "fix the path, or remove it from `code`".to_string()
@@ -528,7 +577,8 @@ pub(crate) struct Mapped<'a> {
     /// The `code` path that matches the target.
     pub glob: &'a str,
     /// The line of the heading that the entry names, when the doc has that
-    /// heading once. Without one, the link is about the whole doc.
+    /// heading once and it isn't the title. Without one, the link is about
+    /// the whole doc.
     pub section: Option<usize>,
 }
 
@@ -543,7 +593,7 @@ impl Links {
     ) -> Vec<Mapped<'a>> {
         let mut found = Vec::new();
         for link in self.of(doc) {
-            let section = (link.section.as_deref()).and_then(|h| section_line(doc, h).ok());
+            let section = (link.section.as_deref()).and_then(|h| part_line(doc, h));
             for (target, files) in targets.iter().enumerate() {
                 for glob in &link.code {
                     if files.iter().any(|file| glob_matches(glob, file)) {
@@ -1025,6 +1075,87 @@ mod tests {
         let report = repo.check();
         assert_eq!(found(&report).len(), 2, "{:?}", found(&report));
         assert!(report.passes(true));
+    }
+
+    /// macOS and Windows ignore case in a path by default, so a `code` path
+    /// in another case names a file there. A target path has the file's own
+    /// spelling, which the glob doesn't match. Such an entry would pass the
+    /// check on a laptop, link nothing, and fail the check on Linux in CI.
+    #[test]
+    fn a_path_in_another_case_matches_no_file() {
+        let repo = Repo::new("case");
+        repo.write("docs/auth.md", "# Auth\n");
+        let wrong = ["src/Auth/login.swift", "src/AUTH/**", "SRC/auth"];
+        repo.links(
+            &[
+                entry("docs/auth.md", &wrong),
+                entry("Docs/auth.md", &[LOGIN]),
+            ]
+            .join("\n"),
+        );
+        let report = repo.check();
+        let warning = Severity::Warning;
+        assert_eq!(
+            found(&report),
+            [
+                (LINK_NO_CODE, warning, 1),
+                (LINK_NO_CODE, warning, 1),
+                (LINK_NO_CODE, warning, 1),
+                (LINK_NO_DOC, warning, 5),
+            ]
+        );
+        // The help names no path that would fail the same way.
+        for d in &report.diagnostics {
+            let help = d.help.as_deref().unwrap_or_default();
+            assert!(!help.contains("SRC/auth/**"), "{help}");
+            assert!(!help.contains("`Docs/auth.md` exists"), "{help}");
+        }
+        assert!(repo.context(LOGIN).slices.is_empty());
+
+        // Control: the same paths as the file system spells them.
+        repo.links(&entry("docs/auth.md", &[LOGIN, "src/auth/**"]));
+        assert!(found(&repo.check()).is_empty());
+        assert_eq!(paths(&repo.context(LOGIN)), ["docs/auth.md"]);
+    }
+
+    /// A `code` path is a claim about this repository, as the path of a
+    /// file anchor is. A folder that is a link to a place outside it would
+    /// otherwise count the files there as covered code, and `ply diff`
+    /// would print their names in a pull request's report. A link that
+    /// stays inside the repository names files of the same commit.
+    #[cfg(unix)]
+    #[test]
+    fn a_code_path_that_leaves_the_repository_matches_no_file() {
+        use std::os::unix::fs::symlink;
+
+        let repo = Repo::new("outside");
+        let outside = repo.root.with_extension("elsewhere");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "x").unwrap();
+        symlink(&outside, repo.root.join("vendor")).unwrap();
+        symlink(repo.root.join("src/auth"), repo.root.join("alias")).unwrap();
+        repo.write("docs/auth.md", "# Auth\n");
+        let leaving = ["vendor/**", "vendor/secret.txt"];
+
+        repo.links(&entry(
+            "docs/auth.md",
+            &[leaving[0], leaving[1], "alias/**"],
+        ));
+        let checked = found(&repo.check());
+        let folder = repo.context("vendor").coverage.targets[0].linked_docs;
+        let inside = repo.context("alias").coverage.targets[0].linked_docs;
+        let base = Links::parse(&entry("docs/auth.md", &leaving)).unwrap();
+        repo.links("");
+        let removed = removed_links(&repo.root, &base, &repo.graph());
+        fs::remove_dir_all(&outside).unwrap();
+
+        let warning = Severity::Warning;
+        assert_eq!(
+            checked,
+            [(LINK_NO_CODE, warning, 1), (LINK_NO_CODE, warning, 1)]
+        );
+        assert_eq!((folder, inside), (0, 1));
+        assert!(removed.is_empty(), "{removed:?}");
     }
 
     /// Guarantee of `inv/zero-ceremony`: the links file is optional. Without

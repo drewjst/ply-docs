@@ -3073,8 +3073,8 @@ mod tests {
 
     /// The entry's author says which section is about the file, so that
     /// section is delivered as an anchor's section is, after the doc's rules.
-    /// A heading that the doc has twice names no one section, and the link
-    /// is then about the whole doc.
+    /// A heading that the doc has twice names no one section, and the title
+    /// names every section. In both cases the link is about the whole doc.
     #[test]
     fn a_link_that_names_a_section_delivers_that_section() {
         let spec = unanchored_spec();
@@ -3104,6 +3104,16 @@ mod tests {
         let ctx = compile_linked(&[("docs/pay.md", &twice)], &entry("## A"), 400);
         assert!(ctx.slices.is_empty());
         assert_eq!(headings(&ctx.omitted[0].outline), vec!["## A", "## A"]);
+
+        // The title's section is the whole doc. An entry that names it says
+        // no more than one without `section`, and the agent gets no less.
+        let ctx = compile_linked(&docs, &entry("# spec/pay"), 400);
+        assert!(ctx.slices.is_empty(), "{:?}", ids(&ctx));
+        assert_eq!(
+            ctx.omitted[0].reason,
+            "mapped to `src/billing.rs`; no section is known for these files"
+        );
+        assert_eq!(ctx.omitted[0].outline.len(), 4);
     }
 
     /// An anchor names a symbol or a file, and a link can name a whole
