@@ -1834,7 +1834,7 @@ dispatching to Stripe.
         },
         context: {
           pillClass: 'status-ok',
-          pillText: 'Context Before Coding · 34 Tokens',
+          pillText: 'Context Before Coding · 115 Tokens',
           story: '<strong>With Ply (Before Coding):</strong> Per <code>AGENTS.md</code>, the agent runs <code>ply context --for src/billing/charge.rs</code> first. It receives the binding invariant anchored to <code>charge()</code>, marked <code>editable_by_agent: false</code>. Ply doesn\'t check what the agent does next; the next steps show what Ply reports if the code changes anyway.',
           docMeta: 'kind: invariant · authority: binding',
           hash: 'sig:77ae10 · body:9b41c2',
@@ -1859,9 +1859,10 @@ Calls to <span class="tok-a">[[sym:BillingService::charge]]</span> MUST persist 
     self.store.reserve(&amp;idempotency_key, Duration::hours(24)).<span class="tok-k">await</span>?;
     self.stripe.create_charge(amount_cents).<span class="tok-k">await</span>
 }`,
-          term: `<span class="t-vio"># Ply Context Bundle (34 / 4000 tokens · pruned: 0)</span>
-<span class="t-sig">## [INVARIANT] Idempotent Billing Mutations</span> (\`docs/invariants/idempotent-writes.md\`)
-- Authority: Binding | Agent Editable: false | Evidence: Anchored | Why: anchors \`BillingService::charge\`
+          term: `<span class="t-vio"># Ply Context Bundle (115 / 4000 tokens · pruned: 0 · excluded: 0)</span>
+<span class="t-sig">## [INVARIANT]</span> \`docs/invariants/idempotent-writes.md\`
+- Authority: Binding | Agent Editable: false | Evidence: Anchored | Status: active | Why: anchors \`BillingService::charge\`; repo-wide invariant
+# Idempotent Billing Mutations
 Calls to [[sym:BillingService::charge]] MUST persist an
 \`Idempotency-Key\` for 24h before calling Stripe.`
         },
