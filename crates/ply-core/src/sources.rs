@@ -303,7 +303,7 @@ const MAX_GLOB_LEN: usize = 512;
 /// Rejects a glob that the matcher would read differently from its author:
 /// absolute paths and `..` can never match a repository-relative path, and the
 /// matcher has no character classes (`[`) or alternation (`{`).
-fn validate_glob(pattern: &str) -> Result<(), String> {
+pub(crate) fn validate_glob(pattern: &str) -> Result<(), String> {
     if pattern.is_empty() {
         return Err("the path glob is empty".to_string());
     }

@@ -10,6 +10,12 @@ use crate::graph::{
 
 /// The cause in [`OmittedDoc::reason`] of a doc that didn't fit.
 pub(crate) const OVER_BUDGET: &str = "over the token budget";
+/// The cause in [`OmittedDoc::reason`] of a doc that didn't fit and that only
+/// a link ties to the target, when the link names no section. No line of the
+/// doc says which part is about the target, so Ply cuts none.
+pub(crate) const NO_SECTION: &str = "no section is known for these files";
+/// What follows [`NO_SECTION`] when the doc's outline didn't fit either.
+pub(crate) const NO_OUTLINE: &str = ", and its outline doesn't fit";
 
 /// How many items of one list in a header the bundle names: the anchors that
 /// link a doc, the targets with no doc, and the sections that didn't fit.
@@ -35,9 +41,11 @@ fn capped(items: &[String], shown: usize, sep: &str) -> String {
 /// 40 anchors, and the list says nothing that the doc's text doesn't.
 fn why(relevance: &[Relevance]) -> String {
     let mut anchors = Vec::new();
+    let mut mapped = Vec::new();
     let mut other = Vec::new();
     for r in relevance {
         match r.origin {
+            RelevanceOrigin::Mapping => mapped.push(format!("`{}`", r.detail)),
             RelevanceOrigin::Anchor => anchors.push(match r.detail.split_once(':') {
                 Some(("file", path)) => format!("file `{path}`"),
                 Some((_, name)) => format!("`{name}`"),
@@ -52,6 +60,9 @@ fn why(relevance: &[Relevance]) -> String {
     let mut parts = Vec::new();
     if !anchors.is_empty() {
         parts.push(format!("anchors {}", capped(&anchors, SHOWN, ", ")));
+    }
+    if !mapped.is_empty() {
+        parts.push(format!("mapped to {}", capped(&mapped, SHOWN, ", ")));
     }
     parts.extend(other);
     parts.join("; ")
@@ -138,6 +149,7 @@ pub(crate) fn slice_block(slice: &ContextSlice) -> String {
 
 /// An omitted doc's line in the closing list. Nearly every doc is there
 /// because it didn't fit, so a line gives the cause only when it's another one.
+/// The lines of an outline follow it, one for each section.
 pub(crate) fn omitted_line(doc: &OmittedDoc) -> String {
     let mut out = format!(
         "- [{}] `{}` (~{} tokens, {:?}, status: {}): {}",
@@ -160,7 +172,21 @@ pub(crate) fn omitted_line(doc: &OmittedDoc) -> String {
             line_ranges(&doc.sections)
         );
     }
-    out.push_str(".\n");
+    if doc.outline.is_empty() {
+        out.push_str(".\n");
+    } else {
+        out.push_str(". Its sections:\n");
+        for s in &doc.outline {
+            let _ = writeln!(
+                out,
+                "  - `{}`, lines {}-{}, about {} tokens",
+                s.heading.as_deref().unwrap_or("the lead"),
+                s.start_line,
+                s.end_line,
+                s.approx_tokens
+            );
+        }
+    }
     out
 }
 

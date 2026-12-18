@@ -17,6 +17,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ply_ast::{Resolution, SymbolIndex};
 use ply_core::config_diff::{config_not_compared, weakened_settings};
 use ply_core::graph::{doc_files, is_doc_path};
+use ply_core::links::removed_links;
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
 use ply_core::report::{
     carried_over_line, clean_summary, noted_drift_line, reack_change_phrase, retired_unknown_line,
@@ -35,8 +36,8 @@ use ply_core::{
     parse_lock_skipping_duplicates, render_job_summary_markdown, render_pr_markdown_with,
     retired_docs, root_source_files, unified_diff, unified_diff_paths, verify, write_lock_atomic,
     AnchorKind, ChangedFiles, CompiledContext, Diagnostic, DriftEvidence, DriftStatus,
-    DuplicateRecord, Evidence, FailOn, KnowledgeGraph, Lock, LockDiff, LockState, PlyConfig,
-    PrReport, RenderOptions, RuleEdit, Severity, LOCK_PATH,
+    DuplicateRecord, Evidence, FailOn, KnowledgeGraph, Links, Lock, LockDiff, LockState, PlyConfig,
+    PrReport, RenderOptions, RuleEdit, Severity, LINKS_PATH, LOCK_PATH,
 };
 
 /// Distinct exit code returned by `ply diff --fail-on <mode>` when the report
@@ -760,6 +761,25 @@ fn lock_at_ref(root: &Path, commit: &str) -> Result<(LockState, Vec<DuplicateRec
         .with_context(|| format!("failed to parse {LOCK_PATH} at `{commit}`"))
 }
 
+/// The links that `.ply/links.toml` held at `commit`, or none when the
+/// commit has no such file. `base` is the name that the caller gave the
+/// commit, for the note.
+///
+/// A file that doesn't parse holds no link that any command could use at that
+/// commit, so nothing is taken away from it. Failing would also fail the
+/// change that repairs the file.
+fn links_at_ref(root: &Path, base: &str, commit: &str) -> Result<Links> {
+    match git_show_file(root, commit, LINKS_PATH)? {
+        BaseFile::Missing | BaseFile::Binary => Ok(Links::default()),
+        BaseFile::Text(raw) => Ok(Links::parse(&raw).unwrap_or_else(|err| {
+            eprintln!(
+                "note: `{LINKS_PATH}` at `{base}` doesn't parse, so Ply compares with no links there: {err:#}"
+            );
+            Links::default()
+        })),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum BaseFile {
     Missing,
@@ -1118,6 +1138,10 @@ fn build_diff_report_with_syms(
         Err(err) => vec![config_not_compared(&format!("{err:#}"))],
     };
     verify_report.diagnostics.extend(weakened);
+    // `verify` reads the links that the branch leaves, so it can't see an
+    // entry that the branch removed.
+    let base_links = links_at_ref(root, base, &resolved_base)?;
+    (verify_report.diagnostics).extend(removed_links(root, &base_links, &kg));
     let mut lock_diff = diff_locks(&old, &new);
     let mut base_binding_docs: BTreeSet<String> = old.docs.keys().cloned().collect();
     // Two records for a doc's text don't say which text was acknowledged, but
@@ -4677,6 +4701,95 @@ mod tests {
         assert!(!md.contains("advisory docs"), "{md}");
         // An ack doesn't clear the item, so the comment must not offer one.
         assert!(!md.contains("```bash"), "{md}");
+    }
+
+    /// `ply check` reads the links that the branch leaves, so a branch that
+    /// removes or narrows an entry passes the strict check, and the next
+    /// agent that edits the file gets a bundle without the doc. The base
+    /// still holds the entry, so `ply diff` reports what the branch takes
+    /// away. `ply ack` writes only the lock and must not clear the item. A
+    /// rule that binds agents is required in each bundle that a link puts it
+    /// in, so taking that link away fails the `binding` gate too.
+    #[test]
+    fn ply_diff_reports_a_removed_and_a_narrowed_link() {
+        let root = init_fixture_repo("links-removed");
+        fs::create_dir_all(root.join("src/pay")).unwrap();
+        fs::write(root.join("src/pay/fee.rs"), "pub fn fee() {}\n").unwrap();
+        fs::write(root.join("src/refund.rs"), "pub fn refund() {}\n").unwrap();
+        fs::write(root.join("docs/pay.md"), "# Pay\n\nThe fee is flat.\n").unwrap();
+        fs::write(root.join("docs/refunds.md"), "# Refunds\n").unwrap();
+        let entry =
+            |doc: &str, code: &str| format!("[[links]]\ndoc = \"{doc}\"\ncode = [\"{code}\"]\n");
+        let rule = entry("docs/invariants/charge.md", "src/refund.rs");
+        let links = |entries: &[&str]| fs::write(root.join(LINKS_PATH), entries.concat()).unwrap();
+        links(&[
+            &entry("docs/pay.md", "src/**"),
+            &entry("docs/refunds.md", "src/refund.rs"),
+            &rule,
+        ]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-m", "links"]);
+        git(&root, &["checkout", "-b", "feature"]);
+        let removed = || -> Vec<String> {
+            let (_, report) = build_diff_report(&root, "main", false).unwrap();
+            (report.unacknowledged.iter())
+                .filter(|i| i.code == "W_LINK_REMOVED")
+                .map(|i| i.message.clone())
+                .collect()
+        };
+        let unchanged = removed();
+
+        links(&[&rule, &entry("docs/pay.md", "src/pay/**")]);
+        let strict = cmd_check(&root, true, false).unwrap();
+        let found = removed();
+        let gates = [FailOn::Errors, FailOn::Binding, FailOn::Strict].map(|g| diff_gate(&root, g));
+        let (kg, report) = build_diff_report(&root, "main", false).unwrap();
+        let md = render_pr_markdown(&report, &kg);
+        assert_eq!(cmd_ack(&root, &[], false).unwrap(), ExitCode::SUCCESS);
+        let acked = diff_gate(&root, FailOn::Strict);
+
+        links(&[&entry("docs/pay.md", "src/**")]);
+        let unbound = diff_gate(&root, FailOn::Binding);
+        let (_, report) = build_diff_report(&root, "main", false).unwrap();
+        let on_rule: Vec<(Option<&str>, bool)> = (report.unacknowledged.iter())
+            .filter(|i| i.code == "W_LINK_REMOVED")
+            .map(|i| (i.doc.as_deref(), i.is_binding))
+            .collect();
+
+        // A base whose file doesn't parse held no link that worked, and the
+        // change that repairs the file must not fail on it.
+        git(&root, &["checkout", "-q", "-f", "main"]);
+        fs::write(root.join(LINKS_PATH), "[[links]]\ndoc = 1\n").unwrap();
+        git(&root, &["commit", "-q", "-am", "broken"]);
+        git(&root, &["checkout", "-q", "-b", "repair"]);
+        links(&[&rule]);
+        let after_broken_base = removed();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(unchanged.is_empty(), "{unchanged:?}");
+        // The hole that `ply diff` closes: the check itself passes.
+        assert_eq!(strict, ExitCode::SUCCESS);
+        assert_eq!(
+            found,
+            [
+                "`.ply/links.toml` no longer links `docs/pay.md` to `src/lib.rs` and `src/refund.rs`, as it did at the base",
+                "`.ply/links.toml` no longer links `docs/refunds.md` to `src/refund.rs`, as it did at the base",
+            ]
+        );
+        let failed = ExitCode::from(DIFF_GATE_EXIT_CODE);
+        assert_eq!(gates, [ExitCode::SUCCESS, ExitCode::SUCCESS, failed]);
+        assert_eq!(acked, failed);
+        assert!(md.contains("| **Context removed** |"), "{md}");
+        // An ack doesn't clear the item, so the comment must not offer one.
+        assert!(!md.contains("```bash"), "{md}");
+
+        // The rule's item names it, and the report puts it first.
+        assert_eq!(
+            on_rule,
+            [(Some("inv/charge"), true), (Some("docs/refunds"), false)]
+        );
+        assert_eq!(unbound, failed);
+        assert!(after_broken_base.is_empty(), "{after_broken_base:?}");
     }
 
     /// Nothing in a doc that the branch adds was checked at the base, so its
