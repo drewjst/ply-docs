@@ -652,8 +652,11 @@ fn a_malformed_line_and_an_oversized_line_get_an_error_and_the_session_goes_on()
 
 /// A message that is JSON and isn't a request gets the error that names
 /// what is wrong, with the request's id when the server can read one. A
-/// batch isn't read: the revisions that the server speaks have none. An
-/// answer that nobody asked for, and a notification, get no answer.
+/// batch isn't read: the revisions that the server speaks have none. A
+/// notification gets no answer. Neither does an answer that nobody asked
+/// for, whatever its `id` is: a client that can't place one of the server's
+/// errors may answer it with an error of its own, and if the server answered
+/// that, the two would trade errors without end.
 #[test]
 fn a_message_that_is_not_a_request_is_refused_or_ignored() {
     let output = talk(
@@ -668,6 +671,9 @@ fn a_message_that_is_not_a_request_is_refused_or_ignored() {
             json!({"jsonrpc": "2.0", "id": 3}),
             json!({"jsonrpc": "2.0", "id": 4, "method": "ping", "params": [1]}),
             json!({"jsonrpc": "2.0", "id": "ply-9", "result": {"roots": []}}),
+            json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "x"}}),
+            json!({"jsonrpc": "2.0", "error": {"code": -32600, "message": "x"}}),
+            json!({"id": 1.5, "result": {}}),
             json!({"jsonrpc": "2.0", "method": "notifications/unknown"}),
             json!({"jsonrpc": "2.0", "id": "last", "method": "ping"}),
         ],
@@ -685,6 +691,46 @@ fn a_message_that_is_not_a_request_is_refused_or_ignored() {
         output[7],
         json!({"jsonrpc": "2.0", "id": "last", "result": {}})
     );
+}
+
+/// Some clients send `null` for every optional argument that the model left
+/// out. If the server refused `null`, each call from such a client would
+/// fail, and the model couldn't correct an argument that it never wrote. A
+/// required argument that is `null` is still missing.
+#[test]
+fn a_null_argument_reads_as_one_that_is_left_out() {
+    let mut optional = 0;
+    for tool in advertised_tools() {
+        let required = match tool.name {
+            "ply_context" => json!({"paths": ["a"]}),
+            "ply_diff" => json!({"base": "main"}),
+            _ => json!({}),
+        };
+        let required = required.as_object().unwrap().clone();
+        let mut filled = required.clone();
+        for name in tool.input_schema["properties"].as_object().unwrap().keys() {
+            if !required.contains_key(name) {
+                filled.insert(name.clone(), Value::Null);
+                optional += 1;
+            }
+        }
+        let plain = Call::parse(tool.name, required).unwrap();
+        assert!(plain.is_ok(), "{plain:?}");
+        assert_eq!(
+            Call::parse(tool.name, filled).unwrap(),
+            plain,
+            "{}",
+            tool.name
+        );
+    }
+    assert_eq!(optional, 17);
+
+    let missing = Call::parse(
+        "ply_diff",
+        json!({"base": null}).as_object().unwrap().clone(),
+    );
+    let refusal = missing.unwrap().unwrap_err();
+    assert!(refusal.contains("missing field `base`"), "{refusal}");
 }
 
 /// A tool that the server doesn't have is a protocol error, as the
@@ -1167,6 +1213,11 @@ fn a_wait_for_roots_holds_a_bounded_number_of_requests() {
     messages.extend((0..70).map(|at| json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": at}})));
     messages.extend(
         (0..5).map(|at| json!({"jsonrpc": "2.0", "id": format!("stray-{at}"), "result": {}})),
+    );
+    messages.extend(
+        (0..70).map(
+            |_| json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "x"}}),
+        ),
     );
     messages.extend((100..170).map(|id| request(id, "ping", json!({}))));
     let output = talk(&served, &stub, &messages);

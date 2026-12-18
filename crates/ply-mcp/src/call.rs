@@ -89,7 +89,14 @@ impl Answer {
     }
 }
 
-fn arguments<T: DeserializeOwned>(tool: &str, arguments: Map<String, Value>) -> Result<T, String> {
+fn arguments<T: DeserializeOwned>(
+    tool: &str,
+    mut arguments: Map<String, Value>,
+) -> Result<T, String> {
+    // Some clients send `null` for each optional argument that the model
+    // left out. No argument takes `null` as a value, so it reads as an
+    // argument that isn't there, and a required one is then missing.
+    arguments.retain(|_, value| !value.is_null());
     serde_json::from_value(Value::Object(arguments))
         .map_err(|err| format!("Invalid arguments for tool {tool}: {err}"))
 }

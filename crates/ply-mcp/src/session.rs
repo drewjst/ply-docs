@@ -191,17 +191,22 @@ fn parse_call(params: &Map<String, Value>) -> Result<Result<Call, String>, RpcEr
         .ok_or_else(|| RpcError::new(INVALID_PARAMS, format!("Unknown tool: {name}")))
 }
 
+/// Whether `message` is an answer: it names no method and holds a result or
+/// an error. The server never answers one, whatever its `id` is. A reply to
+/// an answer could start an exchange of errors that doesn't end, because the
+/// other side may answer that reply too.
+fn is_answer(message: &Value) -> bool {
+    !message.get("method").is_some_and(Value::is_string)
+        && (message.get("result").is_some() || message.get("error").is_some())
+}
+
 /// Whether `message` is one that [`Connection::handle`] does nothing with:
-/// a notification, or an answer that the server isn't waiting for.
+/// an answer that the server isn't waiting for, or a notification.
 fn inert(message: &Value) -> bool {
-    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return false;
-    }
-    let id = message.get("id");
-    if message.get("method").is_some_and(Value::is_string) {
-        return id.is_none();
-    }
-    id.is_none_or(request_id) && (message.get("result").is_some() || message.get("error").is_some())
+    is_answer(message)
+        || (message.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+            && message.get("method").is_some_and(Value::is_string)
+            && message.get("id").is_none())
 }
 
 struct Connection<'a, Q, R, W> {
@@ -302,6 +307,11 @@ impl<Q: Queries, R: BufRead, W: Write> Connection<'_, Q, R, W> {
 
     fn handle(&mut self, message: Value) -> io::Result<()> {
         let invalid = |what: &str| RpcError::new(INVALID_REQUEST, what);
+        // An answer to a request that the server isn't waiting on has no
+        // one to go to.
+        if is_answer(&message) {
+            return Ok(());
+        }
         let Value::Object(mut message) = message else {
             let what = "a message is one JSON object; a batch of them isn't read";
             return self.send_error(None, invalid(what));
@@ -317,11 +327,6 @@ impl<Q: Queries, R: BufRead, W: Write> Connection<'_, Q, R, W> {
             return self.send_error(id, invalid("`jsonrpc` must be \"2.0\""));
         }
         let Some(Value::String(method)) = message.remove("method") else {
-            // An answer to a request that the server isn't waiting on has no
-            // one to go to, and an answer never gets an answer.
-            if message.contains_key("result") || message.contains_key("error") {
-                return Ok(());
-            }
             return self.send_error(id, invalid("a message needs a `method`"));
         };
         // A notification gets no answer, and the server acts on none of
