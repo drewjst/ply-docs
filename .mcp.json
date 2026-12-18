@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ply": {
+      "command": "cargo",
+      "args": ["run", "-q", "-p", "ply-cli", "--", "mcp"]
+    }
+  }
+}

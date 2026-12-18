@@ -1,5 +1,23 @@
+//! The read-only MCP server that `ply mcp` runs on standard input and output,
+//! and the tools that it offers.
+//!
+//! The crate holds the protocol: the framing, the two ways a client can open,
+//! the tools' schemas, and the checks on a call's arguments. It answers a
+//! call through [`Queries`], which the `ply` binary implements with the code
+//! behind `ply context`, `ply check`, and `ply diff`.
+
+mod args;
+mod call;
+mod framing;
+mod roots;
+mod session;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+pub use call::Queries;
+pub use framing::MAX_LINE_BYTES;
+pub use session::{serve, LEGACY_VERSIONS, MODERN_VERSIONS};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpToolSpec {
@@ -8,140 +26,143 @@ pub struct McpToolSpec {
     pub input_schema: Value,
 }
 
-/// Returns the read-only MCP tool manifest advertised by `ply mcp --manifest`
-/// and planned for the Deliverable 7 stdio MCP server.
+/// Returns the tools that `ply mcp` serves, as `ply mcp --manifest` prints
+/// them. Every tool only reads. The server answers each tool that is listed
+/// here, so a tool whose query isn't built is left out until it is.
 pub fn advertised_tools() -> Vec<McpToolSpec> {
+    let root = json!({
+        "type": "string",
+        "description": "Another repository to read: an absolute path or a file:// URI inside the roots that the client lists. Leave it out to read the repository that the server was started in."
+    });
+    let min_severity = json!({
+        "type": "string",
+        "enum": ["error", "warning", "note"],
+        "description": "The least severe item to list. `warning` lists errors and warnings."
+    });
+    let limit = json!({
+        "type": "integer",
+        "minimum": 1,
+        "maximum": args::MAX_LIMIT,
+        "default": ply_core::query::DEFAULT_LIMIT,
+        "description": "The most items to list. `view.matched` in the result counts them all."
+    });
+    let offset = json!({
+        "type": "integer",
+        "minimum": 0,
+        "default": 0,
+        "description": "How many items to skip, to read the next page."
+    });
     vec![
         McpToolSpec {
             name: "ply_context",
-            description: "Compile an authority-ranked, token-budgeted bundle of invariants, contracts, specs, and active ADRs for the target source files.",
+            description: "Returns the docs that are linked to the given source files: invariants, contracts, specs, and decision records, with binding docs first, inside a token budget. Call it before you edit a file. The result is the Markdown that `ply context` prints. It says when no doc is linked to a file, and how many docs have no link to any code, because a rule can apply without a link.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "paths": { "type": "array", "items": { "type": "string" } },
-                    "token_budget": { "type": "integer", "default": 6000 },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "description": "The files or folders that you're about to change, relative to the repository or absolute."
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The most tokens to print. The default is `default_token_budget` in ply.toml, or 6000."
+                    },
+                    "change": {
+                        "type": "string",
+                        "description": "The folder or the doc of the change that you're working on, such as `openspec/changes/add-mfa`. Its drafts and proposals then come ahead of other current docs."
+                    },
                     "exclude_doc_hashes": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Content hashes already seen in this session so repeated calls can omit unchanged bodies."
+                        "description": "Hashes from earlier results of this tool. A doc whose text has one of them comes back with its header and without its text."
                     },
-                    "root": { "type": "string" }
+                    "format": {
+                        "type": "string",
+                        "enum": ["markdown", "json"],
+                        "default": "markdown",
+                        "description": "`json` returns what `ply context --json` prints."
+                    },
+                    "root": root
                 },
-                "required": ["paths"]
-            }),
-        },
-        McpToolSpec {
-            name: "ply_search",
-            description: "Search active repository docs with authority, kind, and graph-joined code-anchor filters.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string" },
-                    "kinds": { "type": "array", "items": { "type": "string" } },
-                    "authorities": { "type": "array", "items": { "type": "string" } },
-                    "include_inactive": { "type": "boolean", "default": false },
-                    "limit": { "type": "integer", "default": 20 },
-                    "offset": { "type": "integer", "default": 0 },
-                    "root": { "type": "string" }
-                },
-                "required": ["query"]
-            }),
-        },
-        McpToolSpec {
-            name: "ply_status",
-            description: "Return deterministic spec-status snapshots combining declared status, resolved versus planned anchor progress, evidence tier, and drift state.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "docs": { "type": "array", "items": { "type": "string" } },
-                    "work_item": { "type": "string" },
-                    "include_inactive": { "type": "boolean", "default": false },
-                    "limit": { "type": "integer", "default": 50 },
-                    "offset": { "type": "integer", "default": 0 },
-                    "root": { "type": "string" }
-                }
+                "required": ["paths"],
+                "additionalProperties": false
             }),
         },
         McpToolSpec {
             name: "ply_check",
-            description: "Verify semantic code anchors and detect signature, body, file, or intent drift against .ply/anchors.lock.",
+            description: "Checks every anchor from a doc to code: whether it still resolves, and whether the code or a binding doc's text changed since the last acknowledgment in .ply/anchors.lock. Call it before you finish a change. The result is JSON: `passed`, `diagnostics`, and the number of anchors that were verified. It doesn't acknowledge anything: a person runs `ply ack` after reading the doc.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "strict": { "type": "boolean", "default": false },
-                    "collapsed": { "type": "boolean", "default": true },
-                    "min_severity": { "type": "string", "enum": ["error", "warning", "note"] },
-                    "limit": { "type": "integer", "default": 100 },
-                    "offset": { "type": "integer", "default": 0 },
-                    "root": { "type": "string" }
-                }
+                    "strict": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Whether a warning fails the check, as it does in CI."
+                    },
+                    "collapsed": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Whether the diagnostics that one cause explains come as one. `false` lists each, as `ply check --json` does."
+                    },
+                    "min_severity": min_severity,
+                    "limit": limit,
+                    "offset": offset,
+                    "root": root
+                },
+                "additionalProperties": false
             }),
         },
         McpToolSpec {
             name: "ply_diff",
-            description: "Compare repository drift, weakened ply.toml settings, and lock acknowledgments against a git base ref.",
+            description: "Reports what the working tree changed since a git base: drift that nobody acknowledged, acknowledgments in the lock, binding docs that were added, removed, or retired, and settings in ply.toml that check less. The result is JSON: `passed` for the gate in `fail_on`, `counts`, and `unacknowledged`.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "base": { "type": "string" },
+                    "base": {
+                        "type": "string",
+                        "description": "The git ref to compare with, such as `main` or `origin/main`."
+                    },
                     "fail_on": {
                         "type": "string",
                         "enum": ["none", "errors", "binding", "strict"],
-                        "default": "none"
+                        "default": "none",
+                        "description": "The gate that `passed` answers. With `none`, every report passes, so read `counts` too."
                     },
-                    "include_evidence": { "type": "boolean", "default": false },
-                    "min_severity": { "type": "string", "enum": ["error", "warning", "note"] },
-                    "limit": { "type": "integer", "default": 100 },
-                    "offset": { "type": "integer", "default": 0 },
-                    "root": { "type": "string" }
+                    "include_evidence": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Whether to pair each drifted anchor with its doc section and the diff of its code, as `ply diff --json` does. The evidence is for the items on the page, and the result is much longer."
+                    },
+                    "min_severity": min_severity,
+                    "limit": limit,
+                    "offset": offset,
+                    "root": root
                 },
-                "required": ["base"]
+                "required": ["base"],
+                "additionalProperties": false
             }),
         },
     ]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The MCP surface exposes exactly five read-only tools: no `ply_graph`, no
-    /// write commands (`ply_ack`, `ply_render`), compact defaults, and no
-    /// host file-path input for CI test reports on `ply_status`.
-    #[test]
-    fn advertised_tools_match_five_read_only_surface_and_compact_defaults() {
-        let tools = advertised_tools();
-        let names: Vec<&str> = tools.iter().map(|t| t.name).collect();
-        assert_eq!(
-            names,
-            vec![
-                "ply_context",
-                "ply_search",
-                "ply_status",
-                "ply_check",
-                "ply_diff",
-            ]
-        );
-
-        let check = tools.iter().find(|t| t.name == "ply_check").unwrap();
-        assert_eq!(
-            check.input_schema["properties"]["collapsed"]["default"],
-            true
-        );
-
-        let diff = tools.iter().find(|t| t.name == "ply_diff").unwrap();
-        assert_eq!(
-            diff.input_schema["properties"]["include_evidence"]["default"],
-            false
-        );
-
-        let status = tools.iter().find(|t| t.name == "ply_status").unwrap();
-        let props = status.input_schema["properties"].as_object().unwrap();
-        assert!(
-            !props
-                .keys()
-                .any(|k| k.contains("ci") || k.contains("report")),
-            "ply_status over MCP must not accept arbitrary host report paths: {props:?}"
-        );
-    }
+/// The tools as `tools/list` returns them.
+pub(crate) fn tool_list() -> Vec<Value> {
+    (advertised_tools().into_iter())
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": tool.input_schema,
+                // The tools read the repository and run `git` on it. They
+                // reach nothing outside the machine.
+                "annotations": { "readOnlyHint": true, "openWorldHint": false },
+            })
+        })
+        .collect()
 }
+
+#[cfg(test)]
+mod tests;
