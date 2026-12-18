@@ -7,6 +7,7 @@ pub mod graph;
 pub mod lock;
 pub mod model;
 pub mod parser;
+pub mod query;
 pub mod render;
 pub mod report;
 pub mod retired;
@@ -33,6 +34,7 @@ pub use model::{Anchor, AnchorKind, Authority, DocKind, DocStatus, Document, Evi
 pub use parser::{
     parse_document, parse_document_str, parse_document_str_with, parse_document_with, sha256_short,
 };
+pub use query::{CheckOutput, CheckView, DiffOutput, DiffView, DocHash, Page, View};
 pub use report::{
     build_pr_report, extract_anchor_claim, extract_doc_section, render_job_summary_markdown,
     render_pr_markdown, render_pr_markdown_with, unified_diff, unified_diff_paths, DriftEvidence,

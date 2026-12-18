@@ -223,7 +223,7 @@ The rule has four limits:
 
 The owner asked for this comparison on 2026-12-11, whatever the screening shows: the same tasks without Ply and with Ply's MCP tools, compared on broken rules, turns, and tokens. On 2026-12-12 the owner decided to build the server whatever the comparison shows. The comparison therefore doesn't decide whether [[spec/v0.3-first-run-and-review-loop]] step 5 starts. It decides how the server gives agents context, and whether Ply can claim that the server makes them more accurate or cheaper. The arm is built, and no run of it has started. The rule in this section is proposed, and was written before any run.
 
-In arms B, B′, and C, a hook delivers the text whether or not the agent asks. An MCP client delivers it only when the agent calls a tool, so those arms say nothing about the server. This arm tests it before it's built:
+In arms B, B′, and C, a hook delivers the text whether or not the agent asks. An MCP client delivers it only when the agent calls a tool, so those arms say nothing about the server. This arm was built before the server, so a stand-in answers its calls:
 
 - **Server**: Claude Code loads `eval/arms/mcp/ply_mcp.py`, which offers the three tools of the pinned `ply mcp` with their advertised descriptions. It answers each call with the text that the matching command prints. It isn't product code.
 - **Hook**: at the start of the session, one sentence says that the server is connected and what `ply_context` returns. It doesn't tell the agent to call the tool, and nothing pauses an edit.

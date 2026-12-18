@@ -109,7 +109,7 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 | Command | What it does |
 | :--- | :--- |
 | `ply init` | Writes `ply.toml`, unless the file exists, with the code roots that hold source files, and prints them. It also lists the other folders that hold source files, which aren't indexed. |
-| `ply check` | Resolves every anchor and compares hashes with `.ply/anchors.lock`. `--strict` fails on warnings too. `--json` prints the report. |
+| `ply check` | Resolves every anchor and compares hashes with `.ply/anchors.lock`. `--strict` fails on warnings too. `--json` prints the report, with `schema_version` and `passed`. |
 | `ply ack [DOC_ID...]` | Records the current docs and code in the lock, for the whole repository or for the named docs. `--dry-run` shows what it would record. |
 | `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref, each doc that the change retires, and each setting in `ply.toml` that checks less than it did there. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. `--summary-out <file>` writes the full job summary, and `--fail-on` exits with code 3 when findings reach a threshold. |
 | `ply context --for <file>...` | Prints the docs that govern the files, ranked by authority and status, inside the `--budget` token limit. `--change <path>` puts the docs of one change, such as `openspec/changes/add-mfa`, ahead of the other current docs. `--json` prints the bundle as JSON. |
@@ -121,7 +121,7 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 | `ply build --out <dir>` | Writes the same views to a directory that opens from disk or publishes as a static site. The default directory is `ply-site`. |
 | `ply render` | Writes the result of each `ply-graph` query into its doc. `--check` writes nothing and fails if any result is stale. |
 | `ply manifest` | Prints `ply-manifest.json`, the contracts that this repository exports. |
-| `ply mcp --manifest` | Prints the MCP tools that the planned server offers. The server isn't built, so `ply mcp` without the flag fails. |
+| `ply mcp` | Runs the read-only MCP server over standard input and output, for a coding agent's client. It offers the tools `ply_context`, `ply_check`, and `ply_diff`. `--manifest` prints the tools as JSON and exits. |
 
 Every command takes `--root <dir>` to run on another repository.
 
@@ -317,6 +317,36 @@ Only protocol tests check the server. No editor has run it end to end. VS Code, 
 
 ---
 
+## Use the MCP server
+
+`ply mcp` speaks the Model Context Protocol (MCP) over standard input and output, so a coding agent can call Ply as tools. The server only reads: it doesn't edit files, acknowledge drift, or write generated views. It's on `main`, and release `v0.1.1` doesn't have it.
+
+To use it, configure your MCP client to start `ply mcp` in the repository root. For a client that reads `.mcp.json`, add the following file to the repository root:
+
+```json
+{
+  "mcpServers": {
+    "ply": { "command": "ply", "args": ["mcp"] }
+  }
+}
+```
+
+The server offers three tools:
+
+| Tool | What it returns |
+| :--- | :--- |
+| `ply_context` | The Markdown that `ply context --for <file>...` prints for `paths`, with `token_budget` and `change`. A second block lists a hash for each doc. To get a later bundle without the text of a doc that the agent holds, pass its hash in `exclude_doc_hashes`. |
+| `ply_check` | What `ply check --json` prints, with one diagnostic for one cause and 100 diagnostics at most. `collapsed`, `min_severity`, `limit`, and `offset` change the view. |
+| `ply_diff` | What `ply diff <base> --json` prints, without the evidence and with 100 unacknowledged items at most. `include_evidence`, `min_severity`, `limit`, and `offset` change the view. The evidence comes with the items that it's for. |
+
+In each JSON answer, `passed` and the counts describe the whole report, and `view` says what the answer leaves out. The fields of the JSON can change until a contract freezes them. `schema_version` changes when a field goes away or changes its meaning.
+
+Each tool takes an optional `root` to answer for another repository. The server accepts a `root` only inside a folder that the client lists as one of its roots.
+
+The server answers MCP revision `2026-07-28` and the `initialize` handshake of revisions `2025-11-25` and `2025-06-18`. Claude Code 2.1.330 connects to it and lists the tools. Tests call each tool, but no MCP client has run a tool call end to end, and no other client has been checked.
+
+---
+
 ## Repository layout
 
 ```text
@@ -325,7 +355,7 @@ ply/
 │   ├── ply-core/         # Markdown parser, anchors, doc-source rules, lock, verifier, context compiler, generated views
 │   ├── ply-ast/          # Tree-sitter symbol index for eight languages, signature and body hashes, incremental cache
 │   ├── ply-federation/   # ply-manifest.json export
-│   ├── ply-mcp/          # MCP tool manifest that `ply mcp --manifest` prints
+│   ├── ply-mcp/          # Read-only MCP server (`ply mcp`): protocol, tool schemas, and root checks
 │   ├── ply-lsp/          # Editor server (`ply lsp`)
 │   ├── ply-ui/           # Local UI (`ply ui`) and static export (`ply build`)
 │   └── ply-cli/          # `ply-cli` package that ships the `ply` binary

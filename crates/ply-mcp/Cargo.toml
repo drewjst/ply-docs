@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Model Context Protocol (MCP) server exposing Ply context compilation, drift checks, and graph queries to AI agents."
+description = "Read-only Model Context Protocol (MCP) server over stdio for Ply: context bundles, drift checks, and pull request reports for coding agents."
 
 [dependencies]
+anyhow.workspace = true
+ply-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
