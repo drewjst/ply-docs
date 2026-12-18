@@ -84,7 +84,7 @@ mod search {
             ]
         );
         assert_eq!(hits[0]["excerpt"], "Expires after an hour.");
-        assert_eq!(hits[3]["heading"], Value::Null);
+        assert_eq!(hits[3].get("heading"), Some(&Value::Null));
         let page = repo.search(&["sessionToken", "--offset", "1", "--limit", "2"]);
         assert_eq!(page["view"]["matched"], 5);
         assert_eq!(page["view"]["returned"], 2);
@@ -263,6 +263,23 @@ mod search {
         );
         assert!(!why.contains("missing"), "{why}");
         assert!(why.contains("src/**"), "{why}");
+    }
+
+    /// A search for a word should also find the acronym suffix of a
+    /// camel-case identifier. Authority alone must narrow those hits.
+    #[test]
+    fn an_authority_filter_alone_narrows_identifier_matches() {
+        let repo = Repo::new("authority");
+        repo.write("docs/api.md", "Pass the sessionID to the server.");
+        repo.write(
+            "docs/rule.md",
+            "---\nkind: contract\n---\nNever log a session ID.",
+        );
+        let all = repo.search(&["id"]);
+        assert_eq!(all["view"]["matched"], 2);
+        let binding = repo.search(&["id", "--authority", "binding"]);
+        assert_eq!(binding["searched_docs"], 1);
+        assert_eq!(binding["results"][0]["path"], "docs/rule.md");
     }
 
     #[test]
