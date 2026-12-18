@@ -170,6 +170,42 @@ mod search {
         assert_eq!(repo.search(&["auth"])["unlinked_docs"], 0);
     }
 
+    /// On a case-insensitive filesystem, the caller can spell the path
+    /// just like a stale mapping. That can't turn it into a real link.
+    #[test]
+    fn a_misspelled_mapping_stays_unlinked_for_file_and_folder_searches() {
+        let repo = Repo::new("case");
+        repo.write("src/lib.rs", "");
+        repo.write("docs/auth.md", "Auth policy");
+        repo.write(
+            ".ply/links.toml",
+            "[[links]]\ndoc='docs/auth.md'\ncode=['SRC/lib.rs']\n",
+        );
+        assert_eq!(repo.search(&["auth"])["unlinked_docs"], 1);
+        for path in ["src", "src/lib.rs", "SRC", "SRC/lib.rs"] {
+            if repo.0.join(path).exists() {
+                assert_eq!(
+                    repo.search(&["auth", "--for", path])["searched_docs"],
+                    0,
+                    "{path}"
+                );
+            } else {
+                assert!(!repo.run(&["auth", "--for", path]).status.success());
+            }
+        }
+        repo.write(
+            ".ply/links.toml",
+            "[[links]]\ndoc='docs/auth.md'\ncode=['src/lib.rs']\n",
+        );
+        for path in [".", "src", "src/lib.rs"] {
+            assert_eq!(
+                repo.search(&["auth", "--for", path])["searched_docs"],
+                1,
+                "{path}"
+            );
+        }
+    }
+
     #[test]
     fn path_search_requires_a_real_link_and_keeps_evidence_separate() {
         let repo = Repo::new("links");

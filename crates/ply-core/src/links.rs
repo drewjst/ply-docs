@@ -266,7 +266,7 @@ fn inside(repo_root: &Path, rel: impl AsRef<Path>) -> bool {
 /// system that ignores case, a path in another case names the file too, and
 /// no target path has that spelling, so the link would match a file here and
 /// no target in `ply context`.
-fn spelled(repo_root: &Path, rel: &str) -> bool {
+pub(crate) fn spelled(repo_root: &Path, rel: &str) -> bool {
     let mut dir = repo_root.to_path_buf();
     for part in rel.split('/').filter(|part| !part.is_empty()) {
         let listed = fs::read_dir(&dir).is_ok_and(|entries| {

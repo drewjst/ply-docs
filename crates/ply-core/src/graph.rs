@@ -29,7 +29,7 @@ use walkdir::WalkDir;
 use crate::bundle::{omitted_line, slice_block, Printed, NO_OUTLINE, NO_SECTION, OVER_BUDGET};
 use crate::config::PlyConfig;
 use crate::config_diff::plain_root;
-use crate::links::{files_below, literal_segments, Files, Links};
+use crate::links::{files_below, literal_segments, spelled, Files, Links};
 use crate::lock::{anchor_key, file_target, resolve_anchor, resolved_evidence, FileTarget};
 use crate::model::{AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 use crate::parser::parse_document_with;
@@ -561,10 +561,16 @@ impl KnowledgeGraph {
         } else {
             (target_paths.iter())
                 .map(|path| {
-                    if repo_root.join(path).is_dir() {
-                        files_below(repo_root, path)
+                    let path = plain_root(path);
+                    let full = repo_root.join(&path);
+                    // Match existing targets with the spelling that ply check
+                    // accepts. Context can also name a file yet to be created.
+                    if path != "." && full.exists() && !spelled(repo_root, &path) {
+                        Vec::new()
+                    } else if full.is_dir() {
+                        files_below(repo_root, &path)
                     } else {
-                        vec![plain_root(path)]
+                        vec![path]
                     }
                 })
                 .collect()
