@@ -416,6 +416,8 @@ dependencies = [
 name = "ply-mcp"
 version = "0.1.1"
 dependencies = [
+ "anyhow",
+ "ply-core",
  "serde",
  "serde_json",
 ]

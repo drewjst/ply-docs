@@ -19,6 +19,7 @@ use ply_core::config_diff::{config_not_compared, weakened_settings};
 use ply_core::graph::{doc_files, is_doc_path};
 use ply_core::links::removed_links;
 use ply_core::lock::{anchor_key, file_target, resolve_anchor, FileTarget};
+use ply_core::query::{check, CheckOutput, Checked, DiffOutput};
 use ply_core::report::{
     carried_over_line, clean_summary, noted_drift_line, reack_change_phrase, retired_unknown_line,
     tracked_files_clause,
@@ -26,6 +27,7 @@ use ply_core::report::{
 use ply_core::tracked::{tracked_files, EarlierLock};
 use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
 mod base_files;
+mod mcp_cmd;
 mod render_cmd;
 
 use base_files::{BaseReader, BaseSources};
@@ -190,9 +192,9 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Run the read-only MCP server over stdio, or print the tool manifest with `--manifest`.
+    /// Run the read-only MCP server on standard input and output, for a coding agent's client.
     Mcp {
-        /// Print the advertised MCP tool manifest as JSON and exit.
+        /// Print the tools that the server offers as JSON and exit.
         #[arg(long)]
         manifest: bool,
     },
@@ -304,7 +306,7 @@ fn run() -> Result<ExitCode> {
         Commands::Build { out } => cmd_build(&root, &out),
         Commands::Render { check } => render_cmd::cmd_render(&root, check),
         Commands::Symbols { paths, json } => cmd_symbols(&root, &paths, json),
-        Commands::Mcp { manifest } => cmd_mcp(manifest),
+        Commands::Mcp { manifest } => mcp_cmd::cmd_mcp(&root, manifest),
     }
 }
 
@@ -421,15 +423,12 @@ fn root_project_marker(root: &Path) -> Result<Option<String>> {
 
 fn cmd_check(root: &Path, strict: bool, json_out: bool) -> Result<ExitCode> {
     let started = Instant::now();
-    let cfg = PlyConfig::load_or_default(root)?;
-    let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
-    let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
-    let lock = load_lock(root)?;
-    let report = verify(root, &kg, &syms, &lock, &cfg);
+    let Checked { kg, syms, report } = check(root)?;
     let passed = report.passes(strict);
 
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        let output = CheckOutput::new(report, strict);
+        println!("{}", serde_json::to_string_pretty(&output)?);
         return Ok(exit_code(passed));
     }
 
@@ -1554,7 +1553,10 @@ fn cmd_diff(root: &Path, base: &str, opts: DiffOptions) -> Result<ExitCode> {
 
     // Prepare stdout payload first so no partial summary file is written if serialization fails.
     let stdout_payload = match opts.format {
-        DiffFormat::Json => Some(serde_json::to_string_pretty(&report)?),
+        DiffFormat::Json => {
+            let output = DiffOutput::new(report.clone(), opts.fail_on);
+            Some(serde_json::to_string_pretty(&output)?)
+        }
         DiffFormat::Markdown => Some(render_pr_markdown_with(&report, &kg, &render_opts)),
         DiffFormat::Text => None,
     };
@@ -1638,10 +1640,7 @@ fn cmd_context(
     change: Option<&str>,
     json_out: bool,
 ) -> Result<ExitCode> {
-    let cfg = PlyConfig::load_or_default(root)?;
-    let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
-    let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
-    let compiled = context_for(root, &cfg, &kg, &syms, paths, budget, change)?;
+    let compiled = compiled_context(root, paths, budget, change)?;
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&compiled)?);
@@ -1649,6 +1648,20 @@ fn cmd_context(
         print!("{}", compiled.markdown());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The bundle that `ply context` prints and that the server's `ply_context`
+/// returns, from the docs and the code as they are now.
+fn compiled_context(
+    root: &Path,
+    paths: &[String],
+    budget: Option<usize>,
+    change: Option<&str>,
+) -> Result<CompiledContext> {
+    let cfg = PlyConfig::load_or_default(root)?;
+    let kg = KnowledgeGraph::build_from_repo(root, &cfg)?;
+    let syms = SymbolIndex::build_from_repo(root, &cfg.project.code)?;
+    context_for(root, &cfg, &kg, &syms, paths, budget, change)
 }
 
 /// The bundle for `paths` and `change` as the command line spells them.
@@ -2030,17 +2043,6 @@ fn cmd_build(root: &Path, out: &Path) -> Result<ExitCode> {
         summary.files.join(", ")
     );
     Ok(ExitCode::SUCCESS)
-}
-
-fn cmd_mcp(manifest: bool) -> Result<ExitCode> {
-    if manifest {
-        let tools = ply_mcp::advertised_tools();
-        println!("{}", serde_json::to_string_pretty(&tools)?);
-        return Ok(ExitCode::SUCCESS);
-    }
-    bail!(
-        "the stdio MCP server is not implemented yet (planned for Deliverable 7); pass `--manifest` to inspect the advertised tool schemas"
-    );
 }
 
 #[cfg(test)]
@@ -5143,14 +5145,5 @@ mod tests {
             (rerendered, restored),
             (ExitCode::SUCCESS, ExitCode::SUCCESS)
         );
-    }
-
-    /// Bare `ply mcp` must fail closed until Deliverable 7 ships the stdio
-    /// JSON-RPC server, while `ply mcp --manifest` prints the tool manifest.
-    #[test]
-    fn bare_ply_mcp_fails_closed_and_manifest_flag_succeeds() {
-        let err = cmd_mcp(false).unwrap_err().to_string();
-        assert!(err.contains("--manifest"), "{err}");
-        assert_eq!(cmd_mcp(true).unwrap(), ExitCode::SUCCESS);
     }
 }

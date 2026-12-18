@@ -141,7 +141,7 @@ All arms get the same `AGENTS.md`, model, prompt, and commit. They differ only i
 | `nudge` | A fixed sentence that says decisions live in `docs/` | Paused once, with a fixed sentence that says to read the docs that apply |
 | `wrong` | `ply graph` of a shadow copy | Paused once, with `ply context` from a shadow copy that has no binding docs, has none of a goal task's rule docs, and presents each superseded doc as active in place of its successor |
 
-The hooks and the MCP server run the `ply` binary built at the pinned commit, never the agent's modified copy. `ply mcp` isn't a server yet, so `arms/mcp/ply_mcp.py` stands in for it.
+The hooks and the MCP server run the `ply` binary built at the pinned commit, never the agent's modified copy. At the pinned commits, `ply mcp` isn't a server, so `arms/mcp/ply_mcp.py` stands in for it.
 
 ## Tasks and graders
 
