@@ -22,3 +22,27 @@ YAML. Give ripgrep the section boundaries up front. Compare these methods:
 
 Report both corpora separately. Keep misses in the denominator. This measures
 retrieval for one query, excluding time, repeated searches, and human review.
+
+## Run it
+
+From a full Ply clone that contains the Ply pin, with Python 3.11+, git and
+ripgrep on the path, run the following commands. The script creates fresh
+local clones in a temporary directory and checks out the pinned commits.
+Neither working tree is changed.
+
+```sh
+git clone https://github.com/Fission-AI/OpenSpec.git ../OpenSpec
+cargo build --release --locked -p ply-cli
+python3 scripts/search/measure.py ../OpenSpec
+```
+
+Use `--ply target/debug/ply` for a debug build or `--rg-only` for just the
+baselines. The numbers beside a query are ranks starting at 1. A dash means
+the answer was missing. The script checks answer lines, corpus sizes and
+page counts, and fails if path order ties or beats Ply.
+
+The script reads bodies from `ply graph --json` and maps ripgrep line hits
+back to sections using the context measurement script's ATX outline. That
+outline skips fenced code but approximates CommonMark. The pinned queries
+name ordinary ATX headings. The original Markdown and code stay in the
+upstream repositories.
