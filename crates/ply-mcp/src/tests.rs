@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 use ply_core::query::{leave_out_seen, CheckOutput, CheckView, DiffOutput, DiffView, Page};
+use ply_core::search::{Search, SearchOutput};
 use ply_core::{
     Authority, CompiledContext, ContextSlice, Coverage, Diagnostic, DocKind, DocStatus, Evidence,
     FailOn, LockDiff, PrReport, PrReportCounts, Report, Severity, UnacknowledgedItem,
@@ -16,7 +17,7 @@ use ply_core::{
 use serde_json::{json, Value};
 
 use super::*;
-use crate::args::{CheckArgs, ContextArgs, DiffArgs};
+use crate::args::{CheckArgs, ContextArgs, DiffArgs, SearchArgs};
 use crate::call::Call;
 
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
@@ -154,6 +155,17 @@ impl Queries for Stub {
         Ok(bundle())
     }
 
+    fn search(
+        &self,
+        root: &Path,
+        query: &Search,
+        path: Option<&str>,
+        change: Option<&str>,
+    ) -> Result<SearchOutput> {
+        self.record(root, format!("search {} {path:?} {change:?}", query.query));
+        query.run(root, &ply_core::PlyConfig::default(), &[], None)
+    }
+
     fn check(&self, root: &Path, strict: bool) -> Result<CheckOutput> {
         self.record(root, format!("check strict={strict}"));
         Ok(CheckOutput::new(report(), strict))
@@ -282,16 +294,18 @@ fn here() -> PathBuf {
     std::env::temp_dir()
 }
 
-/// The server offers the tools whose queries exist. `ply_search` and
-/// `ply_status` come back with search and with progress tracking: a client
+/// The server offers the tools whose queries exist. A client
 /// that lists a tool tells the model to call it, and a call that can only
 /// fail costs the model a turn. No tool acknowledges drift or writes a view,
 /// because an agent must not accept its own changes.
 #[test]
-fn the_manifest_offers_the_three_tools_that_the_server_answers() {
+fn the_manifest_offers_only_tools_that_the_server_answers() {
     let tools = advertised_tools();
     let names: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
-    assert_eq!(names, ["ply_context", "ply_check", "ply_diff"]);
+    assert_eq!(
+        names,
+        ["ply_context", "ply_check", "ply_diff", "ply_search"]
+    );
 
     let stub = Stub::default();
     let folders = Folders::new("manifest");
@@ -301,17 +315,18 @@ fn the_manifest_offers_the_three_tools_that_the_server_answers() {
         let arguments = match tool.name {
             "ply_context" => json!({"paths": ["src/fee.rs"]}),
             "ply_diff" => json!({"base": "main"}),
+            "ply_search" => json!({"query":"fee"}),
             _ => json!({}),
         };
         messages.push(request(id, "tools/call", call(tool.name, arguments)));
     }
     messages.push(request(9, "tools/list", json!({})));
     let output = talk(&served, &stub, &messages);
-    for id in 1..=3 {
+    for id in 1..=tools.len() as u64 {
         let (_, failed) = blocks(answer(&output, id));
         assert!(!failed, "{output:?}");
     }
-    assert_eq!(stub.calls().len(), 3);
+    assert_eq!(stub.calls().len(), tools.len());
 
     let listed = answer(&output, 9)["result"]["tools"].as_array().unwrap();
     let listed_names: Vec<&str> = listed.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -331,6 +346,10 @@ fn the_schemas_state_the_defaults_that_the_server_applies() {
         match tool {
             "ply_context" => {
                 let args: ContextArgs = serde_json::from_value(json!({"paths": ["a"]})).unwrap();
+                serde_json::to_value(args).unwrap()
+            }
+            "ply_search" => {
+                let args: SearchArgs = serde_json::from_value(json!({"query": "fee"})).unwrap();
                 serde_json::to_value(args).unwrap()
             }
             "ply_check" => {
@@ -366,6 +385,7 @@ fn the_schemas_state_the_defaults_that_the_server_applies() {
                     unset.is_null()
                         || unset == &json!(["a"])
                         || unset == "main"
+                        || unset == "fee"
                         || unset == &json!([]),
                     "{}.{name} has a default that the schema doesn't state: {unset}",
                     tool.name
@@ -375,7 +395,7 @@ fn the_schemas_state_the_defaults_that_the_server_applies() {
     }
     // The compact defaults: one diagnostic for one cause, no evidence, a
     // page of 100, and the Markdown bundle.
-    assert_eq!(defaults, 9);
+    assert_eq!(defaults, 12);
     let schema = |tool: usize, name: &str| {
         advertised_tools()[tool].input_schema["properties"][name]["default"].clone()
     };
@@ -442,7 +462,7 @@ fn a_handshake_session_lists_and_calls_tools_in_the_older_shapes() {
     assert_eq!(output.len(), 6, "{output:?}");
     assert_eq!(answer(&output, 1)["result"], json!({}));
     let listed = &answer(&output, 2)["result"];
-    assert_eq!(listed["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["tools"].as_array().unwrap().len(), 4);
     assert!(listed.get("resultType").is_none() && listed.get("_meta").is_none());
     let called = &answer(&output, 3)["result"];
     assert_eq!(called["isError"], false);
@@ -538,7 +558,7 @@ fn a_stateless_client_needs_no_handshake() {
 
     let listed = &answer(&output, 2)["result"];
     assert_eq!(listed["resultType"], "complete");
-    assert_eq!(listed["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["tools"].as_array().unwrap().len(), 4);
     assert_eq!(listed["cacheScope"], "public");
     assert!(listed["ttlMs"].is_u64());
 
@@ -704,6 +724,7 @@ fn a_null_argument_reads_as_one_that_is_left_out() {
         let required = match tool.name {
             "ply_context" => json!({"paths": ["a"]}),
             "ply_diff" => json!({"base": "main"}),
+            "ply_search" => json!({"query":"fee"}),
             _ => json!({}),
         };
         let required = required.as_object().unwrap().clone();
@@ -723,7 +744,7 @@ fn a_null_argument_reads_as_one_that_is_left_out() {
             tool.name
         );
     }
-    assert_eq!(optional, 17);
+    assert_eq!(optional, 25);
 
     let missing = Call::parse(
         "ply_diff",
@@ -746,7 +767,7 @@ fn an_unknown_tool_is_a_protocol_error_and_bad_arguments_are_the_tools_answer() 
         &stub,
         &[
             initialize(json!({})),
-            request(1, "tools/call", call("ply_search", json!({"query": "fee"}))),
+            request(1, "tools/call", call("ply_status", json!({}))),
             request(2, "tools/call", call("ply_ack", json!({}))),
             request(3, "tools/call", json!({"arguments": {}})),
             request(
@@ -778,7 +799,7 @@ fn an_unknown_tool_is_a_protocol_error_and_bad_arguments_are_the_tools_answer() 
     );
     assert_eq!(
         answer(&output, 1)["error"]["message"],
-        "Unknown tool: ply_search"
+        "Unknown tool: ply_status"
     );
     for id in 1..=4 {
         assert_eq!(answer(&output, id)["error"]["code"], -32602, "{output:?}");
@@ -1331,6 +1352,7 @@ fn every_tool_checks_its_root() {
         ("ply_context", json!({"paths": ["a"], "root": unlisted})),
         ("ply_check", json!({"root": unlisted})),
         ("ply_diff", json!({"base": "main", "root": unlisted})),
+        ("ply_search", json!({"query":"fee", "root":unlisted})),
     ];
     for (tool, arguments) in &arguments {
         let parsed = Call::parse(tool, arguments.as_object().unwrap().clone())
@@ -1343,7 +1365,7 @@ fn every_tool_checks_its_root() {
         messages.push(request(id, "tools/call", call(tool, arguments.clone())));
     }
     let output = talk(&served, &stub, &messages);
-    for id in 1..=3 {
+    for id in 1..=arguments.len() as u64 {
         assert!(blocks(answer(&output, id)).1, "{output:?}");
     }
     assert!(stub.calls().is_empty());

@@ -2,7 +2,7 @@
 
 > **Plain Markdown in git at rest. Incremental semantic graph, drift compiler, agent context engine, and cross-repo contract verifier in motion.**
 >
-> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–5, v0.2.x, v0.4 Steps 1, 2, and 4–6):** Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL tree-sitter AST indexing, with a content-keyed cache of each file's symbols and parallel parsing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; the CLI commands that section 5.4 lists, generated from the code, among them the `ply lsp` editor server (hover cards and drift diagnostics over stdio, not yet checked in a real editor), the read-only `ply mcp` server for coding agents (three tools over stdio), the read-only `ply ui` local app, the `ply build` static export, and `ply render` generated views (symbol, schema, coverage, and drift inventories, which `ply ui` and `ply build` also render live from the working tree; [spec](./specs/v0.4.x-generated-views.md)). **Design vision (v0.4–v0.5 / unimplemented):** `ply mcp` over HTTP, search in the UI, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route` and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`). `proto` and `table` anchors resolve through the Proto and SQL adapters, and are notes when the index holds nothing they can name and the lock has no record of them.
+> **Implementation status:** This document describes the full architecture across all milestones. **Shipped today (v0.1–v0.3 Steps 2–5, v0.2.x, v0.4 Steps 1, 2, and 4–6):** Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL tree-sitter AST indexing, with a content-keyed cache of each file's symbols and parallel parsing; Lock v3 (`.ply/anchors.lock`) with `[[file:...]]` content hashes; the CLI commands that section 5.4 lists, generated from the code, among them the `ply lsp` editor server (hover cards and drift diagnostics over stdio, not yet checked in a real editor), the read-only `ply mcp` server for coding agents (four tools over stdio), the read-only `ply ui` local app, the `ply build` static export, and `ply render` generated views (symbol, schema, coverage, and drift inventories, which `ply ui` and `ply build` also render live from the working tree; [spec](./specs/v0.4.x-generated-views.md)). **Design vision (v0.4–v0.5 / unimplemented):** `ply mcp` over HTTP, search in the UI, full federation (`ply publish`, `ply sync`, `ply.lock`, signing, `--can-i-deploy`), and resolvers for `route` and `ext` anchors (currently reported as not checkable `N_UNVERIFIED_ANCHOR` by `ply check`). `proto` and `table` anchors resolve through the Proto and SQL adapters, and are notes when the index holds nothing they can name and the lock has no record of them.
 
 Think of **Ply** as **`rust-analyzer` + Obsidian + Linear + Pact (contract testing)**—compiled directly from your repository’s Markdown files and source-code AST into a single zero-runtime-dependency Rust binary.
 
@@ -229,12 +229,14 @@ ply ui                        # serves the read-only graph, spec board, and drif
 
 You wire agents into Ply in **two ways**:
 
-1. **MCP Server (`ply mcp`)**: Configure the agent's MCP client to start `ply mcp` in the repository root. The server is read-only and speaks MCP over stdio. It offers three tools, which `ply mcp --manifest` prints, and each answer comes from the function behind the command of the same name ([spec](./specs/v0.3-first-run-and-review-loop.md)):
+1. **MCP Server (`ply mcp`)**: Configure the agent's MCP client to start `ply mcp` in the repository root. The server is read-only and speaks MCP over stdio. It offers four tools, which `ply mcp --manifest` prints, and each answer comes from the function behind the command of the same name ([spec](./specs/v0.3-first-run-and-review-loop.md)):
    - `ply_context(paths, token_budget, change, exclude_doc_hashes, format, root)`: Returns the bundle that `ply context` prints: binding invariants, active contracts, relevant specs, and active ADRs, ranked and inside the token budget.
    - `ply_check(strict, collapsed, min_severity, limit, offset, root)`: Verifies anchors and drift before the agent opens a PR or declares done.
    - `ply_diff(base, fail_on, include_evidence, min_severity, limit, offset, root)`: Compares repository drift, weakened `ply.toml` settings, and lock acknowledgments against a git base ref.
 
-   Two tools are planned and aren't in the server. `ply_search(query, kinds, authorities, include_inactive, limit, offset, root)` joins it with `ply search`, and `ply_status(docs, work_item, include_inactive, limit, offset, root)` joins it with progress tracking.
+   - `ply_search(query, kinds, authorities, path, change, include_inactive, limit, offset, root)` finds sections by text and returns the same page as `ply search --json`.
+
+   `ply_status(docs, work_item, include_inactive, limit, offset, root)` waits for progress tracking.
 2. **CLI Fallback + `AGENTS.md` rule** — Works with *any* agent (even shell-only ones):
    ```markdown
    ## Engineering Knowledge (Ply)
@@ -271,6 +273,7 @@ symbols(path="crates/ply-cli/src", name="cmd_*", kind=fn)
 | `ply_cli::cmd_ui` | fn | `crates/ply-cli/src/main.rs` |
 | `ply_cli::mcp_cmd::cmd_mcp` | fn | `crates/ply-cli/src/mcp_cmd.rs` |
 | `ply_cli::render_cmd::cmd_render` | fn | `crates/ply-cli/src/render_cmd.rs` |
+| `ply_cli::search_cmd::cmd_search` | fn | `crates/ply-cli/src/search_cmd.rs` |
 
 <!-- ply:generated end -->
 

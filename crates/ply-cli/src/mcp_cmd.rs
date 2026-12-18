@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use ply_core::query::{check, CheckOutput, DiffOutput};
+use ply_core::search::{Search, SearchOutput};
 use ply_core::{CompiledContext, FailOn};
 use ply_mcp::Queries;
 
@@ -23,6 +24,16 @@ impl Queries for Commands {
         change: Option<&str>,
     ) -> Result<CompiledContext> {
         super::compiled_context(root, paths, budget, change)
+    }
+
+    fn search(
+        &self,
+        root: &Path,
+        query: &Search,
+        path: Option<&str>,
+        change: Option<&str>,
+    ) -> Result<SearchOutput> {
+        super::search_cmd::search(root, query, path, change)
     }
 
     fn check(&self, root: &Path, strict: bool) -> Result<CheckOutput> {

@@ -60,7 +60,7 @@ const CACHE_MS: u64 = 3_600_000;
 /// roots. A client sends a few at most: it's waiting for the server too.
 const MAX_WAITING: usize = 64;
 
-const INSTRUCTIONS: &str = "Ply links this repository's docs to its code. `ply_context` returns the docs that are linked to the files you name, so call it before you edit them. `ply_check` reports anchors that don't resolve and code that changed under a doc since the last acknowledgment. `ply_diff` reports the same for a branch, against a git base. The tools only read: they don't edit files, acknowledge drift, or write generated views.";
+const INSTRUCTIONS: &str = "Ply links this repository's docs to its code. `ply_context` returns the docs that are linked to the files you name, so call it before you edit them. `ply_search` finds sections by text even when no doc is linked. `ply_check` reports anchors that don't resolve and code that changed under a doc since the last acknowledgment. `ply_diff` reports the same for a branch, against a git base. The tools only read: they don't edit files, acknowledge drift, or write generated views.";
 
 const NO_ROOTS: &str = "`root` can't be checked, because this client doesn't list its roots. Leave `root` out to use the repository that the server was started in.";
 const OUTSIDE_ROOTS: &str = "`root` isn't a folder inside the roots that the client lists. Leave `root` out to use the repository that the server was started in.";

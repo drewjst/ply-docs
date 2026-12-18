@@ -4,7 +4,7 @@
 //! The crate holds the protocol: the framing, the two ways a client can open,
 //! the tools' schemas, and the checks on a call's arguments. It answers a
 //! call through [`Queries`], which the `ply` binary implements with the code
-//! behind `ply context`, `ply check`, and `ply diff`.
+//! behind `ply context`, `ply search`, `ply check`, and `ply diff`.
 
 mod args;
 mod call;
@@ -142,6 +142,26 @@ pub fn advertised_tools() -> Vec<McpToolSpec> {
                     "root": root
                 },
                 "required": ["base"],
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "ply_search",
+            description: "Find Markdown sections by text, including requirements with no link to code. Current docs rank before proposals unless you select a change. Returns the JSON of `ply search --json`, with line ranges, excerpts, authority, evidence and match counts.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Words or identifiers, such as sessionToken."},
+                    "kinds": {"type": "array", "items": {"type": "string", "enum": ["invariant", "contract", "spec", "adr", "runbook", "view", "scratch", "doc"]}},
+                    "authorities": {"type": "array", "items": {"type": "string", "enum": ["binding", "advisory", "historical", "ephemeral"]}},
+                    "path": {"type": "string", "description": "Like --for, keep only docs linked to this file or folder."},
+                    "change": {"type": "string", "description": "Rank drafts and proposals from this folder or doc first."},
+                    "include_inactive": {"type": "boolean", "default": false, "description": "Also search archived, deprecated and superseded docs."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": ply_core::search::MAX_LIMIT, "default": ply_core::search::DEFAULT_LIMIT},
+                    "offset": offset,
+                    "root": root
+                },
+                "required": ["query"],
                 "additionalProperties": false
             }),
         },

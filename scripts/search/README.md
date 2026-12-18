@@ -46,3 +46,34 @@ back to sections using the context measurement script's ATX outline. That
 outline skips fenced code but approximates CommonMark. The pinned queries
 name ordinary ATX headings. The original Markdown and code stay in the
 upstream repositories.
+
+## Initial results
+
+The release build and the debug build produced identical ranks. The first
+ten rows use Ply and the next ten use OpenSpec. The two ripgrep columns
+use version 16.0.0. The path column uses all Ply matches, sorted by path
+and line without term or lifecycle ranking.
+
+| Query | Literal rg | All words with rg | Path | Ply |
+| :--- | ---: | ---: | ---: | ---: |
+| `symbolic links` | 2 | 2 | 11 | 1 |
+| `index skipped directories` | - | 2 | 20 | 1 |
+| `cache checksum` | - | 1 | 14 | 1 |
+| `signature_drift note` | - | 7 | 87 | 7 |
+| `client root URI` | - | 1 | 26 | 1 |
+| `empty bundle` | 2 | 5 | 38 | 4 |
+| `token budget headers` | - | 4 | 58 | 4 |
+| `W_LINK_NO_SECTION` | 2 | 2 | 140 | 4 |
+| `OpenSpec preset` | 1 | 5 | 123 | 1 |
+| `generated region binding` | - | 8 | 99 | 2 |
+| `DO_NOT_TRACK` | 7 | 7 | 909 | 8 |
+| `archive skip-specs` | - | 4 | 457 | 1 |
+| `task checkbox` | - | 10 | 42 | 2 |
+| `CRLF line endings` | - | 1 | 42 | 2 |
+| `schema precedence` | - | 10 | 321 | 3 |
+| `context XML tags` | - | 2 | 453 | 1 |
+| `shell detection` | 1 | 1 | 79 | 1 |
+| `context size limit` | 2 | 3 | 451 | 1 |
+| `non-interactive mode` | 11 | 17 | 260 | 3 |
+| `change name kebab-case` | - | 4 | 545 | 2 |
+| **Hits at five** | 6/20 | 14/20 | 0/20 | 18/20 |

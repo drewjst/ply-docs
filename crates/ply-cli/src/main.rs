@@ -29,6 +29,7 @@ use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
 mod base_files;
 mod mcp_cmd;
 mod render_cmd;
+mod search_cmd;
 
 use base_files::{BaseReader, BaseSources};
 
@@ -154,6 +155,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Find Markdown sections by text, including docs with no link to code.
+    Search(search_cmd::SearchCommand),
     /// Inspect the repository's document-to-symbol knowledge graph.
     Graph {
         #[arg(long)]
@@ -295,6 +298,7 @@ fn run() -> Result<ExitCode> {
             change,
             json,
         } => cmd_context(&root, &paths, budget, change.as_deref(), json),
+        Commands::Search(args) => search_cmd::cmd_search(&root, args),
         Commands::Graph { json } => cmd_graph(&root, json),
         Commands::Manifest => cmd_manifest(&root),
         Commands::Hover { symbol } => cmd_hover(&root, &symbol),
@@ -4124,7 +4128,7 @@ mod tests {
         let bundle = openspec_bundle("coverage", &["src/bare.rs"], None).unwrap();
         assert!(
             bundle.contains(
-                "**Coverage:** No doc is linked to `src/bare.rs`. A rule can still apply. 1 of 2 current docs have no link to code, so this bundle can't say whether they apply.\n"
+                "**Coverage:** No doc is linked to `src/bare.rs`. A rule can still apply. 1 of 2 current docs have no link to code, so this bundle can't say whether they apply. Try `ply search` to find unlinked docs.\n"
             ),
             "{bundle}"
         );

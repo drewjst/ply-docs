@@ -14,6 +14,7 @@ pub mod report;
 pub mod retired;
 pub mod rule_edit;
 pub mod rules;
+pub mod search;
 mod slice;
 pub mod sources;
 pub mod tracked;

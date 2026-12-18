@@ -9,8 +9,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "context"))
-from measure import outline, ply  # noqa: E402
+sys.path.insert(0, str(HERE.parent))
+from context.measure import outline, ply
 
 PINS = {
     "ply": "a093507bbdeb1a819f1ea7aaf06da7ab0daec537",
@@ -80,7 +80,7 @@ def measure(name, source, rows, args, folder):
     subprocess.run(["git", "clone", "-q", "--no-checkout", "--shared", source, root], check=True)
     subprocess.run(["git", "-C", root, "checkout", "-q", "--detach", PINS[name]], check=True)
     indexes = corpus(args.ply, root, bodies)
-    print(f"{name} ({len(indexes)} docs)\tphrase\tall words\tpath\tPly")
+    print(f"{name} ({len(indexes)} docs)\tphrase\tall words" + ("" if args.rg_only else "\tpath\tPly"))
     totals = [0] * (2 if args.rg_only else 4)
     for row in rows:
         query, path, line = row["query"], row["path"], int(row["line"])
