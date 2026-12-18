@@ -29,7 +29,7 @@ use walkdir::WalkDir;
 use crate::bundle::{omitted_line, slice_block, Printed, NO_OUTLINE, NO_SECTION, OVER_BUDGET};
 use crate::config::PlyConfig;
 use crate::config_diff::plain_root;
-use crate::links::{files_below, literal_segments, Files, Links};
+use crate::links::{files_below, literal_segments, spelled, Files, Links};
 use crate::lock::{anchor_key, file_target, resolve_anchor, resolved_evidence, FileTarget};
 use crate::model::{AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 use crate::parser::parse_document_with;
@@ -64,6 +64,8 @@ pub enum RelevanceOrigin {
     RepoWide,
     /// The doc belongs to the change that the caller selected.
     SelectedChange,
+    /// A search term in the section.
+    Search,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,8 +79,8 @@ pub struct Relevance {
 /// The docs of one change, from [`KnowledgeGraph::select_change`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeSelection {
-    path: String,
-    docs: BTreeSet<String>,
+    pub(crate) path: String,
+    pub(crate) docs: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -547,6 +549,160 @@ impl KnowledgeGraph {
         Ok(ChangeSelection { path, docs })
     }
 
+    pub(crate) fn link_targets(
+        &self,
+        repo_root: &Path,
+        target_paths: &[String],
+    ) -> Vec<Vec<String>> {
+        // What each target path stands for when a link's `code` is matched:
+        // the path itself, or the files in it when it's a folder.
+        if self.links.is_empty() {
+            Vec::new()
+        } else {
+            (target_paths.iter())
+                .map(|path| {
+                    let path = plain_root(path);
+                    let full = repo_root.join(&path);
+                    // Match existing targets with the spelling that ply check
+                    // accepts. Context can also name a file yet to be created.
+                    if path != "." && full.exists() && !spelled(repo_root, &path) {
+                        Vec::new()
+                    } else if full.is_dir() {
+                        files_below(repo_root, &path)
+                    } else {
+                        vec![path]
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// The same resolved anchors and declared mappings drive context coverage
+    /// and the search path filter, before any ranking or budget is applied.
+    pub(crate) fn direct_links(
+        &self,
+        repo_root: &Path,
+        doc: &Document,
+        syms: &SymbolIndex,
+        target_paths: &[String],
+        query: LinkQuery<'_>,
+        link_targets: &[Vec<String>],
+    ) -> DirectLinks {
+        let target_of = |i: usize| match query {
+            LinkQuery::Context(indices) => indices[i],
+            LinkQuery::Search => i,
+        };
+        let mut score = 0u32;
+        let mut reasons = Vec::new();
+        let mut relevance = Vec::new();
+        let mut linked_targets: HashSet<usize> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut keys: HashSet<String> = HashSet::new();
+
+        // Anchors into the target files are the strongest relevance signal.
+        for anchor in &doc.anchors {
+            let key = anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone());
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let score_before = score;
+            match anchor.kind {
+                AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
+                    if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
+                        // Two files can declare one full name, so the
+                        // file decides.
+                        let holding: Vec<usize> = (target_paths.iter().enumerate())
+                            .filter(|(_, p)| path_matches(&sym.file, p))
+                            .map(|(i, _)| target_of(i))
+                            .collect();
+                        if !holding.is_empty() {
+                            score += 200;
+                            reasons.push(format!("anchors `{}`", anchor.target));
+                            linked_targets.extend(holding);
+                        }
+                    }
+                }
+                AnchorKind::File => {
+                    // `path_matches` ignores a leading `./` only on its query.
+                    let file = Path::new(anchor.target.trim_start_matches("./"));
+                    let named: Vec<usize> = (target_paths.iter().enumerate())
+                        .filter(|(_, p)| {
+                            path_matches(file, p) || path_matches(Path::new(p), &anchor.target)
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    if !named.is_empty() {
+                        // A target folder also matches the path of a file
+                        // in it that is gone, and that anchor links nothing.
+                        let resolves = matches!(
+                            file_target(repo_root, &anchor.target),
+                            FileTarget::File(_) | FileTarget::Directory
+                        );
+                        // Context can surface a rule for a path a caller plans
+                        // to create. A search filter requires an actual link.
+                        if !resolves && matches!(query, LinkQuery::Search) {
+                            continue;
+                        }
+                        score += 180;
+                        reasons.push(format!("anchors file `{}`", anchor.target));
+                        linked_targets.extend(
+                            (named.into_iter())
+                                .filter(|&i| {
+                                    let target = Path::new(&target_paths[i]);
+                                    resolves || path_matches(target, &anchor.target)
+                                })
+                                .map(target_of),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            if score > score_before {
+                keys.insert(key.clone());
+                relevance.push(Relevance {
+                    origin: RelevanceOrigin::Anchor,
+                    detail: key,
+                });
+            }
+        }
+        let anchored = score > 0;
+
+        // A person declared each link, so it ties the doc to the target
+        // as an anchor does. It adds nothing to the score: an anchor
+        // names a symbol or a file, and a link can name a whole folder.
+        let mut globs: BTreeSet<&str> = BTreeSet::new();
+        let mut sections: BTreeSet<usize> = BTreeSet::new();
+        for mapped in self.links.mapped(doc, link_targets) {
+            linked_targets.insert(target_of(mapped.target));
+            globs.insert(mapped.glob);
+            sections.extend(mapped.section);
+        }
+        for glob in &globs {
+            reasons.push(format!("mapped to `{glob}`"));
+            relevance.push(Relevance {
+                origin: RelevanceOrigin::Mapping,
+                detail: (*glob).to_string(),
+            });
+        }
+        let tie = if anchored {
+            Tie::Anchor
+        } else if let Some(most) = globs.iter().map(|glob| literal_segments(glob)).max() {
+            Tie::Mapping(Reverse(most))
+        } else {
+            Tie::None
+        };
+
+        DirectLinks {
+            score,
+            reasons,
+            relevance,
+            linked_targets,
+            keys,
+            sections,
+            tie,
+        }
+    }
+
     /// Compiles an authority-ranked, token-budgeted context bundle for agents editing `target_paths`.
     ///
     /// Docs come in this order: binding docs that anchor the target, current
@@ -632,21 +788,7 @@ impl KnowledgeGraph {
                 !syms.symbols_in_paths(std::slice::from_ref(path)).is_empty();
             target_of.push(at);
         }
-        // What each target path stands for when a link's `code` is matched:
-        // the path itself, or the files in it when it's a folder.
-        let link_targets: Vec<Vec<String>> = if self.links.is_empty() {
-            Vec::new()
-        } else {
-            (target_paths.iter())
-                .map(|path| {
-                    if repo_root.join(path).is_dir() {
-                        files_below(repo_root, path)
-                    } else {
-                        vec![plain_root(path)]
-                    }
-                })
-                .collect()
-        };
+        let link_targets = self.link_targets(repo_root, target_paths);
         let mut files = Files::default();
 
         for doc in self.sorted_docs() {
@@ -655,100 +797,22 @@ impl KnowledgeGraph {
                 continue;
             }
 
-            let mut score = 0u32;
-            let mut reasons = Vec::new();
-            let mut relevance = Vec::new();
-            let mut linked_targets: HashSet<usize> = HashSet::new();
-            let mut seen: HashSet<String> = HashSet::new();
-            let mut keys: HashSet<String> = HashSet::new();
-
-            // Anchors into the target files are the strongest relevance signal.
-            for anchor in &doc.anchors {
-                let key = anchor_key(anchor).unwrap_or_else(|| anchor.raw.clone());
-                if !seen.insert(key.clone()) {
-                    continue;
-                }
-                let score_before = score;
-                match anchor.kind {
-                    AnchorKind::Sym | AnchorKind::Test | AnchorKind::Proto | AnchorKind::Table => {
-                        if let Resolution::Unique(sym) = resolve_anchor(syms, anchor) {
-                            // Two files can declare one full name, so the
-                            // file decides.
-                            let holding: Vec<usize> = (target_paths.iter().enumerate())
-                                .filter(|(_, p)| path_matches(&sym.file, p))
-                                .map(|(i, _)| target_of[i])
-                                .collect();
-                            if !holding.is_empty() {
-                                score += 200;
-                                reasons.push(format!("anchors `{}`", anchor.target));
-                                linked_targets.extend(holding);
-                            }
-                        }
-                    }
-                    AnchorKind::File => {
-                        // `path_matches` ignores a leading `./` only on its query.
-                        let file = Path::new(anchor.target.trim_start_matches("./"));
-                        let named: Vec<usize> = (target_paths.iter().enumerate())
-                            .filter(|(_, p)| {
-                                path_matches(file, p) || path_matches(Path::new(p), &anchor.target)
-                            })
-                            .map(|(i, _)| i)
-                            .collect();
-                        if !named.is_empty() {
-                            score += 180;
-                            reasons.push(format!("anchors file `{}`", anchor.target));
-                            // A target folder also matches the path of a file
-                            // in it that is gone, and that anchor links nothing.
-                            let resolves = matches!(
-                                file_target(repo_root, &anchor.target),
-                                FileTarget::File(_) | FileTarget::Directory
-                            );
-                            linked_targets.extend(
-                                (named.into_iter())
-                                    .filter(|&i| {
-                                        let target = Path::new(&target_paths[i]);
-                                        resolves || path_matches(target, &anchor.target)
-                                    })
-                                    .map(|i| target_of[i]),
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-                if score > score_before {
-                    keys.insert(key.clone());
-                    relevance.push(Relevance {
-                        origin: RelevanceOrigin::Anchor,
-                        detail: key,
-                    });
-                }
-            }
-            let anchored = score > 0;
-
-            // A person declared each link, so it ties the doc to the target
-            // as an anchor does. It adds nothing to the score: an anchor
-            // names a symbol or a file, and a link can name a whole folder.
-            let mut globs: BTreeSet<&str> = BTreeSet::new();
-            let mut sections: BTreeSet<usize> = BTreeSet::new();
-            for mapped in self.links.mapped(doc, &link_targets) {
-                linked_targets.insert(target_of[mapped.target]);
-                globs.insert(mapped.glob);
-                sections.extend(mapped.section);
-            }
-            for glob in &globs {
-                reasons.push(format!("mapped to `{glob}`"));
-                relevance.push(Relevance {
-                    origin: RelevanceOrigin::Mapping,
-                    detail: (*glob).to_string(),
-                });
-            }
-            let tie = if anchored {
-                Tie::Anchor
-            } else if let Some(most) = globs.iter().map(|glob| literal_segments(glob)).max() {
-                Tie::Mapping(Reverse(most))
-            } else {
-                Tie::None
-            };
+            let DirectLinks {
+                mut score,
+                mut reasons,
+                mut relevance,
+                linked_targets,
+                keys,
+                sections,
+                tie,
+            } = self.direct_links(
+                repo_root,
+                doc,
+                syms,
+                target_paths,
+                LinkQuery::Context(&target_of),
+                &link_targets,
+            );
 
             for &target in &linked_targets {
                 coverage.targets[target].linked_docs += 1;
@@ -1009,6 +1073,23 @@ impl KnowledgeGraph {
     }
 }
 
+pub(crate) enum LinkQuery<'a> {
+    /// Map each spelling of a target to its coverage entry.
+    Context(&'a [usize]),
+    /// Only resolved links qualify for the search path filter.
+    Search,
+}
+
+pub(crate) struct DirectLinks {
+    score: u32,
+    reasons: Vec<String>,
+    pub(crate) relevance: Vec<Relevance>,
+    pub(crate) linked_targets: HashSet<usize>,
+    keys: HashSet<String>,
+    sections: BTreeSet<usize>,
+    tie: Tie,
+}
+
 /// Where a doc stands in a bundle, first to last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
@@ -1037,7 +1118,7 @@ enum Tie {
 
 /// Whether `exclude_kinds` leaves the doc out. It never applies to a binding
 /// doc.
-fn is_excluded(doc: &Document, cfg: &PlyConfig) -> bool {
+pub(crate) fn is_excluded(doc: &Document, cfg: &PlyConfig) -> bool {
     !doc.is_binding()
         && (cfg.agent.exclude_kinds.iter()).any(|k| k.eq_ignore_ascii_case(doc.kind.as_str()))
 }

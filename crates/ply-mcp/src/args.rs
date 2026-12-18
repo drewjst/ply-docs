@@ -121,6 +121,29 @@ pub(crate) struct DiffArgs {
     pub root: Option<String>,
 }
 
+fn search_limit() -> usize {
+    ply_core::search::DEFAULT_LIMIT
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SearchArgs {
+    pub root: Option<String>,
+    pub path: Option<String>,
+    pub change: Option<String>,
+    pub query: String,
+    #[serde(default)]
+    pub kinds: Vec<ply_core::DocKind>,
+    #[serde(default)]
+    pub authorities: Vec<ply_core::Authority>,
+    #[serde(default)]
+    pub include_inactive: bool,
+    #[serde(default = "search_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+}
+
 /// The page that `limit` and `offset` name.
 ///
 /// # Errors

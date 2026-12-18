@@ -1,0 +1,21 @@
+corpus	query	path	line	heading
+ply	symbolic links	docs/specs/v0.2.x-languages.md	42	### Symbolic links
+ply	index skipped directories	docs/specs/v0.2.x-languages.md	114	### Skipped directories and unreadable files
+ply	cache checksum	docs/specs/v0.2.x-languages.md	758	### Stale and damaged caches
+ply	signature_drift note	docs/specs/v0.3-first-run-and-review-loop.md	223	### Weakened settings
+ply	client root URI	docs/specs/v0.3-first-run-and-review-loop.md	316	### The root argument
+ply	empty bundle	docs/specs/v0.3.x-section-level-context.md	94	### Coverage
+ply	token budget headers	docs/specs/v0.3.x-section-level-context.md	244	### The budget counts what is printed
+ply	W_LINK_NO_SECTION	docs/specs/v0.3.x-doc-links-and-search.md	97	### Stale links are reported
+ply	OpenSpec preset	docs/specs/v0.4.x-doc-sources.md	99	### OpenSpec preset
+ply	generated region binding	docs/specs/v0.4.x-generated-views.md	147	### Regions in binding docs
+openspec	DO_NOT_TRACK	openspec/specs/telemetry/spec.md	31	### Requirement: Environment variable opt-out
+openspec	archive skip-specs	openspec/specs/cli-archive/spec.md	281	### Requirement: Skip Specs Option
+openspec	task checkbox	openspec/specs/cli-list/spec.md	22	### Requirement: Task Counting
+openspec	CRLF line endings	openspec/specs/cli-validate/spec.md	269	### Requirement: Parser SHALL handle cross-platform line endings
+openspec	schema precedence	openspec/specs/schema-resolution/spec.md	111	### Requirement: Resolve schema with updated precedence order
+openspec	context XML tags	openspec/specs/context-injection/spec.md	28	### Requirement: Format context with XML-style tags
+openspec	shell detection	openspec/specs/cli-completion/spec.md	61	### Requirement: Shell Detection
+openspec	context size limit	openspec/specs/config-loading/spec.md	84	### Requirement: Enforce context size limit
+openspec	non-interactive mode	openspec/specs/cli-init/spec.md	140	### Requirement: Non-Interactive Mode
+openspec	change name kebab-case	openspec/specs/change-creation/spec.md	27	### Requirement: Change Name Validation

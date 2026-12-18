@@ -387,8 +387,33 @@ mod stdio {
             let names: Vec<&str> = (listed["result"]["tools"].as_array().unwrap().iter())
                 .map(|tool| tool["name"].as_str().unwrap())
                 .collect();
-            assert_eq!(names, ["ply_context", "ply_check", "ply_diff"]);
+            assert_eq!(
+                names,
+                ["ply_context", "ply_check", "ply_diff", "ply_search"]
+            );
 
+            let hits = client.json(
+                "ply_search",
+                json!({"query":"fee", "path":"src/lib.rs", "authorities":["binding"], "limit":1}),
+            );
+            assert_eq!(
+                hits,
+                printed_json(
+                    &root,
+                    &[
+                        "search",
+                        "fee",
+                        "--for",
+                        "src/lib.rs",
+                        "--authority",
+                        "binding",
+                        "--limit",
+                        "1",
+                        "--json"
+                    ]
+                )
+            );
+            assert_eq!(hits["results"][0]["authority"], "binding");
             let got = client.json("ply_check", whole("ply_check", json!({})));
             assert_eq!(without_view(got), check);
             let got = client.json("ply_check", whole("ply_check", json!({"strict": true})));
@@ -486,6 +511,81 @@ mod stdio {
         assert_ne!(diff["counts"]["unacknowledged"], 0, "{diff}");
 
         assert!(client.finish().success());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// An unlinked living requirement is discoverable on the first run.
+    /// A stronger text match in an open change cannot silently replace it.
+    #[test]
+    fn search_finds_an_unlinked_requirement_over_mcp_and_the_cli() {
+        let root = empty_folder("search");
+        let spec = "openspec/specs/auth/spec.md";
+        let delta = "openspec/changes/add-mfa/specs/auth/spec.md";
+        let archived = "openspec/changes/archive/old/specs/auth/spec.md";
+        write(
+            &root,
+            spec,
+            "# Auth\n### Requirement: Login\nA sessionToken expires.\n",
+        );
+        write(&root, delta, "# Session token\nOnly in a proposal.");
+        write(&root, archived, "# Session token\nOld policy.");
+        let before = files(&root);
+        let mut client = Client::start(&root, true, json!({}));
+        let got = client.json("ply_search", json!({"query":"Session token"}));
+        assert_eq!(
+            got,
+            printed_json(&root, &["search", "Session token", "--json"])
+        );
+        assert_eq!(got["view"]["matched"], 2);
+        assert_eq!(got["unlinked_docs"], 2);
+        assert_eq!(got["results"][0]["path"], spec);
+        assert_eq!(got["results"][0]["heading"], "### Requirement: Login");
+        assert_eq!(got["results"][0]["evidence"], "prose");
+        assert_eq!(got["results"][0]["progress"], "unknown");
+        let args = json!({"query":"sessionToken", "kinds":["spec"], "change":delta, "include_inactive":true, "limit":1});
+        let selected = client.json("ply_search", args);
+        assert_eq!(
+            selected,
+            printed_json(
+                &root,
+                &[
+                    "search",
+                    "sessionToken",
+                    "--kind",
+                    "spec",
+                    "--change",
+                    delta,
+                    "--include-inactive",
+                    "--limit",
+                    "1",
+                    "--json"
+                ]
+            )
+        );
+        assert_eq!(selected["results"][0]["path"], delta);
+        assert_eq!(selected["results"][0]["current"], false);
+        assert_eq!(selected["view"]["matched"], 3);
+        assert_eq!(selected["view"]["returned"], 1);
+        let last = client.json(
+            "ply_search",
+            json!({"query":"sessionToken","include_inactive":true,"offset":2}),
+        );
+        assert_eq!(last["results"][0]["path"], archived);
+        assert_eq!(last["results"][0]["inactive"], true);
+        for invalid in [
+            json!({"query":"session","knds":["spec"]}),
+            json!({"query":"session","authorities":["fake"]}),
+            json!({"query":"session","path":"../outside"}),
+            json!({"query":"session","change":archived}),
+            json!({"query":"session","limit":0}),
+            json!({"query":"session","limit":1001}),
+            json!({"query":" --- "}),
+            json!({}),
+        ] {
+            assert!(client.call("ply_search", invalid.clone()).1, "{invalid}");
+        }
+        assert!(client.finish().success());
+        assert_eq!(before, files(&root));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -650,7 +750,7 @@ mod stdio {
         let mut client = Client::start(&root, true, json!({}));
         let listed = client.request("tools/list", json!({}));
         let listed = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(manifest.len(), 3);
+        assert_eq!(manifest.len(), 4);
         assert_eq!(listed.len(), manifest.len());
         for (printed, served) in manifest.iter().zip(listed) {
             assert_eq!(printed["name"], served["name"]);

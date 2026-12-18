@@ -6,14 +6,15 @@ use std::path::Path;
 
 use anyhow::Result;
 use ply_core::query::{leave_out_seen, DocHash};
+use ply_core::search::{Search, SearchOutput};
 use ply_core::{CheckOutput, CheckView, CompiledContext, DiffOutput, DiffView, FailOn};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::args::{page, BundleFormat, CheckArgs, ContextArgs, DiffArgs};
+use crate::args::{page, BundleFormat, CheckArgs, ContextArgs, DiffArgs, SearchArgs};
 
-/// The three answers that the server gives. The program that runs the server
+/// The answers that the server gives. The program that runs the server
 /// implements them with the code behind the command of the same name, so
 /// that a tool and its command can't disagree.
 ///
@@ -34,6 +35,19 @@ pub trait Queries {
         budget: Option<usize>,
         change: Option<&str>,
     ) -> Result<CompiledContext>;
+
+    /// The sections printed by `ply search --json`.
+    ///
+    /// # Errors
+    ///
+    /// Return the command's errors, including invalid paths and filters.
+    fn search(
+        &self,
+        root: &Path,
+        query: &Search,
+        path: Option<&str>,
+        change: Option<&str>,
+    ) -> Result<SearchOutput>;
 
     /// What `ply check --json` prints, under `--strict` when `strict` is set.
     ///
@@ -63,6 +77,7 @@ pub(crate) enum Call {
     Context(ContextArgs),
     Check(CheckArgs),
     Diff(DiffArgs),
+    Search(SearchArgs),
 }
 
 /// What a tool answers: one or more blocks of text, and whether the call
@@ -135,6 +150,7 @@ impl Call {
                 }
                 Ok(Self::Context(args))
             }),
+            "ply_search" => arguments(name, args).map(Self::Search),
             "ply_check" => arguments(name, args).and_then(|args: CheckArgs| {
                 page(args.limit, args.offset)?;
                 Ok(Self::Check(args))
@@ -151,6 +167,7 @@ impl Call {
     pub(crate) fn root(&self) -> Option<&str> {
         match self {
             Self::Context(args) => args.root.as_deref(),
+            Self::Search(args) => args.root.as_deref(),
             Self::Check(args) => args.root.as_deref(),
             Self::Diff(args) => args.root.as_deref(),
         }
@@ -172,6 +189,21 @@ impl Call {
                     }
                     answer
                 }),
+            Self::Search(args) => queries
+                .search(
+                    root,
+                    &Search {
+                        query: args.query.clone(),
+                        kinds: args.kinds.clone(),
+                        authorities: args.authorities.clone(),
+                        include_inactive: args.include_inactive,
+                        limit: args.limit,
+                        offset: args.offset,
+                    },
+                    args.path.as_deref(),
+                    args.change.as_deref(),
+                )
+                .map(|result| json(&result)),
             Self::Check(args) => page(args.limit, args.offset)
                 .map_err(anyhow::Error::msg)
                 .and_then(|page| {

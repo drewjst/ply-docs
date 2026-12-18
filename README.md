@@ -21,6 +21,7 @@ Ply works on both problems with plain Markdown and a CLI. It adds no runtime lib
 - **Anchors**: a doc links to code with `[[sym:BillingService::charge]]`, `[[file:...]]`, and `[[test:...]]` inside ordinary Markdown.
 - **Drift checks**: `ply check` compares formatter-stable Tree-sitter hashes of each anchored symbol's signature and body, and content hashes of anchored files, against `.ply/anchors.lock`. Symbol anchors work in Rust, TypeScript, JavaScript, Python, Go, Ruby, Proto, and SQL. File anchors work in any language.
 - **Pull request report**: `ply diff` turns the same comparison into a report, and a [GitHub Action](#add-the-pr-report-to-your-repository) posts it on each pull request.
+- **Search** finds the sections that match a query, including requirements in docs that nobody has linked to code. Try `ply search "session token"`.
 - **Agent context**: `ply context --for <file>` returns the docs anchored to that file inside a token budget, with active invariants and contracts ranked first and proposals after the docs that are in force. It shows each doc's status and says how many docs have no link to code. It leaves out superseded, deprecated, and archived docs and scratch notes, and it lists any doc that didn't fit as omitted. No `[agent]` setting removes a binding doc that anchors the file.
 - **Generated views**: `ply render` writes symbol, schema, coverage, and drift inventories into your docs, and `ply render --check` fails when one is stale.
 - **Editor and browser**: `ply lsp` shows hover cards and drift diagnostics in an editor, `ply ui` serves a read-only graph, spec board, and drift heatmap, and `ply build` writes the same views as a static site.
@@ -112,6 +113,7 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 | `ply check` | Resolves every anchor and compares hashes with `.ply/anchors.lock`. `--strict` fails on warnings too. `--json` prints the report, with `schema_version` and `passed`. |
 | `ply ack [DOC_ID...]` | Records the current docs and code in the lock, for the whole repository or for the named docs. `--dry-run` shows what it would record. |
 | `ply diff <base>` | Shows unacknowledged drift and lock changes since a git ref, each doc that the change retires, and each setting in `ply.toml` that checks less than it did there. `--format` takes `text`, `markdown`, or `json`, and the JSON pairs each doc section with the code diff. `--summary-out <file>` writes the full job summary, and `--fail-on` exits with code 3 when findings reach a threshold. |
+| `ply search <query>` | Finds sections by text, with file lines, excerpts, status, authority, and evidence. [Search options](#search-existing-docs). |
 | `ply context --for <file>...` | Prints the docs that govern the files, ranked by authority and status, inside the `--budget` token limit. `--change <path>` puts the docs of one change, such as `openspec/changes/add-mfa`, ahead of the other current docs. `--json` prints the bundle as JSON. |
 | `ply graph` | Prints the doc-to-symbol graph. |
 | `ply hover <symbol>` | Lists the docs bound to a symbol: the card that `ply lsp` shows on hover. |
@@ -121,7 +123,7 @@ Drift is per symbol. Ply hashes each anchored symbol's own text and doesn't foll
 | `ply build --out <dir>` | Writes the same views to a directory that opens from disk or publishes as a static site. The default directory is `ply-site`. |
 | `ply render` | Writes the result of each `ply-graph` query into its doc. `--check` writes nothing and fails if any result is stale. |
 | `ply manifest` | Prints `ply-manifest.json`, the contracts that this repository exports. |
-| `ply mcp` | Runs the read-only MCP server over standard input and output, for a coding agent's client. It offers the tools `ply_context`, `ply_check`, and `ply_diff`. `--manifest` prints the tools as JSON and exits. |
+| `ply mcp` | Runs the read-only MCP server over standard input and output, for a coding agent's client. It offers the tools `ply_context`, `ply_search`, `ply_check`, and `ply_diff`. `--manifest` prints the tools as JSON and exits. |
 
 Every command takes `--root <dir>` to run on another repository.
 
@@ -193,6 +195,21 @@ Spec Kit and Kiro don't record that a spec is finished, so Ply reads every one a
 A `presets` list is exact, so a preset that a later version of Ply adds stays off until you list it. `ply init` leaves the key out. If your `ply.toml` has the line `presets = ["openspec"]` from an earlier build, delete it to turn on the other presets.
 
 To use another tool with Ply, add its folder to `docs`, and describe its layout with rules. For details, see the [doc sources spec](./docs/specs/v0.4.x-doc-sources.md).
+
+### Search existing docs
+
+Build from source for search. The `v0.1.1` release predates it. You can search the docs Ply reads before running `ply init` or linking anything.
+
+```sh
+ply search "session token"
+ply search sessionToken --kind spec --limit 5 --json
+ply search "session timeout" --change openspec/changes/add-mfa
+ply search "session timeout" --for src/auth --authority binding
+```
+
+Search ignores case and splits identifiers into words. Current docs come first unless you select a change. Within each group, sections matching more words rank higher, with extra weight for headings. Partial matches are included. The first page shows up to ten sections. Use `--limit` and `--offset` to read further.
+
+Repeat `--kind` or `--authority` to include multiple values. Use `--for` only when you want docs linked to an existing file or folder. Search respects the agent's kind exclusions and skips inactive docs unless you pass `--include-inactive`. A hit creates no link and makes no claim about implementation progress.
 
 ### Link docs to code without editing them
 
@@ -356,19 +373,20 @@ To use it, configure your MCP client to start `ply mcp` in the repository root. 
 }
 ```
 
-The server offers three tools:
+The server offers four tools.
 
 | Tool | What it returns |
 | :--- | :--- |
 | `ply_context` | The Markdown that `ply context --for <file>...` prints for `paths`, with `token_budget` and `change`. A second block lists a hash for each doc. To get a later bundle without the text of a doc that the agent holds, pass its hash in `exclude_doc_hashes`. |
+| `ply_search` | The JSON from `ply search --json` for `query`. Use `kinds`, `authorities`, `path` (the CLI’s `--for`), `change`, `include_inactive`, `limit`, and `offset` to narrow or page the results. |
 | `ply_check` | What `ply check --json` prints, with one diagnostic for one cause and 100 diagnostics at most. `collapsed`, `min_severity`, `limit`, and `offset` change the view. |
 | `ply_diff` | What `ply diff <base> --json` prints, without the evidence and with 100 unacknowledged items at most. `include_evidence`, `min_severity`, `limit`, and `offset` change the view. The evidence comes with the items that it's for. |
 
-In each JSON answer, `passed` and the counts describe the whole report, and `view` says what the answer leaves out. The fields of the JSON can change until a contract freezes them. `schema_version` changes when a field goes away or changes its meaning.
+In check and diff answers, `passed` and the counts describe the whole report, and `view` says what the answer leaves out. The fields of the JSON can change until a contract freezes them. `schema_version` changes when a field goes away or changes its meaning.
 
 Each tool takes an optional `root` to answer for another repository. The server accepts a `root` only inside a folder that the client lists as one of its roots.
 
-The server answers MCP revision `2026-07-28` and the `initialize` handshake of revisions `2025-11-25` and `2025-06-18`. Claude Code 2.1.330 connects to it and lists the tools. Tests call each tool, but no MCP client has run a tool call end to end, and no other client has been checked.
+The server answers MCP revision `2026-07-28` and the `initialize` handshake of revisions `2025-11-25` and `2025-06-18`. Claude Code 2.1.330 connects to it and lists the tools. The Python MCP SDK 1.30.0 called `ply_search` on the OpenSpec repository and returned the same JSON as the CLI.
 
 ---
 

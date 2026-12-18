@@ -36,15 +36,16 @@ fn capped(items: &[String], shown: usize, sep: &str) -> String {
     out
 }
 
-/// Why a doc is in the bundle, short enough for a header: the first anchors
+/// Why a doc appears in context or search, short enough for a header: the first anchors
 /// that link it and a count of the rest. A long spec can name one file through
 /// 40 anchors, and the list says nothing that the doc's text doesn't.
-fn why(relevance: &[Relevance]) -> String {
+pub fn why(relevance: &[Relevance]) -> String {
     let mut anchors = Vec::new();
     let mut mapped = Vec::new();
     let mut other = Vec::new();
     for r in relevance {
         match r.origin {
+            RelevanceOrigin::Search => other.push(format!("matches `{}`", r.detail)),
             RelevanceOrigin::Mapping => mapped.push(format!("`{}`", r.detail)),
             RelevanceOrigin::Anchor => anchors.push(match r.detail.split_once(':') {
                 Some(("file", path)) => format!("file `{path}`"),
@@ -88,7 +89,12 @@ fn coverage_line(coverage: &Coverage) -> Option<String> {
             coverage.unlinked_docs, coverage.current_docs
         ));
     }
-    (!parts.is_empty()).then(|| format!("**Coverage:** {}", parts.join(" ")))
+    (!parts.is_empty()).then(|| {
+        format!(
+            "**Coverage:** {} Try `ply search` to find unlinked docs.",
+            parts.join(" ")
+        )
+    })
 }
 
 /// The file lines that `sections` cover, with adjacent ranges merged:
@@ -312,6 +318,7 @@ mod tests {
             five.contains("`src/4.rs`.") && !five.contains("more"),
             "{five}"
         );
+        assert!(five.contains("ply search"));
         let seven = coverage_line(&coverage(0, 7, 0)).unwrap();
         assert!(seven.contains("`src/4.rs`, and 2 more."), "{seven}");
         assert!(!seven.contains("current docs"), "{seven}");
