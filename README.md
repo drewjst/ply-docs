@@ -194,6 +194,31 @@ A `presets` list is exact, so a preset that a later version of Ply adds stays of
 
 To use another tool with Ply, add its folder to `docs`, and describe its layout with rules. For details, see the [doc sources spec](./docs/specs/v0.4.x-doc-sources.md).
 
+### Link docs to code without editing them
+
+A tool that manages a doc can rewrite the file and drop an anchor that you added. To link such a doc to code, list it in `.ply/links.toml`, and commit the file:
+
+```toml
+[[links]]
+doc = "openspec/**/specs/auth/spec.md"   # the living spec, and each change to it
+code = ["src/auth/**", "src/middleware/session.ts"]
+
+[[links]]
+doc = "docs/adrs/0007-token-lifetime.md"
+section = "## Decision"                   # optional; needs a `doc` without wildcards
+code = ["src/auth/tokens.ts"]
+```
+
+`ply context --for src/auth/login.ts` then returns both specs, and each one says "mapped to `src/auth/**`". The following rules apply:
+
+- **A link is relevance only.** It says which code a doc is about. It can't set a kind, a status, or an authority, and it can't bring back an archived doc. Ply detects no drift through a link, so the doc's evidence stays `prose` until it has an anchor.
+- **A linked doc that doesn't fit the budget** is delivered as the section that the entry names. If the entry names none, the bundle lists the doc as omitted, with its headings and their lines, and doesn't guess a section.
+- **A binding doc** that an entry links to a file is always in that file's bundle, as one that anchors the file is.
+- **A stale entry is reported.** `ply check` prints `W_LINK_NO_DOC`, `W_LINK_NO_CODE`, or `W_LINK_NO_SECTION` for an entry that matches nothing, and the note `N_LINK_RETIRED_DOC` when every doc that it matches is archived. To link every file in a folder, end the glob with `/**`.
+- **A lost link is reported.** `ply diff` prints `W_LINK_REMOVED` when a pull request stops linking a doc that is in force to a file. `ply ack` doesn't clear it.
+
+A repository without the file works as before. For details, see the [links and search spec](./docs/specs/v0.3.x-doc-links-and-search.md).
+
 ---
 
 ## Generate views in your docs

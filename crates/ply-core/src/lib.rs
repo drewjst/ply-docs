@@ -4,6 +4,7 @@ pub mod code_roots;
 pub mod config;
 pub mod config_diff;
 pub mod graph;
+pub mod links;
 pub mod lock;
 pub mod model;
 pub mod parser;
@@ -25,6 +26,7 @@ pub use graph::{
     ChangeSelection, CompiledContext, ContextSlice, Coverage, KnowledgeGraph, OmittedDoc,
     Relevance, RelevanceOrigin, SliceSection, TargetCoverage,
 };
+pub use links::{Link, Links, LINKS_PATH};
 pub use lock::{
     build_lock, build_scoped_lock, diff_locks, file_content_hash, load_lock, parse_lock,
     parse_lock_skipping_duplicates, write_lock_atomic, BindRecord, DocRecord, DuplicateRecord,

@@ -92,9 +92,39 @@ fn is_rules(heading: &str, level: usize) -> bool {
         })
 }
 
-/// The plan for `doc`, whose anchors with a lock key in `keys` name a target
-/// file.
-pub(crate) fn plan<'a>(doc: &'a Document, keys: &HashSet<String>) -> Plan<'a> {
+/// Every section of `doc` other than its title, in the doc's order, for a
+/// doc of which no part is known to be about the target. A section holds its
+/// subsections, so the sizes overlap.
+pub(crate) fn outline(doc: &Document) -> Vec<SliceSection> {
+    let outline = DocOutline::of(&doc.body, doc.body_line_offset);
+    let lines: Vec<&str> = doc.body.lines().collect();
+    let title = outline.headings.iter().position(|h| h.level == 1);
+    (outline.headings.iter().enumerate())
+        .filter(|(i, _)| Some(*i) != title)
+        .map(|(i, h)| {
+            let end = outline.section_end(i);
+            let text = lines[h.line - outline.first_line..=end - outline.first_line].join("\n");
+            SliceSection {
+                heading: Some(h.text.clone()),
+                start_line: h.line,
+                end_line: end,
+                approx_tokens: tokens(&text),
+                anchors: Vec::new(),
+                rules: is_rules(&h.text, h.level),
+            }
+        })
+        .collect()
+}
+
+/// The plan for `doc`. Its anchors with a lock key in `keys` name a target
+/// file, and `mapped` holds the heading line of each section that a link to a
+/// target file names. Such a section is an anchoring section, as if an anchor
+/// to the target sat in it.
+pub(crate) fn plan<'a>(
+    doc: &'a Document,
+    keys: &HashSet<String>,
+    mapped: &BTreeSet<usize>,
+) -> Plan<'a> {
     let outline = DocOutline::of(&doc.body, doc.body_line_offset);
     let title_at = outline.headings.iter().position(|h| h.level == 1);
     let title = title_at.map(|i| outline.headings[i].line);
@@ -163,6 +193,25 @@ pub(crate) fn plan<'a>(doc: &'a Document, keys: &HashSet<String>) -> Plan<'a> {
         };
         found[at].keys.insert(key);
         found[at].anchors.push((anchor.line, anchor.raw.clone()));
+    }
+    for line in mapped {
+        // The title's section is the whole doc, which is no part of it.
+        let Some(section) = sections.iter().find(|s| s.start == *line) else {
+            continue;
+        };
+        let at = match found.iter().position(|f| &f.part == section) {
+            Some(at) => at,
+            None => {
+                found.push(Found {
+                    part: section.clone(),
+                    keys: BTreeSet::new(),
+                    anchors: Vec::new(),
+                });
+                found.len() - 1
+            }
+        };
+        // No anchor has a key that starts this way.
+        found[at].keys.insert(format!("link:{line}"));
     }
     // What `part` holds of the anchors that were found.
     let held = |part: &Part| {
