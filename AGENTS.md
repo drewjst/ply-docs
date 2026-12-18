@@ -6,6 +6,7 @@ This repository dogfoods **Ply** to manage its own invariants, ADRs, and specs.
   ```bash
   cargo run -q -p ply-cli -- context --for <target-files>
   ```
+  If your client starts the `ply` server from the root `.mcp.json`, you can call its `ply_context` tool with the same files in `paths` in place of that command.
 - Do **not** weaken or edit `kind: invariant` or `kind: contract` docs under `docs/invariants/` without explicit human approval.
 - Before finishing any change, run the single check entry point. It runs rustfmt, clippy, crate layering, tests, rustdoc, `ply check --strict`, and `ply render --check`, and CI runs the same script:
   ```bash
