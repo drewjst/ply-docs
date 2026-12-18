@@ -256,7 +256,7 @@ fn part_line(doc: &Document, heading: &str) -> Option<usize> {
 /// Whether `rel`, a path from the repository root, resolves to a place in
 /// the repository. A symbolic link can lead out of it, and a `code` path is a
 /// claim about this repository, as the path of a file anchor is.
-fn inside(repo_root: &Path, rel: &str) -> bool {
+fn inside(repo_root: &Path, rel: impl AsRef<Path>) -> bool {
     let root = repo_root.canonicalize();
     let real = repo_root.join(rel).canonicalize();
     matches!((root, real), (Ok(root), Ok(real)) if real.starts_with(&root))
@@ -324,6 +324,10 @@ pub(crate) fn files_below(repo_root: &Path, dir: &str) -> Vec<String> {
             continue;
         }
         if let Ok(rel) = entry.path().strip_prefix(repo_root) {
+            // The walk skips linked folders, but is_file follows file links.
+            if entry.path_is_symlink() && !inside(repo_root, rel) {
+                continue;
+            }
             files.push(plain_root(&rel.to_string_lossy()));
         }
     }

@@ -137,6 +137,39 @@ mod search {
         assert_eq!(old["inactive"], true);
     }
 
+    /// Searching a folder must respect the same boundary as naming the
+    /// file directly, even when a wildcard would match the link's name.
+    #[cfg(unix)]
+    #[test]
+    fn folder_search_counts_only_symlinks_that_stay_inside_the_repo() {
+        use std::os::unix::fs::symlink;
+
+        let repo = Repo::new("symlinks");
+        let other = Repo::new("outside");
+        other.write("other.rs", "");
+        repo.write("local.rs", "");
+        repo.write("docs/auth.md", "Auth policy");
+        fs::create_dir(repo.0.join("src")).unwrap();
+        let alias = repo.0.join("src/alias.rs");
+        symlink(other.0.join("other.rs"), &alias).unwrap();
+        repo.write(
+            ".ply/links.toml",
+            "[[links]]\ndoc='docs/auth.md'\ncode=['src/*.rs']\n",
+        );
+
+        assert!(!repo
+            .run(&["auth", "--for", "src/alias.rs"])
+            .status
+            .success());
+        assert_eq!(repo.search(&["auth", "--for", "src"])["searched_docs"], 0);
+        assert_eq!(repo.search(&["auth"])["unlinked_docs"], 1);
+
+        fs::remove_file(&alias).unwrap();
+        symlink("../local.rs", &alias).unwrap();
+        assert_eq!(repo.search(&["auth", "--for", "src"])["searched_docs"], 1);
+        assert_eq!(repo.search(&["auth"])["unlinked_docs"], 0);
+    }
+
     #[test]
     fn path_search_requires_a_real_link_and_keeps_evidence_separate() {
         let repo = Repo::new("links");
