@@ -110,6 +110,7 @@ pub(super) fn cmd_search(root: &Path, args: SearchCommand) -> Result<ExitCode> {
                 hit.evidence,
                 hit.progress
             );
+            println!("  {}", ply_core::format_relevance(&hit.relevance));
             println!("  {}", hit.excerpt);
         }
         let next = output.view.offset + output.view.returned;

@@ -36,10 +36,10 @@ fn capped(items: &[String], shown: usize, sep: &str) -> String {
     out
 }
 
-/// Why a doc is in the bundle, short enough for a header: the first anchors
+/// Why a doc appears in context or search, short enough for a header: the first anchors
 /// that link it and a count of the rest. A long spec can name one file through
 /// 40 anchors, and the list says nothing that the doc's text doesn't.
-fn why(relevance: &[Relevance]) -> String {
+pub fn why(relevance: &[Relevance]) -> String {
     let mut anchors = Vec::new();
     let mut mapped = Vec::new();
     let mut other = Vec::new();

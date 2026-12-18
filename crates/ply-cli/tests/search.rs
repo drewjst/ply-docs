@@ -239,6 +239,32 @@ mod search {
         );
     }
 
+    /// A one-line excerpt may leave out a matching term, and a partial
+    /// match must not claim that every word in the query was present.
+    #[test]
+    fn text_explains_matches_beyond_the_excerpt_and_the_path_filter() {
+        let repo = Repo::new("text");
+        repo.write("docs/auth.md", "# Login\nSession token\nExpiry\n");
+        repo.write("src/auth.rs", "");
+        repo.write(
+            ".ply/links.toml",
+            "[[links]]\ndoc='docs/auth.md'\ncode=['src/**']\n",
+        );
+        let out = repo.run(&["sessionToken expiry missing", "--for", "src/auth.rs"]);
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        let why = text
+            .lines()
+            .find(|line| line.contains("matches"))
+            .unwrap_or_else(|| panic!("missing match details in {text}"));
+        assert!(
+            why.contains("expiry") && why.contains("session") && why.contains("token"),
+            "{why}"
+        );
+        assert!(!why.contains("missing"), "{why}");
+        assert!(why.contains("src/**"), "{why}");
+    }
+
     #[test]
     fn path_search_requires_a_real_link_and_keeps_evidence_separate() {
         let repo = Repo::new("links");
