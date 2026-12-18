@@ -13,7 +13,7 @@ To report a vulnerability, see [SECURITY.md](./SECURITY.md).
 To build Ply and run its checks, install the following tools:
 
 - Rust, through `rustup`. The repository pins the toolchain in `rust-toolchain.toml`.
-- Node.js and Python 3, which run the tests of the GitHub Action and of the measurement scripts.
+- Node.js and Python 3, which run the tests of the GitHub Action and of the measurement scripts. To change a page under `web/`, use the Node.js version in `.node-version`.
 
 ## Make a change
 
@@ -32,6 +32,8 @@ To build Ply and run its checks, install the following tools:
    ```
 
 5. Open a pull request against `main`. Ply comments on it with the docs that the change affects.
+
+To change a page or a component under `web/`, read [web/AGENTS.md](./web/AGENTS.md) first. It says where a component comes from and which packages a page can use.
 
 A change to a doc in `docs/invariants/` needs a maintainer's approval, so ask in an issue first. [AGENTS.md](./AGENTS.md) lists the other rules of this repository. They apply to people and to coding agents.
 

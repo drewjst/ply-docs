@@ -1,7 +1,7 @@
 ---
 id: adr/007-one-ui-stack
 kind: adr
-status: proposed
+status: accepted
 authority: historical
 owners: ["@drewjst"]
 tags: ["ui", "web", "dependencies"]
@@ -29,22 +29,22 @@ Two agents tested the proposed stack on 2026-12-17, one with a full install and 
 
 ## Decision
 
-1. **One stack.** Every page in this repository is built with React, TypeScript, Vite, and Tailwind CSS. Components come from the shadcn registry in its Base UI variant, on `@base-ui/react`. Biome formats and lints, and Vitest runs the tests.
+1. **One stack.** Every page in this repository is built with React, TypeScript, Vite, and Tailwind CSS. Components come from the shadcn registry in its Base UI variant, on `@base-ui/react`. ESLint lints, Prettier formats, and Vitest runs the tests.
 
-2. **One workspace and one list of versions.** The UI source lives in an npm workspace under `web/`. `web/package.json` and its lockfile hold every version as an exact pin. Docs name packages and never versions, so a doc can't go stale when a version changes.
+2. **One package and one list of versions.** The UI source lives in one npm package under `web/`. `web/package.json` and its lockfile hold every version as an exact pin. Docs name packages and never versions, so a doc can't go stale when a version changes.
 
-3. **One shared package.** `web/ui/` holds the design tokens and every component. A page imports components from `web/ui/` and never from the primitive library.
+3. **One place for components and one for tokens.** `web/src/components/` holds every component: `ui/` for the ones from the registry and `custom/` for the ones written here. `web/src/app/theme.css` holds the design tokens, and no other file holds a color value. Only a file in `ui/` or `custom/` imports the primitive library, and every other file uses those components.
 
 4. **Standard parts first, and custom parts with a reason.** Whoever adds a component, a person or a coding agent, takes the first of the following that works:
 
-   1. Use a component that `web/ui/` already has.
-   2. Add the component from the shadcn registry to `web/ui/`.
-   3. Compose it from Base UI primitives and the design tokens.
-   4. Write a custom component in `web/ui/custom/`. Its first comment says what the first three options lack.
+   1. Use a component that `web/src/components/` already has.
+   2. Add the component from the shadcn registry to `web/src/components/ui/`.
+   3. Compose it from the components in `ui/` and the design tokens.
+   4. Write a custom component in `web/src/components/custom/`. Its first line says what the first three options lack.
 
    A custom component is a normal outcome, because some of Ply's views, such as the graph and the heatmap, have no standard equivalent. The rule is the order, not a ban.
 
-5. **A new package is a reviewed change.** `web/allowed-packages.txt` lists every package that a `package.json` under `web/` may name, each with one line that says what it is for. When the file exists, this record anchors it, so adding a package fails `ply check --strict` until a maintainer reads this record again and runs `ply ack`.
+5. **A new package is a reviewed change.** `web/allowed-packages.txt` lists every package that a `package.json` under `web/` may name, each with one line that says what it is for. This record anchors [[file:web/allowed-packages.txt]], so adding a package fails `ply check --strict` until a maintainer reads this record again and runs `ply ack`.
 
 6. **The embedded page keeps its rules.** The page that the binary embeds still loads nothing from a network, works from a `file://` URL, and carries the same Content Security Policy. The policy isn't weakened to admit a component. The built bundle is committed, so `cargo build` and `cargo install` never need Node.js, and a check rebuilds it and compares.
 
@@ -58,6 +58,8 @@ Two agents tested the proposed stack on 2026-12-17, one with a full install and 
 - **Radix primitives**: Radix was the shadcn default until Base UI replaced it. Five of ten tested primitives, among them the modal dialog, the menu, and the select, violate the embedded page's policy, and a nonce can't fix a static page with a fixed policy.
 - **Weaken the policy with `'unsafe-inline'` or a fixed nonce**: either one admits every component. A fixed nonce in a public binary is known to everyone, so it protects nothing, and [[spec/v0.4-editor-server-and-local-ui]] relies on the policy to keep a doc in a pull request from running code in a reader's browser.
 - **Build the bundle in `build.rs`**: nothing generated is committed. `cargo install` then needs Node.js and a network, which the README's install command doesn't.
+- **Biome and the TypeScript 7 compiler**: one tool in place of ESLint and Prettier, and the newest compiler. `typescript-eslint` reads types through a compiler API that TypeScript 7 doesn't have, and it accepts no version from 6.1 up. The rules that say which folder may import which need ESLint. The maintainers' other web app already uses ESLint, Prettier, and this folder layout, so with the same choice here, code and habits move between the two.
+- **An npm workspace with a separate package for components**: a second page could depend on a versioned package. One package with a `src/components/` folder is the layout that the shadcn CLI writes to with no configuration, and the pages here are built together.
 - **Preact or a smaller library**: the bundle is smaller. The shadcn registry and Base UI are written for React, so the components that this decision is for wouldn't be available.
 - **Install AG-UI and A2UI today**: the standard is complete on the first day. It adds an advisory with no fix and 806 kB for a feature that no page has.
 

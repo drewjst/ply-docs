@@ -1,0 +1,83 @@
+/*
+ * Design tokens: the one file that holds a color value.
+ *
+ * The names are the ones that shadcn components use (background, primary,
+ * muted, and so on), so a component from the registry needs no edit. The
+ * values are the landing page's palette. Each color is a light-dark() pair,
+ * so a page follows the reader's system setting with no script and no class.
+ */
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* Ply's own accents and states. */
+  --color-signal: var(--signal);
+  --color-violet: var(--violet);
+  --color-cobalt: var(--cobalt);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-code: var(--code);
+  --color-code-foreground: var(--code-foreground);
+
+  --font-display:
+    "Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans:
+    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  color-scheme: light dark;
+
+  --background: light-dark(#f6f8fc, #07090e);
+  --foreground: light-dark(#0f172a, #f1f5f9);
+  --card: light-dark(#ffffff, #0d111a);
+  --card-foreground: light-dark(#0f172a, #f1f5f9);
+  --popover: light-dark(#ffffff, #0d111a);
+  --popover-foreground: light-dark(#0f172a, #f1f5f9);
+  --primary: light-dark(#0f172a, #f1f5f9);
+  --primary-foreground: light-dark(#ffffff, #07090e);
+  --secondary: light-dark(#eef2f8, #121824);
+  --secondary-foreground: light-dark(#334155, #cbd5e1);
+  --muted: light-dark(#eef2f8, #121824);
+  --muted-foreground: light-dark(#526075, #8f9db3);
+  --accent: light-dark(#e7ecf5, #090c13);
+  --accent-foreground: light-dark(#0f172a, #f1f5f9);
+  --destructive: light-dark(#be123c, #fb7185);
+  --border: light-dark(#d8dfe9, #1d2637);
+  --input: light-dark(#bcc7d8, #2d3950);
+  --ring: light-dark(#1d4ed8, #60a5fa);
+
+  --signal: light-dark(#e8590c, #fc6d26);
+  --violet: light-dark(#6d28d9, #a78bfa);
+  --cobalt: light-dark(#1d4ed8, #60a5fa);
+  --ok: light-dark(#047857, #34d399);
+  --warn: light-dark(#b45309, #fbbf24);
+  --code: #080b12;
+  --code-foreground: #f1f5f9;
+
+  --radius: 10px;
+}

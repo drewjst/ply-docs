@@ -1,0 +1,41 @@
+# Every package that a package.json under web/ may name, one per line:
+#
+#   name: what it is for
+#
+# docs/adrs/007-one-ui-stack.md anchors this file. Adding a line fails
+# `ply check --strict` until a maintainer reads that record again and runs
+# `ply ack`. Before you add a package, use what is here. A version change
+# doesn't touch this file.
+#
+# scripts/ui/rules.js reads it.
+
+# The stack
+react: the UI library
+react-dom: renders React to the page and to static HTML
+@base-ui/react: accessible primitives that the registry components wrap
+class-variance-authority: the variants of a registry component
+cn: merges Tailwind class names in registry components
+tailwindcss: the styles, from the tokens in src/app/theme.css
+typescript: the type check
+
+# Build and tests
+vite: builds the pages, and runs under Vitest
+vitest: runs the component tests
+jsdom: a DOM for the component tests
+@testing-library/react: renders a component in a test
+@testing-library/dom: finds elements in a test the way a reader does
+@types/node: types for the Node.js APIs that config and tests use
+@types/react: types for React
+@types/react-dom: types for react-dom
+
+# Lint and format
+eslint: the linter
+@eslint/js: ESLint's recommended rules
+typescript-eslint: lint rules that read types
+eslint-plugin-boundaries: which folder may import which
+eslint-import-resolver-typescript: resolves the @/ alias for the boundary rules
+eslint-plugin-jsdoc: a comment on every exported name
+eslint-plugin-react-hooks: the rules of React hooks
+globals: the names that a browser defines
+prettier: the formatter
+prettier-plugin-tailwindcss: one order for Tailwind class names

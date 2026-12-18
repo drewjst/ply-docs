@@ -527,6 +527,7 @@
 {"bind":"adr/004-apache-2-license","anchor":"file:LICENSING.md","content":"e88be9d5cfb4bd4c","rules":"file-1"}
 {"bind":"adr/004-apache-2-license","anchor":"file:NOTICE","content":"a7b76b9b0289004a","rules":"file-1"}
 {"bind":"adr/004-apache-2-license","anchor":"file:deny.toml","content":"47a5f7e728376a22","rules":"file-1"}
+{"bind":"adr/007-one-ui-stack","anchor":"file:web/allowed-packages.txt","content":"9195fe15be47bf94","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/ply-report.yml","content":"a83b960fa6487683","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:.github/workflows/release.yml","content":"d1722787b63abaca","rules":"file-1"}
 {"bind":"spec/v0.3-first-run-and-review-loop","anchor":"file:action.yml","content":"f5bec89dc36697da","rules":"file-1"}

@@ -65,6 +65,11 @@ else
   exit 1
 fi
 
+# The UI stack's rules always run. The checks that need `npm ci` run when a
+# file under web/ differs from origin/main, and on every CI run.
+step "UI stack"
+scripts/check-ui.sh
+
 # The measurement of what `ply context` delivers, for the section-level
 # context spec. Its end-to-end tests use the binary built above.
 step "context measurement script"
@@ -84,4 +89,9 @@ cargo run -q --locked -p ply-cli -- check --strict
 step "generated views"
 cargo run -q --locked -p ply-cli -- render --check
 
-printf '\nAll checks passed.\n'
+ui_skipped=$(scripts/check-ui.sh --skipped)
+if [ -n "$ui_skipped" ]; then
+  printf '\nAll checks passed, except that the type check, lint, format check, and component tests of web/ did not run: %s. CI runs them.\n' "$ui_skipped"
+else
+  printf '\nAll checks passed.\n'
+fi

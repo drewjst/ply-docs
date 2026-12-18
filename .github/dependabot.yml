@@ -29,3 +29,20 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: ci
+
+  # The pages' packages, under the same rule: one grouped pull request a
+  # month, and no release that is less than 7 days old. Dependabot changes
+  # web/package.json and its lockfile, and never web/allowed-packages.txt, so
+  # a version bump needs no `ply ack`. A new package does: see ADR-007.
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    versioning-strategy: increase
+    groups:
+      web:
+        patterns: ["*"]
+    commit-message:
+      prefix: build

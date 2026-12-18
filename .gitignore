@@ -9,3 +9,6 @@
 *.swp
 *.swo
 __pycache__/
+
+# npm packages of the web workspace
+node_modules/
