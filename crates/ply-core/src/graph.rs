@@ -26,8 +26,10 @@ pub fn is_skipped_doc_dir_name(name: &str) -> bool {
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use crate::bundle::{omitted_line, slice_block, Printed, OVER_BUDGET};
+use crate::bundle::{omitted_line, slice_block, Printed, NO_OUTLINE, NO_SECTION, OVER_BUDGET};
 use crate::config::PlyConfig;
+use crate::config_diff::plain_root;
+use crate::links::{files_below, literal_segments, Files, Links};
 use crate::lock::{anchor_key, file_target, resolve_anchor, resolved_evidence, FileTarget};
 use crate::model::{AnchorKind, Authority, DocKind, DocStatus, Document, Evidence};
 use crate::parser::parse_document_with;
@@ -55,6 +57,8 @@ pub enum GraphEdge {
 pub enum RelevanceOrigin {
     /// An anchor in the doc names a target file or a symbol in one.
     Anchor,
+    /// An entry in `.ply/links.toml` links the doc to a target file.
+    Mapping,
     /// The doc's kind is in `always_include_kinds`, or it's a binding invariant
     /// or contract that the list leaves out.
     RepoWide,
@@ -65,7 +69,8 @@ pub enum RelevanceOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relevance {
     pub origin: RelevanceOrigin,
-    /// The anchor's lock key, the doc's kind, or the path of the change.
+    /// The anchor's lock key, the `code` path of the link that matches the
+    /// target, the doc's kind, or the path of the change.
     pub detail: String,
 }
 
@@ -145,6 +150,11 @@ pub struct OmittedDoc {
     /// the doc could be sliced and no slice fit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<SliceSection>,
+    /// Every section of a doc that only a link in `.ply/links.toml` ties to
+    /// the target, when the link names no section. Ply doesn't guess which
+    /// part is about the target, so the agent picks one from here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outline: Vec<SliceSection>,
 }
 
 /// What a bundle can't know. A doc that has no link to any code can apply to
@@ -167,7 +177,7 @@ pub struct TargetCoverage {
     /// Live docs that are linked to the target, in the bundle or not.
     pub linked_docs: usize,
     /// Whether Ply has a symbol for the target. Without one, only a file
-    /// anchor can link a doc to it.
+    /// anchor or an entry in `.ply/links.toml` can link a doc to it.
     pub indexed: bool,
 }
 
@@ -197,6 +207,9 @@ pub struct CompiledContext {
 pub struct KnowledgeGraph {
     pub graph: DiGraph<GraphNode, GraphEdge>,
     pub docs: HashMap<String, Document>,
+    /// The entries of `.ply/links.toml`. A graph from
+    /// [`KnowledgeGraph::from_documents`] has none.
+    pub links: Links,
     node_map: HashMap<String, NodeIndex>,
 }
 
@@ -278,7 +291,8 @@ impl KnowledgeGraph {
     ///
     /// A doc root or a linked `.md` file that resolves outside `repo_root` is
     /// an error. A repository under review must not pull a file from outside
-    /// itself into a check, a context bundle, or a published `ply build`.
+    /// itself into a check, a context bundle, or a published `ply build`. A
+    /// `.ply/links.toml` that doesn't parse is an error too.
     pub fn build_from_repo(repo_root: &Path, cfg: &PlyConfig) -> Result<Self> {
         let rules = cfg.sources.doc_rules(repo_root);
         let docs = doc_files(repo_root, &cfg.doc_roots(repo_root))?
@@ -286,7 +300,14 @@ impl KnowledgeGraph {
             .map(|path| parse_document_with(repo_root, path, &rules))
             .collect::<Result<Vec<_>>>()?;
 
-        Self::from_documents(docs)
+        Ok(Self::from_documents(docs)?.with_links(Links::load(repo_root)?))
+    }
+
+    /// The same graph with `links` as its links from docs to code.
+    #[must_use]
+    pub fn with_links(mut self, links: Links) -> Self {
+        self.links = links;
+        self
     }
 
     /// Builds the graph from parsed documents. Two docs with the same ID are an
@@ -312,6 +333,7 @@ impl KnowledgeGraph {
         let mut kg = Self {
             graph: DiGraph::new(),
             docs,
+            links: Links::default(),
             node_map: HashMap::new(),
         };
         kg.wire_edges();
@@ -533,10 +555,17 @@ impl KnowledgeGraph {
     /// therefore never takes the budget of a doc that is in force, unless the
     /// caller selects it or it binds the target itself.
     ///
+    /// An entry in `.ply/links.toml` links a doc to a target as an anchor
+    /// does, with two differences. In each place of the order, a doc that
+    /// anchors the target comes before one that only an entry links. And an
+    /// entry is no evidence: it changes no doc's status, authority, or
+    /// evidence tier, and it never brings back a doc that is out of force.
+    ///
     /// The budget is the size of the printed bundle, with its headers and lists.
-    /// A binding doc that anchors code in the target files is always included,
-    /// even when it exceeds the budget. Every other relevant doc that does not
-    /// fit is listed in `omitted` instead of being dropped silently.
+    /// A binding doc that anchors code in the target files, or that an entry
+    /// links to one, is always included, even when it exceeds the budget.
+    /// Every other relevant doc that does not fit is listed in `omitted`
+    /// instead of being dropped silently.
     ///
     /// `exclude_kinds` applies only to docs that aren't binding, and a binding
     /// invariant or contract that `always_include_kinds` leaves out is listed
@@ -560,6 +589,11 @@ impl KnowledgeGraph {
             doc: &'a Document,
             /// The lock keys of the anchors that name a target file.
             keys: HashSet<String>,
+            /// The heading line of each section that a link to a target
+            /// names.
+            sections: BTreeSet<usize>,
+            /// How the doc is tied to a target.
+            tie: Tie,
             score: u32,
             reason: String,
             relevance: Vec<Relevance>,
@@ -598,6 +632,22 @@ impl KnowledgeGraph {
                 !syms.symbols_in_paths(std::slice::from_ref(path)).is_empty();
             target_of.push(at);
         }
+        // What each target path stands for when a link's `code` is matched:
+        // the path itself, or the files in it when it's a folder.
+        let link_targets: Vec<Vec<String>> = if self.links.is_empty() {
+            Vec::new()
+        } else {
+            (target_paths.iter())
+                .map(|path| {
+                    if repo_root.join(path).is_dir() {
+                        files_below(repo_root, path)
+                    } else {
+                        vec![plain_root(path)]
+                    }
+                })
+                .collect()
+        };
+        let mut files = Files::default();
 
         for doc in self.sorted_docs() {
             if inactive_docs.contains(doc.id.as_str()) {
@@ -673,6 +723,33 @@ impl KnowledgeGraph {
                     });
                 }
             }
+            let anchored = score > 0;
+
+            // A person declared each link, so it ties the doc to the target
+            // as an anchor does. It adds nothing to the score: an anchor
+            // names a symbol or a file, and a link can name a whole folder.
+            let mut globs: BTreeSet<&str> = BTreeSet::new();
+            let mut sections: BTreeSet<usize> = BTreeSet::new();
+            for mapped in self.links.mapped(doc, &link_targets) {
+                linked_targets.insert(target_of[mapped.target]);
+                globs.insert(mapped.glob);
+                sections.extend(mapped.section);
+            }
+            for glob in &globs {
+                reasons.push(format!("mapped to `{glob}`"));
+                relevance.push(Relevance {
+                    origin: RelevanceOrigin::Mapping,
+                    detail: (*glob).to_string(),
+                });
+            }
+            let tie = if anchored {
+                Tie::Anchor
+            } else if let Some(most) = globs.iter().map(|glob| literal_segments(glob)).max() {
+                Tie::Mapping(Reverse(most))
+            } else {
+                Tie::None
+            };
+
             for &target in &linked_targets {
                 coverage.targets[target].linked_docs += 1;
             }
@@ -682,7 +759,7 @@ impl KnowledgeGraph {
                 excluded_docs += 1;
                 continue;
             }
-            let direct = score > 0;
+            let direct = tie != Tie::None;
 
             let always_include = cfg
                 .agent
@@ -696,7 +773,11 @@ impl KnowledgeGraph {
                 coverage.current_docs += 1;
                 // An anchor that resolves ties the doc to code, which is what
                 // a tier above `prose` says.
-                if linked_targets.is_empty() && !always_include && evidence == Evidence::Prose {
+                if linked_targets.is_empty()
+                    && !always_include
+                    && evidence == Evidence::Prose
+                    && !self.links.link_to_code(repo_root, doc, &mut files)
+                {
                     coverage.unlinked_docs += 1;
                 }
             }
@@ -738,6 +819,8 @@ impl KnowledgeGraph {
                 candidates.push(Candidate {
                     doc,
                     keys,
+                    sections,
+                    tie,
                     score,
                     reason: reasons.join(", "),
                     relevance,
@@ -759,13 +842,16 @@ impl KnowledgeGraph {
         // a proposal with many anchors would otherwise pass the doc that is in
         // force, and a long advisory spec would take the budget that a short
         // invariant needs. Only among required docs do the repo-wide kinds
-        // lead: a proposed contract isn't repo-wide guidance. Ties break on
-        // doc ID.
+        // lead: a proposed contract isn't repo-wide guidance. Then a doc that
+        // anchors the target comes before one that only a link ties to it,
+        // because an anchor is more exact, and a link with more of its path
+        // spelled out comes before a broader one. Ties break on doc ID.
         candidates.sort_by_key(|c| {
             (
                 c.place,
                 !c.doc.status.is_current(),
                 c.place == Place::Required && !c.always,
+                c.tie,
                 Reverse(c.score),
                 c.doc.id.as_str(),
             )
@@ -798,18 +884,34 @@ impl KnowledgeGraph {
             )
         };
         let whole: Vec<ContextSlice> = candidates.iter().map(|c| slice_of(c, None)).collect();
-        // Ply can't tell which lines of a rule doc state the rule.
+        // Ply can't tell which lines of a rule doc state the rule, so such a
+        // doc is never cut, whatever ties it to the target.
+        let can_cut = |c: &Candidate| {
+            !c.doc.is_binding() && !matches!(c.doc.kind, DocKind::Invariant | DocKind::Contract)
+        };
+        // An anchor's line or a link's `section` says which part of a doc is
+        // about the target. A link without one doesn't, and Ply doesn't guess.
+        let part_known = |c: &Candidate| !c.keys.is_empty() || !c.sections.is_empty();
         let plans: Vec<Option<crate::slice::Plan>> = (candidates.iter())
             .map(|c| {
-                let sliceable = !c.keys.is_empty()
-                    && !c.doc.is_binding()
-                    && !matches!(c.doc.kind, DocKind::Invariant | DocKind::Contract);
-                sliceable.then(|| crate::slice::plan(c.doc, &c.keys))
+                (can_cut(c) && part_known(c))
+                    .then(|| crate::slice::plan(c.doc, &c.keys, &c.sections))
+            })
+            .collect();
+        let outlines: Vec<Option<Vec<SliceSection>>> = (candidates.iter())
+            .map(|c| {
+                let only_mapped = matches!(c.tie, Tie::Mapping(_)) && !part_known(c);
+                (can_cut(c) && only_mapped).then(|| crate::slice::outline(c.doc))
             })
             .collect();
         let mut left_out: Vec<Option<OmittedDoc>> = (candidates.iter().zip(&plans))
-            .map(|(c, plan)| {
-                let reason = format!("{}; {OVER_BUDGET}", c.reason);
+            .zip(&outlines)
+            .map(|((c, plan), outline)| {
+                let cause = match outline {
+                    Some(_) => format!("{NO_SECTION}{NO_OUTLINE}"),
+                    None => OVER_BUDGET.to_string(),
+                };
+                let reason = format!("{}; {cause}", c.reason);
                 let mut entry = omitted_doc(c.doc, reason, c.relevance.clone());
                 entry.sections = plan.as_ref().map(|p| p.listed()).unwrap_or_default();
                 (c.place != Place::Required).then_some(entry)
@@ -878,6 +980,27 @@ impl KnowledgeGraph {
                 }
             }
         }
+        // An outline comes after every slice, whole or not at all, and only
+        // in the room that is left. Without the limit, a broad link over
+        // hundreds of specs would fill the bundle with headings.
+        for (i, outline) in outlines.into_iter().enumerate() {
+            let (Some(entry), Some(outline)) = (&left_out[i], outline) else {
+                continue;
+            };
+            let listed = OmittedDoc {
+                reason: format!("{}; {NO_SECTION}", candidates[i].reason),
+                outline,
+                ..entry.clone()
+            };
+            let with = Printed {
+                omitted: printed.omitted - omitted_line(entry).len() + omitted_line(&listed).len(),
+                ..printed
+            };
+            if bundle.measure(with) {
+                printed = with;
+                left_out[i] = Some(listed);
+            }
+        }
         bundle.measure(printed);
         bundle.slices = taken.into_iter().flatten().collect();
         omitted.extend(left_out.into_iter().flatten());
@@ -897,6 +1020,19 @@ enum Place {
     SelectedChange,
     Current,
     NotCurrent,
+}
+
+/// What ties a doc to a target, the most exact first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tie {
+    /// An anchor in the doc names the target or a symbol in it.
+    Anchor,
+    /// Only entries in `.ply/links.toml` do. The number is the most path
+    /// segments that one of their `code` paths has before its first wildcard,
+    /// so that `src/auth/**` comes before `src/**`.
+    Mapping(Reverse<usize>),
+    /// Nothing does: the doc is repo-wide, or in the selected change.
+    None,
 }
 
 /// Whether `exclude_kinds` leaves the doc out. It never applies to a binding
@@ -959,6 +1095,7 @@ fn omitted_doc(doc: &Document, reason: String, relevance: Vec<Relevance>) -> Omi
         reason,
         relevance,
         sections: Vec::new(),
+        outline: Vec::new(),
     }
 }
 
@@ -2825,5 +2962,211 @@ mod tests {
         assert_eq!(omitted_ids(&ctx), vec!["spec/a-next"]);
         assert!(ctx.tokens_used <= ctx.token_budget);
         assert_eq!(ctx.tokens_used, ctx.markdown().len() / 4);
+    }
+
+    // Path links, Step 1 of `docs/specs/v0.3.x-doc-links-and-search.md`.
+
+    const LINKED: &str = "[[links]]\ndoc = \"docs/pay.md\"\ncode = [\"src/billing.rs\"]\n";
+
+    fn compile_linked(docs: &[(&str, &str)], links: &str, budget: usize) -> CompiledContext {
+        let syms = SymbolIndex::from_sources(&[("src/billing.rs", CODE)]).unwrap();
+        graph(docs)
+            .with_links(Links::parse(links).unwrap())
+            .compile_context(
+                Path::new("/nonexistent"),
+                &["src/billing.rs".to_string()],
+                &syms,
+                &PlyConfig::default(),
+                Some(budget),
+                None,
+            )
+    }
+
+    /// A doc with no anchor, with a short rule section and a long one that
+    /// states no rule.
+    fn unanchored_spec() -> String {
+        let body = format!(
+            "## Purpose\n\n{}\n\n## Constraints\n\nCharge once.\n\n### Detail\n\nRound down.\n\n## Background\n\n{}",
+            words(40),
+            words(600)
+        );
+        doc("spec/pay", "spec", "", &body)
+    }
+
+    /// A link says that a doc is about a file, and not which part of it is.
+    /// A slice of such a doc would be a guess that the bundle presents as a
+    /// link, so the agent gets the doc's sections to choose from instead.
+    /// The outline is paid for like any other text: a broad link over
+    /// hundreds of specs would otherwise fill the bundle with headings.
+    #[test]
+    fn a_mapped_doc_with_no_known_section_is_omitted_with_its_outline() {
+        let spec = unanchored_spec();
+        let docs = [("docs/pay.md", spec.as_str())];
+        assert!(!slice(&compile_linked(&docs, LINKED, 6000), "spec/pay").partial);
+
+        // `## Constraints` is a rule section that fits, and it still isn't
+        // delivered: no line says that it's about the file.
+        let ctx = compile_linked(&docs, LINKED, 400);
+        assert!(ctx.slices.is_empty(), "{:?}", ids(&ctx));
+        let o = &ctx.omitted[0];
+        assert_eq!(
+            o.reason,
+            "mapped to `src/billing.rs`; no section is known for these files"
+        );
+        assert!(o.sections.is_empty(), "{:?}", o.sections);
+        let outline: Vec<(&str, usize, usize, bool)> = (o.outline.iter())
+            .map(|s| {
+                (
+                    s.heading.as_deref().unwrap(),
+                    s.start_line,
+                    s.end_line,
+                    s.rules,
+                )
+            })
+            .collect();
+        assert_eq!(
+            outline,
+            [
+                ("## Purpose", 7, 10, false),
+                ("## Constraints", 11, 18, true),
+                ("### Detail", 15, 18, false),
+                ("## Background", 19, 21, false),
+            ]
+        );
+        // The size of a section is its text with its heading line.
+        assert_eq!(o.outline[3].approx_tokens, 603);
+        let text = ctx.markdown();
+        assert!(
+            text.contains("no section is known for these files. Its sections:\n  - `## Purpose`, lines 7-10, about 4"),
+            "{text}"
+        );
+
+        // Whole or not at all, and never over the budget.
+        let mut with_outline = 0;
+        let mut without = 0;
+        for budget in 1..400 {
+            let ctx = compile_linked(&docs, LINKED, budget);
+            let o = &ctx.omitted[0];
+            assert_eq!(ctx.tokens_used, ctx.markdown().len() / 4, "{budget}");
+            if o.outline.is_empty() {
+                without += 1;
+                assert!(
+                    o.reason.ends_with(", and its outline doesn't fit"),
+                    "{}",
+                    o.reason
+                );
+            } else {
+                with_outline += 1;
+                assert_eq!(o.outline.len(), 4, "{budget}");
+                assert!(ctx.tokens_used <= budget, "{budget}: {}", ctx.tokens_used);
+            }
+        }
+        assert!(with_outline > 0 && without > 0, "{with_outline} {without}");
+
+        // A doc that is never cut gets no outline, because an agent that
+        // reads part of a rule doc can miss the rule.
+        let inv = doc("inv/pay", "invariant", "authority: advisory\n", &words(600));
+        let ctx = compile_linked(&[("docs/pay.md", &inv)], LINKED, 400);
+        assert!(ctx.omitted[0].outline.is_empty());
+        assert!(ctx.omitted[0].reason.ends_with("; over the token budget"));
+    }
+
+    /// The entry's author says which section is about the file, so that
+    /// section is delivered as an anchor's section is, after the doc's rules.
+    /// A heading that the doc has twice names no one section, and the link
+    /// is then about the whole doc.
+    #[test]
+    fn a_link_that_names_a_section_delivers_that_section() {
+        let spec = unanchored_spec();
+        let docs = [("docs/pay.md", spec.as_str())];
+        let entry = |section: &str| format!("{LINKED}section = \"{section}\"\n");
+
+        let ctx = compile_linked(&docs, &entry("## Purpose"), 400);
+        let s = slice(&ctx, "spec/pay");
+        assert!(s.partial);
+        assert_eq!(headings(&s.sections), vec!["## Purpose", "## Constraints"]);
+        assert!(!s.body.contains("## Background"), "{}", s.body);
+        assert!(ctx.omitted.is_empty());
+
+        // The section that states the rules is one section, listed once.
+        let ctx = compile_linked(&docs, &entry("## Constraints"), 400);
+        assert_eq!(
+            headings(&slice(&ctx, "spec/pay").sections),
+            vec!["## Constraints"]
+        );
+
+        let twice = doc(
+            "spec/pay",
+            "spec",
+            "",
+            &format!("## A\n\none\n\n## A\n\n{}", words(600)),
+        );
+        let ctx = compile_linked(&[("docs/pay.md", &twice)], &entry("## A"), 400);
+        assert!(ctx.slices.is_empty());
+        assert_eq!(headings(&ctx.omitted[0].outline), vec!["## A", "## A"]);
+    }
+
+    /// An anchor names a symbol or a file, and a link can name a whole
+    /// folder, so the anchored doc is the better use of the budget. Between
+    /// two links, the one that spells out more of the path is the one whose
+    /// author meant this file. Without the rule, the kind's weight and then
+    /// the ID decide, which puts the broad spec first here.
+    #[test]
+    fn an_anchor_ranks_ahead_of_a_link_and_a_narrow_link_ahead_of_a_broad_one() {
+        let anchored = doc("doc/z-anchored", "doc", "", "[[sym:Billing::charge]]");
+        let narrow = doc("doc/y-narrow", "doc", "", "Narrow.");
+        let broad = doc("spec/a-broad", "spec", "", "Broad.");
+        let wider = doc("spec/b-wider", "spec", "", "Wider.");
+        let links = "[[links]]\ndoc = \"docs/narrow.md\"\ncode = [\"src/billing.rs\"]\n\
+                     [[links]]\ndoc = \"docs/broad.md\"\ncode = [\"src/**\"]\n\
+                     [[links]]\ndoc = \"docs/wider.md\"\ncode = [\"**/*.rs\", \"lib/**\"]\n";
+        let ctx = compile_linked(
+            &[
+                ("docs/anchored.md", &anchored),
+                ("docs/narrow.md", &narrow),
+                ("docs/broad.md", &broad),
+                ("docs/wider.md", &wider),
+            ],
+            links,
+            6000,
+        );
+        assert_eq!(
+            ids(&ctx),
+            vec![
+                "doc/z-anchored",
+                "doc/y-narrow",
+                "spec/a-broad",
+                "spec/b-wider"
+            ]
+        );
+        // Only the path that matches the target is a reason.
+        assert_eq!(slice(&ctx, "spec/b-wider").reason, "mapped to `**/*.rs`");
+        // A doc with both is anchored, and says both.
+        let both = compile_linked(&[("docs/pay.md", &anchored)], LINKED, 6000);
+        assert_eq!(
+            both.slices[0].reason,
+            "anchors `Billing::charge`, mapped to `src/billing.rs`"
+        );
+    }
+
+    /// A person declared that the rule governs the file, so the budget
+    /// doesn't drop it, as it doesn't drop a rule that anchors the file.
+    /// Without the link, nothing ties this doc to the file and it isn't in
+    /// the bundle at all. The link doesn't make the doc binding: an advisory
+    /// doc that doesn't fit is left out.
+    #[test]
+    fn a_binding_doc_that_a_link_names_is_required_over_the_budget() {
+        let rule = doc("spec/pay", "spec", "authority: binding\n", &words(300));
+        let docs = [("docs/pay.md", rule.as_str())];
+        let ctx = compile_linked(&docs, LINKED, 10);
+        assert_eq!(ids(&ctx), vec!["spec/pay"]);
+        assert!(ctx.over_budget && !ctx.slices[0].partial);
+        assert!(!ctx.slices[0].editable_by_agent);
+        assert!(compile(&docs, 10).slices.is_empty());
+
+        let advisory = doc("spec/pay", "spec", "", &words(300));
+        let ctx = compile_linked(&[("docs/pay.md", &advisory)], LINKED, 10);
+        assert!(ctx.slices.is_empty());
+        assert_eq!(ctx.omitted[0].authority, Authority::Advisory);
     }
 }
