@@ -32,7 +32,7 @@ Each state has one meaning:
 | [[spec/v0.2.x-lock-engine-versions]] | accepted | 1, 2 | | 3 | |
 | [[spec/v0.3-first-run-and-review-loop]] | accepted | 0, 2, 3, 4 | 5 | | 1 |
 | [[spec/v0.3.x-section-level-context]] | accepted | 0, 1, 2 | 3 | | |
-| [[spec/v0.3.x-doc-links-and-search]] | accepted | | 1, 2 | 3, 4 | |
+| [[spec/v0.3.x-doc-links-and-search]] | accepted | 1 | 2 | 3, 4 | |
 | [[spec/v0.4-editor-server-and-local-ui]] | accepted | 1, 2, 4, 5, 6 | | 3, 7 | |
 | [[spec/v0.4.x-doc-sources]] | accepted | A, B, C, D | | | |
 | [[spec/v0.4.x-generated-views]] | accepted | 1, 2, 3, 4 | | 5 | |

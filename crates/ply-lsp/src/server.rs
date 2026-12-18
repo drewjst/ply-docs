@@ -34,7 +34,9 @@ use ply_core::graph::is_skipped_doc_dir_name;
 use ply_core::lock::{anchor_key, resolve_anchor};
 use ply_core::report::{md_code, md_text};
 use ply_core::verify::{HASH_RULES_CHANGED, UNCLASSIFIED_DRIFT};
-use ply_core::{load_lock, verify, KnowledgeGraph, PlyConfig, Report, Severity, LOCK_PATH};
+use ply_core::{
+    load_lock, verify, KnowledgeGraph, PlyConfig, Report, Severity, LINKS_PATH, LOCK_PATH,
+};
 
 use crate::{hover_card, SymbolHoverCard};
 
@@ -361,14 +363,18 @@ impl Server {
         }
     }
 
-    /// True for the lock, `ply.toml`, a Markdown file under a doc root, or an
-    /// indexed source file under a code root. Build output, such as `target/`,
+    /// True for the lock, `ply.toml`, `.ply/links.toml`, a Markdown file under
+    /// a doc root, or an indexed source file under a code root. Build output, such as `target/`,
     /// is in a skipped directory and never triggers a rebuild.
     fn affects_analysis(&self, path: &Path) -> bool {
         let Some(rel) = relative(&self.root, path) else {
             return false;
         };
-        if rel == Path::new(LOCK_PATH) || rel == Path::new("ply.toml") {
+        // The check reads the links file too, and reports its stale entries.
+        if [LOCK_PATH, "ply.toml", LINKS_PATH]
+            .iter()
+            .any(|p| rel == Path::new(p))
+        {
             return true;
         }
         // Docs and code skip different directories: the graph reads a doc
@@ -1148,6 +1154,8 @@ mod tests {
 
         assert!(affects(LOCK_PATH));
         assert!(affects("ply.toml"));
+        // A link warning would otherwise stay after `git checkout` fixes it.
+        assert!(affects(LINKS_PATH));
         assert!(affects("docs/invariants/charge.md"));
         assert!(affects("src/lib.rs"));
         assert!(!affects("src/target/debug/build/out.rs"));

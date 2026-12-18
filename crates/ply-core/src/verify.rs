@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::code_roots::{other_source_folders, root_source_files};
 use crate::config::PlyConfig;
 use crate::graph::KnowledgeGraph;
+use crate::links::stale_links;
 use crate::lock::{
     anchor_key, doc_text_hash, file_target, resolve_anchor, resolved_evidence, FileTarget, Lock,
     LockState, LOCK_PATH,
@@ -1015,6 +1016,9 @@ pub fn verify(
         }
     }
 
+    // A link that matches nothing covers nothing, so it must not look like
+    // coverage. A repository without a links file has no entry to report.
+    report.diagnostics.extend(stale_links(repo_root, kg));
     push_stale_regions(&mut report, repo_root, kg, syms, lock, cfg);
     push_code_root_notes(&mut report, repo_root, cfg);
     push_no_code_read(&mut report, repo_root, syms, cfg);

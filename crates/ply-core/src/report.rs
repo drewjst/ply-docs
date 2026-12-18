@@ -12,6 +12,7 @@ use crate::config_diff::{
     is_config_code, CONFIG_NOT_COMPARED, ROOT_REMOVED, SETTING_WEAKENED, SOURCE_RULE_WEAKENED,
 };
 use crate::graph::KnowledgeGraph;
+use crate::links::{is_link_code, LINK_NO_CODE, LINK_NO_DOC, LINK_NO_SECTION, LINK_REMOVED};
 use crate::lock::LockDiff;
 use crate::model::{Anchor, Document, Evidence};
 use crate::parser::{heading_level, DocOutline};
@@ -983,6 +984,8 @@ fn unack_issue_label(code: &str) -> &'static str {
         SETTING_WEAKENED => "Check weakened",
         ROOT_REMOVED => "Folder not read",
         SOURCE_RULE_WEAKENED => "Path rule weakened",
+        LINK_NO_DOC | LINK_NO_CODE | LINK_NO_SECTION => "Link matches nothing",
+        LINK_REMOVED => "Context removed",
         CONFIG_NOT_COMPARED => "Can't compare settings",
         _ => "Needs review",
     }
@@ -1816,9 +1819,10 @@ fn render_unacknowledged_section(
             has_ackable = true;
         } else if item.code == HASH_RULES_CHANGED || needs_newer_ply(item) {
             // The item's next step says whether to ack or to upgrade Ply.
-        } else if is_config_code(item.code) || item.code == STALE_REGION {
-            // An ack writes only the lock, so it clears neither a setting nor
-            // a generated region.
+        } else if is_config_code(item.code) || is_link_code(item.code) || item.code == STALE_REGION
+        {
+            // An ack writes only the lock, so it clears neither a setting, nor
+            // an entry in the links file, nor a generated region.
         } else if matches!(item.code, NO_CODE_READ | UNCHECKED_ANCHOR) {
             // Only `code` in `ply.toml`, or an edit to the doc, clears these.
         } else if !matches!(
