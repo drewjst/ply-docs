@@ -585,9 +585,13 @@ impl KnowledgeGraph {
         doc: &Document,
         syms: &SymbolIndex,
         target_paths: &[String],
-        target_of: &[usize],
+        query: LinkQuery<'_>,
         link_targets: &[Vec<String>],
     ) -> DirectLinks {
+        let target_of = |i: usize| match query {
+            LinkQuery::Context(indices) => indices[i],
+            LinkQuery::Search => i,
+        };
         let mut score = 0u32;
         let mut reasons = Vec::new();
         let mut relevance = Vec::new();
@@ -609,7 +613,7 @@ impl KnowledgeGraph {
                         // file decides.
                         let holding: Vec<usize> = (target_paths.iter().enumerate())
                             .filter(|(_, p)| path_matches(&sym.file, p))
-                            .map(|(i, _)| target_of[i])
+                            .map(|(i, _)| target_of(i))
                             .collect();
                         if !holding.is_empty() {
                             score += 200;
@@ -628,21 +632,26 @@ impl KnowledgeGraph {
                         .map(|(i, _)| i)
                         .collect();
                     if !named.is_empty() {
-                        score += 180;
-                        reasons.push(format!("anchors file `{}`", anchor.target));
                         // A target folder also matches the path of a file
                         // in it that is gone, and that anchor links nothing.
                         let resolves = matches!(
                             file_target(repo_root, &anchor.target),
                             FileTarget::File(_) | FileTarget::Directory
                         );
+                        // Context can surface a rule for a path a caller plans
+                        // to create. A search filter requires an actual link.
+                        if !resolves && matches!(query, LinkQuery::Search) {
+                            continue;
+                        }
+                        score += 180;
+                        reasons.push(format!("anchors file `{}`", anchor.target));
                         linked_targets.extend(
                             (named.into_iter())
                                 .filter(|&i| {
                                     let target = Path::new(&target_paths[i]);
                                     resolves || path_matches(target, &anchor.target)
                                 })
-                                .map(|i| target_of[i]),
+                                .map(target_of),
                         );
                     }
                 }
@@ -664,7 +673,7 @@ impl KnowledgeGraph {
         let mut globs: BTreeSet<&str> = BTreeSet::new();
         let mut sections: BTreeSet<usize> = BTreeSet::new();
         for mapped in self.links.mapped(doc, link_targets) {
-            linked_targets.insert(target_of[mapped.target]);
+            linked_targets.insert(target_of(mapped.target));
             globs.insert(mapped.glob);
             sections.extend(mapped.section);
         }
@@ -801,7 +810,7 @@ impl KnowledgeGraph {
                 doc,
                 syms,
                 target_paths,
-                &target_of,
+                LinkQuery::Context(&target_of),
                 &link_targets,
             );
 
@@ -1062,6 +1071,13 @@ impl KnowledgeGraph {
         bundle.omitted = omitted;
         bundle
     }
+}
+
+pub(crate) enum LinkQuery<'a> {
+    /// Map each spelling of a target to its coverage entry.
+    Context(&'a [usize]),
+    /// Only resolved links qualify for the search path filter.
+    Search,
 }
 
 pub(crate) struct DirectLinks {

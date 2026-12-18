@@ -206,6 +206,39 @@ mod search {
         }
     }
 
+    /// A link from another source must not make a deleted file look like
+    /// a second reason for the hit.
+    #[test]
+    fn folder_search_explains_only_the_links_that_resolve() {
+        let repo = Repo::new("reasons");
+        repo.write("src/login.rs", "");
+        repo.write("docs/policy.md", "Login [[file:src/gone.rs]]");
+        repo.write(
+            ".ply/links.toml",
+            "[[links]]\ndoc='docs/policy.md'\ncode=['src/login.rs']\n",
+        );
+        let out = repo.search(&["login", "--for", "src"]);
+        let reasons = out["results"][0]["relevance"].as_array().unwrap();
+        assert_eq!(reasons.len(), 2);
+        assert_eq!(reasons[0]["origin"], "mapping");
+        assert_eq!(reasons[1]["origin"], "search");
+    }
+
+    /// Path matching normalizes separators, but a backslash on Unix
+    /// names a different file. A broken anchor cannot satisfy --for.
+    #[cfg(unix)]
+    #[test]
+    fn a_normalized_name_is_no_substitute_for_a_resolved_anchor() {
+        let repo = Repo::new("backslash");
+        repo.write("src/login.rs", "");
+        repo.write("docs/policy.md", r"Login [[file:src\login.rs]]");
+        assert_eq!(repo.search(&["login"])["unlinked_docs"], 1);
+        assert_eq!(
+            repo.search(&["login", "--for", "src/login.rs"])["searched_docs"],
+            0
+        );
+    }
+
     #[test]
     fn path_search_requires_a_real_link_and_keeps_evidence_separate() {
         let repo = Repo::new("links");

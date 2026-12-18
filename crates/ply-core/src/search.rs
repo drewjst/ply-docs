@@ -10,7 +10,7 @@ use anyhow::{bail, Result};
 use ply_ast::SymbolIndex;
 use serde::Serialize;
 
-use crate::graph::is_excluded;
+use crate::graph::{is_excluded, LinkQuery};
 use crate::links::Files;
 use crate::lock::resolved_evidence;
 use crate::parser::DocOutline;
@@ -279,7 +279,6 @@ impl Search {
         };
         let mut files = Files::default();
         let link_targets = graph.link_targets(root, targets);
-        let target_of: Vec<_> = (0..targets.len()).collect();
         let mut searched_docs = 0;
         let mut unlinked_docs = 0;
         let mut ranked = Vec::new();
@@ -295,7 +294,7 @@ impl Search {
             let mut relevance = Vec::new();
             if !targets.is_empty() {
                 let links =
-                    graph.direct_links(root, doc, &syms, targets, &target_of, &link_targets);
+                    graph.direct_links(root, doc, &syms, targets, LinkQuery::Search, &link_targets);
                 if links.linked_targets.is_empty() {
                     continue;
                 }
