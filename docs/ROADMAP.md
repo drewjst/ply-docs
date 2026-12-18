@@ -37,7 +37,7 @@ Each state has one meaning:
 | [[spec/v0.4.x-doc-sources]] | accepted | A, B, C, D | | | |
 | [[spec/v0.4.x-generated-views]] | accepted | 1, 2, 3, 4 | | 5 | |
 | [[spec/v0.4.x-docs-site-export]] | proposed | | | 1, 2, 3, 4, 5, 6 | |
-| [[spec/v0.4.x-common-ui-stack]] | proposed | | | 1, 2, 3 | |
+| [[spec/v0.4.x-common-ui-stack]] | archived | | | | 1, 2, 3 |
 | [[spec/eval-agent-context]] | draft | | | | |
 
 **Status** is the spec's frontmatter `status`. It records the decision about the spec, not how much of the spec is built. A spec with no step headings has empty cells, and its row under "Shipped on `main`" says what it delivered.
@@ -95,7 +95,6 @@ Everything in Stage 3 is demand-gated and stays frozen until external `v0.1.0` r
 - **Editor check ([v0.4](./specs/v0.4-editor-server-and-local-ui.md) Step 3)**: a headless Neovim script that checks hover cards and drift diagnostics against `ply lsp`, and a tested Helix entry in the README.
 - **MCP over HTTP ([v0.4](./specs/v0.4-editor-server-and-local-ui.md) Step 7)**: waits on the stdio server.
 - **Docs site export ([v0.4.x](./specs/v0.4.x-docs-site-export.md) Steps 1 to 6)**: `ply build` writes the docs site that this repository publishes on merge, for any repository: the Docs, Agent context, Ledger, and plan-progress views, `llms.txt`, a context bundle for each anchored file, and the lock's history. Its last step, which retires `web/docs/`, waits on a `steps` generated view.
-- **Common UI stack ([v0.4.x](./specs/v0.4.x-common-ui-stack.md) Steps 1 to 3, [ADR-007](./adrs/007-one-ui-stack.md))**: the embedded page and the landing page move to React, TypeScript, Tailwind CSS, and shadcn components on Base UI, with checks that keep later components on that stack. The spec and the ADR are proposed, and the owner hasn't accepted them. Its Step 2 comes before Step 5 of the docs site export, so the three tabs that step adds are written once.
 - **Cross-repository contracts view ([generated views](./specs/v0.4.x-generated-views.md) Step 5)**: a `contracts(manifest=...)` view from a committed copy of an upstream `ply-manifest.json`. Deferred to pair with `v0.5` Federation once `ply-manifest.json` includes `sig_hash`, contract text, and inactive-doc filtering.
 - **Federated org graph (v0.5)**: open client protocol and schemas for manifest publishing (`ply publish`), `ply.lock` sync, and `ply check --can-i-deploy`. A service that stores or combines the state of many repositories, such as spec status across an organization, is outside this repository ([[adr/006-open-core-scope]]). Needs a signing and trust design first, because it places text from an upstream repository into the context of agents that work downstream.
 

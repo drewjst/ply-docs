@@ -1,13 +1,23 @@
 ---
 id: adr/007-one-ui-stack
 kind: adr
-status: proposed
+status: archived
 authority: historical
 owners: ["@drewjst"]
 tags: ["ui", "web", "dependencies"]
 ---
 
 # ADR-007: Every Page Uses One UI Stack
+
+## Status
+
+This repository doesn't adopt the stack that this record proposes. The owner decided that on 2026-12-17, before any step was built.
+
+- **Who owns the stack**: the hosted web app, which lives outside this repository, as [[adr/004-apache-2-license]] says of hosted services. The rules for adding a component or a package are kept there.
+- **What stays here**: the embedded page, the docs site, and the landing page stay hand-written, and the repository has no `package.json`.
+- **Why**: this repository ships a command-line tool. Its pages are one small embedded page and a static site that shows what the project publishes, and neither needs a component library.
+
+The rest of this record is kept as it was proposed. Its test results still describe what the embedded page's rules allow, for anyone who reconsiders this.
 
 ## Context
 
